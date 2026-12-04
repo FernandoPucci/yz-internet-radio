@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900">
+<defs>
+ <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#04101d"/><stop offset=".55" stop-color="#0a2034"/><stop offset="1" stop-color="#101827"/></linearGradient>
+ <linearGradient id="cyan"><stop stop-color="#00e5ff"/><stop offset="1" stop-color="#2875ff"/></linearGradient>
+ <linearGradient id="orange"><stop stop-color="#ffbf43"/><stop offset="1" stop-color="#ff6500"/></linearGradient>
+ <linearGradient id="metal" x2="0" y2="1"><stop stop-color="#718294"/><stop offset=".3" stop-color="#263442"/><stop offset="1" stop-color="#0b1722"/></linearGradient>
+ <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32 0H0V32" fill="none" stroke="#27729a" stroke-opacity=".22"/></pattern>
+ <filter id="glow"><feGaussianBlur stdDeviation="6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+</defs>
+<rect width="1600" height="900" rx="26" fill="url(#bg)"/><rect width="1600" height="900" rx="26" fill="url(#grid)"/>
+<g transform="translate(68 55)">
+ <path d="M20 120Q-5 105 40 70L430 0Q500 -5 470 40" fill="none" stroke="url(#orange)" stroke-width="12"/>
+ <text x="0" y="155" fill="#f4f8fc" font-family="Arial,sans-serif" font-size="100" font-weight="900" font-style="italic">YZ</text>
+ <text x="265" y="153" fill="#f4f8fc" font-family="Arial,sans-serif" font-size="77" font-weight="800" font-style="italic">INTERNET RÁDIO</text>
+ <path d="M0 178H1060" stroke="url(#orange)" stroke-width="5" filter="url(#glow)"/>
+ <text x="5" y="225" fill="#c7d9e8" font-family="Arial,sans-serif" font-size="30" letter-spacing="3">OPEN-SOURCE INTERNET RADIO • ESP32-S3</text>
+</g>
+<g transform="translate(72 350)" font-family="Arial,sans-serif" text-anchor="middle">
+ <g><rect width="145" height="135" rx="18" fill="#0a1c2c" stroke="#00d9ff" stroke-width="3"/><rect x="34" y="25" width="77" height="83" rx="8" fill="#142c40" stroke="#a7d6e8" stroke-width="2"/><text x="72" y="72" fill="#fff" font-size="19" font-weight="bold">ESP32-S3</text></g>
+ <path d="M154 67h45m-12 -12 12 12-12 12" fill="none" stroke="#00d9ff" stroke-width="5"/>
+ <g transform="translate(210)"><rect width="145" height="135" rx="18" fill="#0a1c2c" stroke="#00d9ff" stroke-width="3"/><path d="M48 65q25-28 50 0M35 51q38-44 76 0M62 80q11-12 22 0" fill="none" stroke="#00d9ff" stroke-width="6" stroke-linecap="round"/></g>
+ <path d="M364 67h45m-12 -12 12 12-12 12" fill="none" stroke="#00d9ff" stroke-width="5"/>
+ <g transform="translate(420)"><rect width="145" height="135" rx="18" fill="#0a1c2c" stroke="#00d9ff" stroke-width="3"/><path d="M37 87h72a21 21 0 0 0 0-42 33 33 0 0 0-62-2 24 24 0 0 0-10 44Z" fill="none" stroke="#dff7ff" stroke-width="4"/><path d="m65 56 27 16-27 16Z" fill="#00d9ff"/></g>
+ <path d="M574 67h45m-12 -12 12 12-12 12" fill="none" stroke="#ff9c38" stroke-width="5"/>
+ <g transform="translate(630)"><rect width="145" height="135" rx="18" fill="#0a1c2c" stroke="#ff9c38" stroke-width="3"/><rect x="37" y="29" width="71" height="77" rx="8" fill="#172638" stroke="#ffc078" stroke-width="2"/><text x="72" y="62" fill="#fff" font-size="23" font-weight="bold">I²S</text><text x="72" y="87" fill="#ffc078" font-size="17">DAC</text></g>
+ <path d="M784 67h45m-12 -12 12 12-12 12" fill="none" stroke="#00d9ff" stroke-width="5"/>
+ <g transform="translate(840)"><rect width="145" height="135" rx="18" fill="#0a1c2c" stroke="#00d9ff" stroke-width="3"/><path d="M48 50h22l28-20v75L70 85H48Z" fill="none" stroke="#fff" stroke-width="5"/><path d="M109 49q26 18 0 36M119 38q42 29 0 58" fill="none" stroke="#ffb23e" stroke-width="5"/></g>
+</g>
+<g transform="translate(930 245)">
+ <rect width="590" height="405" rx="38" fill="url(#metal)" stroke="#9eb3c5" stroke-width="5"/>
+ <rect x="20" y="20" width="550" height="365" rx="28" fill="#111c28" stroke="#35495b" stroke-width="3"/>
+ <g fill="#09121d" stroke="#43586a" stroke-width="2"><rect x="40" y="70" width="62" height="8" rx="4"/><rect x="40" y="94" width="62" height="8" rx="4"/><rect x="40" y="118" width="62" height="8" rx="4"/><rect x="40" y="142" width="62" height="8" rx="4"/><rect x="40" y="166" width="62" height="8" rx="4"/><rect x="40" y="190" width="62" height="8" rx="4"/><rect x="40" y="214" width="62" height="8" rx="4"/><rect x="40" y="238" width="62" height="8" rx="4"/></g>
+ <rect x="125" y="57" width="340" height="285" rx="15" fill="#071524" stroke="#65829a" stroke-width="4"/>
+ <text x="151" y="112" fill="#fff" font-family="Arial,sans-serif" font-size="43" font-weight="bold">19:26</text><text x="151" y="143" fill="#9ebbd0" font-family="Arial,sans-serif" font-size="16">SEX • 04 DEZ</text>
+ <path d="M148 164H442" stroke="#244763" stroke-width="2"/>
+ <text x="151" y="211" fill="#31d9ff" font-family="Arial,sans-serif" font-size="25" font-weight="bold">RADIO PARADISE</text><text x="151" y="241" fill="#d5e8f5" font-family="Arial,sans-serif" font-size="18">Eclectic Mix</text>
+ <g fill="#1bd0f4"><rect x="155" y="279" width="13" height="24" rx="2"/><rect x="176" y="266" width="13" height="37" rx="2"/><rect x="197" y="250" width="13" height="53" rx="2"/><rect x="218" y="271" width="13" height="32" rx="2"/><rect x="239" y="244" width="13" height="59" rx="2"/><rect x="260" y="260" width="13" height="43" rx="2"/><rect x="281" y="275" width="13" height="28" rx="2"/></g>
+ <text x="151" y="327" fill="#d9e8f3" font-family="Arial,sans-serif" font-size="15">MP3 • 128 kbps • 44.1 kHz</text>
+ <circle cx="507" cy="202" r="65" fill="#101923" stroke="#ff9a32" stroke-width="6" filter="url(#glow)"/><circle cx="507" cy="202" r="48" fill="url(#metal)" stroke="#b1c1ce" stroke-width="3"/><circle cx="507" cy="202" r="7" fill="#dce7ee"/>
+</g>
+<g transform="translate(75 690)">
+ <rect width="145" height="95" rx="16" fill="#078b36" stroke="#20d65b" stroke-width="3"/>
+ <path d="M72 12 132 47 72 82 13 47Z" fill="#ffdf00"/><circle cx="72" cy="47" r="24" fill="#164b9a"/><path d="M50 42q22-9 44 5" fill="none" stroke="#fff" stroke-width="4"/>
+ <text x="190" y="63" fill="#e8f3fa" font-family="Arial,sans-serif" font-size="43" font-style="italic">by <tspan font-weight="bold">@PR2YZ</tspan></text>
+ <path d="M525 0V95" stroke="#7e9bad" stroke-width="2"/>
+ <rect x="560" y="6" width="900" height="82" rx="41" fill="#071522" stroke="#00d9ff" stroke-width="3" filter="url(#glow)"/>
+ <circle cx="607" cy="47" r="29" fill="#fff"/><path d="M590 47q0-18 18-18 13 0 17 12 2 9-5 17l-9 9-6-7-7 3 2-8q-10-7-10-8Z" fill="#101d2b"/>
+ <text x="660" y="61" fill="#fff" font-family="Arial,sans-serif" font-size="34">github.com/FernandoPucci/yz-internet-radio</text>
+</g>
+<text x="800" y="858" fill="#f3f8fc" font-family="Arial,sans-serif" font-size="33" font-weight="bold" letter-spacing="4" text-anchor="middle">INICIANDO YZ INTERNET RÁDIO...</text>
+</svg>
