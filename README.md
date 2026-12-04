@@ -34,6 +34,18 @@ O desenvolvimento será incremental: cada subsistema deverá ser implementado e 
 - Disponibilizar um painel Web administrativo protegido por autenticação.
 - Manter o projeto documentado, reproduzível e aberto à colaboração.
 
+## Tela de inicialização (Boot Splash Screen)
+
+Durante a partida, o display deverá apresentar uma tela de identidade visual do projeto, com a marca **YZ INTERNET RÁDIO**, a assinatura **by @PR2YZ**, a bandeira do Brasil e o endereço do repositório GitHub. A tela será exibida por aproximadamente **5 segundos** e então dará lugar à interface principal.
+
+A imagem abaixo é uma referência visual da tela de inicialização. **A versão de documentação não utiliza barra de progresso**; a duração é uma especificação de comportamento do firmware, não um elemento obrigatório da arte.
+
+<div align="center">
+<img src="assets/boot-splash-concept.svg" alt="Conceito da tela de inicialização do YZ INTERNET RÁDIO, com assinatura by @PR2YZ, bandeira do Brasil e endereço do GitHub" width="100%">
+</div>
+
+A implementação deverá usar temporização não bloqueante (por exemplo, baseada em `millis()` no Arduino Core ou mecanismo equivalente no ESP-IDF). O firmware deve continuar inicializando os subsistemas durante a exibição. Os 5 segundos representam o tempo mínimo/nominal de apresentação; a transição não deverá expor uma tela principal com dados ou subsistemas ainda não prontos.
+
 ## Conceito do equipamento
 
 | Elemento | Descrição |
