@@ -126,6 +126,72 @@ O ESP-ADF é o framework de áudio da Espressif e merece investigação document
 
 Se nenhuma biblioteca completa atender à observabilidade, integrar decoders como componentes independentes e construir transporte, buffering e I²S no projeto. Oferece controle, mas amplia esforço de integração e manutenção. Licenças e obrigações de redistribuição precisam ser verificadas.
 
+
+## 4.1 Inventário de serviços do produto sob ESP-IDF
+
+A pesquisa da plataforma não pode se limitar ao caminho de áudio. O ESP-IDF deve ser avaliado como base do produto inteiro: conectividade, servidor Web, interface local, sensores, persistência, atualização e diagnóstico. A existência de APIs oficiais reduz a necessidade de camadas externas, mas não elimina o trabalho de integração nem comprova que todos os componentes atendem aos requisitos específicos do YZ.
+
+| Subsistema do YZ | Recurso ESP-IDF / componente a avaliar | Aplicação no projeto | Questões para a PoC |
+|---|---|---|---|
+| Wi-Fi | `esp_wifi`, `esp_netif`, event loop | Provisionamento, conexão, reconexão e estado de rede | Reconexão sem bloquear áudio; coexistência Wi-Fi/BLE; consumo de heap |
+| Streams | `esp_http_client`, mbedTLS | HTTP/HTTPS, redirects, leitura incremental e TLS | ICY, chunked, redirects, timeout, certificados e reconexão |
+| Servidor Web | `esp_http_server` | Painel administrativo, APIs REST, configuração e cadastro de estações | Concorrência com streaming, limites de sockets, upload, autenticação e uso de RAM |
+| Áudio/I²S | driver I²S, DMA e componentes de codec | PCM estéreo para PCM5102A | DMA, tamanho de buffer, clock, underrun, formatos e recuperação |
+| Decodificação | `esp_audio_codec` / ESP-ADF / ESP-GMF ou decoder alternativo | MP3/AAC e possíveis formatos futuros | Licenças, memória, CPU, streaming incremental e latência |
+| Display TFT | driver LCD/SPI do ESP-IDF; LVGL como componente opcional | Interface local e atualização de tela | Controlador exato do display, DMA, taxa de atualização e impacto sobre áudio |
+| Encoder | GPIO, interrupções e/ou GPTimer | Navegação, seleção, volume e clique | Debounce, perda de eventos e interação com tarefas |
+| Sensor ambiental | driver I²C e componente BME280 | Temperatura, pressão e umidade | Endereço I²C, frequência de amostragem, tratamento de falha e dependência externa |
+| Persistência | NVS e sistema de arquivos, se necessário | Wi-Fi, estações, favoritos, preferências e configuração | Limites de gravação, versionamento de schema, recuperação e partições |
+| Atualização | OTA e tabela de partições | Atualização de firmware pelo painel ou mecanismo definido | Espaço para duas imagens, rollback, assinatura e estratégia de recuperação |
+| Diagnóstico | ESP log, heap caps, watchdogs, event loop e métricas próprias | Telemetria, diagnóstico de falhas e suporte | Logs sem bloquear, métricas exportáveis e retenção de eventos |
+| Bluetooth | BLE nativo do ESP32-S3; transmissor Bluetooth externo no escopo atual | BLE pode atender configuração/provisionamento; áudio segue pela saída analógica do PCM5102A para transmissor externo | Não planejar A2DP nativo no ESP32-S3: o chip não oferece Bluetooth Classic |
+
+### Evidências e implicações
+
+- **I²S:** o ESP32-S3 possui dois periféricos I²S e o driver nativo oferece modos Standard, TDM e PDM. Para o PCM5102A, o caso central é I²S TX em modo Standard estéreo. Isso favorece o controle de DMA, clocks e buffers no IDF. [R5]
+- **I²C:** deve ser tratado separadamente de I²S. O barramento I²C atende o BME280 e outros periféricos compatíveis; a configuração deve registrar controlador, pinos, frequência e endereços. O driver I²C é parte do ESP-IDF.
+- **HTTP/HTTPS:** o ESP-IDF fornece cliente HTTP e servidor HTTP como componentes oficiais. O cliente é candidato ao transporte dos streams; o servidor é candidato ao painel administrativo. A presença dessas APIs não resolve automaticamente parsing ICY, catálogo de estações, autenticação, segurança ou UX; essas são responsabilidades da aplicação. [R10]
+- **Áudio e codecs:** a biblioteca oficial `esp_audio_codec` declara suporte a MP3, AAC, FLAC, Opus, Vorbis e outros formatos, com compatibilidade documentada para ESP32-S3 em suas versões publicadas. A documentação alerta que AAC-Plus pode exigir mais CPU e memória e que a tarefa de decoder precisa de stack dimensionada. É necessário validar a versão exata e a licença de cada componente binário/fonte antes de aprovar. [R16]
+- **Pipeline de áudio:** o ESP-GMF possui exemplo oficial de reprodução HTTP com pipeline `io_http → decoder → efeitos → saída`, direcionado a ESP32-S3-Korvo V3 por padrão, e declara compatibilidade com linhas específicas do ESP-IDF 5.4 e 5.5. É uma evidência concreta de caminho de integração, mas não prova suporte pronto ao nosso hardware PCM5102A nem ao parsing ICY exigido. [R17]
+- **Display:** o IDF oferece drivers de LCD e interfaces SPI; LVGL pode ser integrado como componente. Precisamos confirmar o controlador exato do TFT 2,8", resolução, pinagem e se a atualização da tela pode ser isolada em tarefa de baixa prioridade.
+- **Bluetooth:** o ESP32-S3 suporta Bluetooth LE, mas não Bluetooth Classic. Portanto, A2DP como transmissor de áudio pelo próprio S3 não é uma opção nativa. Isso não bloqueia o escopo atual, que prevê PCM5102A com saída analógica alimentando um transmissor Bluetooth externo. Se no futuro o requisito mudar para A2DP nativo, será necessário outro chip/arquitetura. [R18]
+- **Flash e OTA:** os 16 MB de Flash dão margem para uma tabela de partições customizada, NVS, filesystem e imagens OTA, mas o layout deve ser calculado com os tamanhos reais do firmware e dos recursos. A documentação do IDF descreve partições NVS e esquemas OTA; não devemos assumir que a tabela padrão seja suficiente. [R19]
+
+### Dor real de adotar ESP-IDF nativo
+
+A dificuldade não é ausência de biblioteca para cada periférico. O IDF oferece APIs oficiais para a maioria dos blocos. A dor está em integrar esses blocos com contratos claros e sem interferência entre tarefas:
+
+1. **Mais engenharia de integração:** precisamos definir interfaces, ciclo de vida, ownership de periféricos, filas, eventos, timeouts e política de erro. O framework não entrega a aplicação pronta.
+2. **Áudio é o caminho crítico:** transporte HTTP, parser de resposta/ICY, decoder, buffer PCM e I²S precisam formar um pipeline com backpressure. Uma tarefa de display ou servidor Web não pode consumir tempo ou memória a ponto de causar underrun.
+3. **Curva de build e configuração:** CMake, Kconfig, component manager, partition table, menuconfig, toolchain e versões exigem disciplina. A configuração é poderosa, mas menos imediata que instalar bibliotecas Arduino.
+4. **Compatibilidade e manutenção:** componentes de terceiros podem acompanhar versões diferentes do IDF, depender de APIs internas ou trazer binários pré-compilados. É necessário fixar versões, auditar licenças e manter um inventário SBOM/dependências.
+5. **Debug mais explícito:** falhas de heap, stack, deadlock, watchdog, TLS e concorrência exigem instrumentação e análise de logs. Isso é trabalho adicional, mas também oferece maior visibilidade sobre a causa.
+6. **Portabilidade de bibliotecas:** uma biblioteca Arduino pode não compilar diretamente como componente IDF ou pode assumir que controla Wi-Fi/I²S globalmente. No modo híbrido, devemos definir uma única camada proprietária de cada periférico.
+
+A assistência de IA pode acelerar leitura de documentação, geração de código, análise de logs, testes e depuração. Não elimina a necessidade de compilar, medir e testar no hardware real: temporização, ruído, estabilidade de RF/energia, comportamento de DMA e consumo real de memória não podem ser validados apenas por inspeção de código.
+
+### Escopo obrigatório da pesquisa documental
+
+- [ ] Wi-Fi, provisionamento, reconexão e coexistência com BLE.
+- [ ] Cliente HTTP/HTTPS para streams e servidor HTTP para painel Web.
+- [ ] Parsing ICY, redirects, chunked transfer e tipos de conteúdo.
+- [ ] ESP-ADF, ESP-GMF e `esp_audio_codec`: arquitetura, codecs, compatibilidade, releases e licenças.
+- [ ] I²S TX, DMA, PCM5102A, clocks e buffers.
+- [ ] TFT 2,8", controlador real, SPI/LCD e LVGL.
+- [ ] Encoder, GPIO, debounce e eventos.
+- [ ] BME280 por I²C: driver, biblioteca e licença.
+- [ ] NVS, filesystem, tabela de partições, OTA e rollback.
+- [ ] Heap interno, PSRAM, stack por tarefa, watchdog e observabilidade.
+- [ ] Dependências transitivas, licenças, manutenção e versões compatíveis.
+- [ ] Integração simultânea: áudio + Wi-Fi + painel Web + TFT + sensor durante teste prolongado.
+
+## 7.1 Referências adicionais
+
+- [R16] Espressif — ESP Audio Codec / Component Registry: https://components.espressif.com/components/espressif/esp_audio_codec
+- [R17] Espressif — ESP-GMF example: Play HTTP Music: https://github.com/espressif/esp-gmf/blob/main/gmf_examples/basic_examples/pipeline_play_http_music/README.md
+- [R18] Espressif — ESP32-S3 Bluetooth LE overview (Bluetooth Classic não suportado): https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-guides/ble/overview.html
+- [R19] Espressif — ESP32-S3 partition tables: https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-guides/partition-tables.html
+
 ## 5. Comparação preliminar
 
 Escala qualitativa: Forte, Adequado, Condicional ou A verificar. Classificações preliminares baseadas em documentação, não medições de bancada.
