@@ -157,6 +157,15 @@ O painel administrativo deverá permitir:
 - Não utilizar MD5 ou SHA-256 simples para armazenar senhas.
 - **Não haverá API REST pública nesta primeira versão.**
 
+## Engenharia de plataforma e SDD
+
+A seleção do framework será conduzida por pesquisa documental, matriz comparativa e prova de conceito reproduzível. A decisão permanece em aberto até a conclusão dos testes.
+
+- [Avaliação documental Arduino-ESP32 × ESP-IDF](docs/FRAMEWORK_EVALUATION.md)
+- [Matriz comparativa e critérios de decisão](docs/FRAMEWORK_COMPARISON_MATRIX.md)
+- [Plano de prova de conceito](docs/FRAMEWORK_POC_PLAN.md)
+- [ADR 0001 — decisão de framework (pendente)](docs/ADR/0001-framework-de-firmware.md)
+
 ## Decisões técnicas e validação
 
 O projeto mantém explícita a diferença entre o que já está definido e o que ainda precisa ser avaliado.
