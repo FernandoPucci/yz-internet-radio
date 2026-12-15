@@ -179,23 +179,20 @@ A interface de diagnóstico deverá ajudar a separar quatro classes de problema:
 
 Não apresentar bitrate, latência ou qualidade como valores confirmados quando forem apenas estimativas ou metadados declarados pelo servidor.
 
-## 7. Referência de engenharia reversa: MicroTRX
+## 7. Diretrizes de implementação
 
-O arquivo `MicroTRX_v1_OPI.bin` analisado nesta pesquisa tem 16 MiB e contém strings compatíveis com firmware ESP32-S3/ESP-IDF e componentes Arduino Audio Tools.
+A arquitetura deverá ser desenvolvida e validada de forma independente, com base em documentação pública dos protocolos, bibliotecas selecionadas e testes reproduzíveis no hardware do YZ INTERNET RÁDIO.
 
-Foram identificadas referências explícitas a:
+As decisões de implementação deverão registrar:
 
-- host Radio Browser `de1.api.radio-browser.info`;
-- endpoint `/json/countries`;
-- pesquisas `/json/stations/search` por país, tag e nome;
-- parâmetros `hidebroken=true`, `lastcheckok=1`, `order=clickcount`, `reverse=true`, `limit` e `offset`;
-- campos `url_resolved` e `codec`;
-- mensagens de interface como `WORLD WEB RADIO`, `PREV PAGE` e `NEXT PAGE`;
-- componentes MP3/AAC, URLStream, HttpChunkReader e StreamCopy.
+- biblioteca e versão utilizadas para transporte HTTP/HTTPS;
+- estratégia e dimensões dos buffers;
+- decoder e formatos efetivamente suportados;
+- configuração do periférico I²S e DMA;
+- política de reconexão e recuperação de erros;
+- métricas coletadas durante os testes de estabilidade.
 
-Esses achados demonstram que o binário contém uma integração com Radio Browser e componentes de streaming de áudio. Ainda será necessário desassemblar e seguir referências de código para confirmar o fluxo de execução, os tamanhos de buffer, a configuração I²S e a implementação efetiva do player.
-
-O MicroTRX será tratado como **referência de estudo**, não como implementação a copiar. O código-fonte não foi localizado nesta investigação; o projeto aparece catalogado como closed source no repositório [awesome-ats-mini](https://github.com/esp32-si4732/awesome-ats-mini).
+Nenhuma escolha de biblioteca, tamanho de buffer, prioridade de tarefa ou configuração elétrica deverá ser considerada definitiva antes de testes no ESP32-S3 com o PCM5102A.
 
 ## 8. Plano de validação
 
