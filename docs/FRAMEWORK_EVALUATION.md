@@ -192,6 +192,67 @@ A assistência de IA pode acelerar leitura de documentação, geração de códi
 - [R18] Espressif — ESP32-S3 Bluetooth LE overview (Bluetooth Classic não suportado): https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-guides/ble/overview.html
 - [R19] Espressif — ESP32-S3 partition tables: https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-guides/partition-tables.html
 
+
+## 4.2 Requisito de alimentação por bateria LiPo
+
+O YZ INTERNET RÁDIO deverá operar tanto alimentado por uma fonte externa quanto por uma bateria LiPo recarregável. A alimentação por bateria é requisito de arquitetura e deve ser considerada desde o dimensionamento elétrico, firmware, interface e validação de autonomia.
+
+### Requisitos funcionais
+
+- [ ] Operar a partir de bateria LiPo, com tensão regulada adequada a cada trilho.
+- [ ] Permitir operação enquanto a bateria está sendo carregada, caso o circuito de carga escolhido suporte power-path/load sharing.
+- [ ] Medir e apresentar nível de bateria, tensão e estado de carga com método de medição validado.
+- [ ] Implementar aviso de bateria fraca e desligamento controlado antes da região insegura de descarga.
+- [ ] Persistir configurações e estado necessário antes do desligamento por baixa tensão.
+- [ ] Não interromper o áudio por atualizações de display, leitura de sensores ou telemetria de bateria.
+- [ ] Medir autonomia em cenários representativos: streaming Wi-Fi, display ativo, painel Web habilitado e volume/saída definidos.
+- [ ] Documentar carregamento, proteção, temperatura, limites de corrente e comportamento durante conexão USB/fonte externa.
+
+### Arquitetura de energia a investigar
+
+1. **Bateria:** confirmar química, número de células em série (1S ou outra configuração), capacidade nominal, corrente contínua e pico, conector e proteção existente. Não assumir capacidade ou tensão final sem identificar a bateria real.
+2. **Carregador e power-path:** selecionar carregador compatível com a bateria e avaliar gerenciamento de carga com o sistema ligado. Um carregador simples sem power-path pode não alimentar corretamente a carga do sistema durante uso simultâneo.
+3. **Reguladores:** definir trilhos necessários (por exemplo, 3,3 V para ESP32-S3 e periféricos; trilho separado se display/backlight ou outros módulos exigirem). Verificar eficiência em toda a faixa de tensão da bateria e corrente transitória.
+4. **Picos de corrente:** dimensionar conversor, trilhas, conectores e capacitores para picos de Wi-Fi e periféricos. A Espressif recomenda alimentação de 3,3 V com capacidade de pelo menos 500 mA para o projeto básico e desacoplamento adequado; a corrente real do produto deve ser medida e pode exigir margem adicional. [R20]
+5. **Medição da bateria:** avaliar divisor resistivo com ADC, circuito de fuel gauge ou monitor dedicado. Tensão de LiPo não representa linearmente o percentual de carga; se exibirmos porcentagem, calibrar com a célula e carga reais.
+6. **Proteção:** definir proteção contra subtensão, sobrecorrente, curto-circuito, sobrecarga e temperatura, conforme bateria e carregador. Não depender apenas de uma rotina de firmware para proteção elétrica.
+7. **Ruído:** verificar ruído conduzido pelo conversor DC/DC e retorno de corrente no DAC/saída analógica; separar caminhos de potência e áudio, revisar aterramento e medir ruído com Wi-Fi transmitindo.
+8. **Firmware:** criar um serviço PowerManager responsável por telemetria, estados de alimentação, alertas, política de brilho/backlight e desligamento controlado. O serviço não deve alterar clocks ou suspender tarefas do pipeline de áudio de forma inesperada.
+
+### Impacto na autonomia
+
+A autonomia deve ser calculada a partir da energia utilizável da bateria e do consumo médio medido do conjunto, incluindo perdas de conversão:
+
+`autonomia (h) ≈ energia utilizável (Wh) / potência média do sistema (W)`
+
+A capacidade em mAh, isoladamente, não basta. Devemos medir corrente na bateria e tensão ao longo de sessões reais, registrar brilho do display, qualidade de Wi-Fi, volume/saída e estado do painel Web. Não prometer autonomia antes dessas medições.
+
+### Estados de energia propostos
+
+- **External Power:** fonte externa detectada; carregar e operar conforme capacidade do power-path.
+- **Battery Normal:** operação normal, com telemetria periódica.
+- **Battery Low:** alerta visual e eventual redução de backlight, sem degradar áudio.
+- **Battery Critical:** interromper operações não essenciais, salvar estado e realizar desligamento seguro.
+- **Charging:** indicar carga; permitir operação simultânea somente se o circuito de power-path tiver sido projetado e validado para isso.
+
+### Evidência de baixo consumo do SoC e cautela
+
+O datasheet do ESP32-S3 apresenta correntes de operação que variam significativamente conforme frequência, instruções executadas e estado dos periféricos; também documenta modos de baixo consumo. Esses números do SoC não representam o consumo do produto completo, especialmente com Wi-Fi ativo, display, DAC e conversores. Para rádio tocando stream continuamente, deep sleep não é um modo operacional aplicável. [R21]
+
+### Questões pendentes antes do esquemático
+
+- [ ] Identificar a bateria LiPo pretendida: tensão nominal, 1S/2S, capacidade e corrente máxima.
+- [ ] Definir autonomia-alvo em horas e perfil de uso.
+- [ ] Definir se o aparelho deverá tocar enquanto carrega.
+- [ ] Selecionar carregador com power-path ou arquitetura equivalente.
+- [ ] Escolher reguladores e medir eficiência em toda a faixa da bateria.
+- [ ] Definir medição de carga e proteção independente do firmware.
+- [ ] Medir consumo por subsistema e ruído na saída de áudio.
+- [ ] Definir política de alerta, redução de brilho e desligamento seguro.
+
+- [R20] Espressif — ESP32-S3 Hardware Design Guidelines, power supply: https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32s3/schematic-checklist.html
+- [R21] Espressif — ESP32-S3 Datasheet, current consumption and low-power modes: https://documentation.espressif.com/esp32_s3_datasheet_en.pdf
+
 ## 5. Comparação preliminar
 
 Escala qualitativa: Forte, Adequado, Condicional ou A verificar. Classificações preliminares baseadas em documentação, não medições de bancada.
