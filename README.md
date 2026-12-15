@@ -131,6 +131,10 @@ A implementação deverá manter responsabilidades separadas e interfaces claras
 
 Os nomes acima representam uma proposta de separação lógica; não significam que todos os módulos já estejam implementados.
 
+## Arquitetura de Web Radio
+
+A arquitetura de descoberta e reprodução está sendo detalhada em **[docs/WEB_RADIO_ARCHITECTURE.md](docs/WEB_RADIO_ARCHITECTURE.md)**. O documento propõe múltiplas fontes de estações (Radio Browser, SHOUTcast, Icecast, listas M3U/PLS/XSPF e URLs personalizadas), separação entre `StationManager` e `AudioEngine`, tratamento de HTTP/ICY, buffers independentes, diagnóstico e validação da saída I²S com o PCM5102A.
+
 ## Biblioteca de emissoras
 
 A biblioteca inicial de estações será fornecida pelo firmware. Em uma etapa posterior, o painel Web permitirá administrar emissoras e favoritos.
