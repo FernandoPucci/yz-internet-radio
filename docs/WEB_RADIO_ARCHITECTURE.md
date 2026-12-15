@@ -141,17 +141,7 @@ O parser deverá remover os blocos de metadados do fluxo antes de entregar os by
 
 ## 5. Codecs e compatibilidade
 
-A investigação do firmware MicroTRX encontrou referências a:
-
-- `MP3DecoderHelix`;
-- `AACDecoderHelix`;
-- `URLStream`;
-- `HttpChunkReader`;
-- `WiFiClient`;
-- `StreamCopy`;
-- biblioteca Arduino Audio Tools.
-
-Essas referências são evidências estáticas extraídas do BIN analisado; não comprovam, isoladamente, a configuração exata do pipeline ou a qualidade da implementação.
+MP3 e AAC são candidatos iniciais para a implementação. A seleção de decoders e bibliotecas deverá considerar licenças, consumo de CPU/RAM, suporte a mudanças de formato e compatibilidade com streams reais.
 
 Para o YZ, MP3 e AAC são candidatos iniciais. Outros codecs deverão ser priorizados conforme demanda, licenças, consumo de CPU/RAM e compatibilidade com streams reais. O decoder deverá informar ao subsistema I²S mudanças de sample rate, número de canais e formato PCM.
 
@@ -231,4 +221,4 @@ Os limites numéricos de duração, latência, ocupação mínima do buffer e ta
 
 ---
 
-**Nota de status:** este documento registra a arquitetura proposta e os resultados preliminares da análise estática do MicroTRX. Não representa funcionalidades já implementadas nem decisões de hardware/firmware definitivamente congeladas.
+**Nota de status:** este documento registra a arquitetura proposta e os critérios de validação. Não representa funcionalidades já implementadas nem decisões de hardware/firmware definitivamente congeladas.
