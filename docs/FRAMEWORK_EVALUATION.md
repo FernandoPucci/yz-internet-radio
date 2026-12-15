@@ -1,0 +1,192 @@
+# Avaliação de plataforma — Arduino-ESP32 × ESP-IDF
+
+- Projeto: YZ INTERNET RÁDIO
+- Status: pesquisa documental e análise preliminar; decisão não tomada
+- Data de referência: 14/12/2026
+- Hardware-alvo: ESP32-S3-WROOM-1 N16R8 (16 MB Flash, 8 MB PSRAM), DAC PCM5102A por I²S
+- Issue de controle: [#1 — Gate de plataforma](https://github.com/FernandoPucci/yz-internet-radio/issues/1)
+
+> Este documento reúne evidências documentais e análise técnica para orientar a prova de conceito. Não substitui testes no hardware real e não declara uma plataforma vencedora.
+
+## 1. Resumo executivo
+
+A escolha não deve ser tratada como “Arduino ou uma biblioteca ESP”. As alternativas reais são:
+
+1. Arduino-ESP32 como framework principal.
+2. ESP-IDF nativo.
+3. ESP-IDF com Arduino-ESP32 como componente.
+
+A opção 3 é oficialmente documentada pela Espressif e precisa entrar na comparação. A documentação descreve a integração como destinada a usuários avançados. As versões precisam ser fixadas em conjunto: a documentação consultada registra Arduino Core 4.0.0 compatível com ESP-IDF 5.5 na página de integração e a documentação de migração registra Arduino-ESP32 4.0 sobre ESP-IDF 6.1.1. Não misturar instruções de linhas distintas. [R1][R2][R3]
+
+Hipótese de trabalho, não decisão: ESP-IDF nativo ou ESP-IDF com Arduino como componente parecem candidatos fortes para um produto que exige controle explícito de tarefas, memória, rede, I²S/DMA e diagnóstico. Entretanto, a biblioteca de áudio escolhida pode alterar substancialmente o custo e a viabilidade de cada alternativa. A PoC deve resolver isso.
+
+## 2. Requisitos que influenciam a escolha
+
+- Wi-Fi e reconexão.
+- HTTP/HTTPS, redirects, leitura contínua e respostas chunked.
+- Parsing de cabeçalhos e metadados ICY.
+- Decoders inicialmente MP3 e AAC.
+- Buffers de rede e PCM independentes.
+- I²S TX com DMA para PCM5102A.
+- Uso criterioso de RAM interna e PSRAM.
+- Tarefas concorrentes para rede, decoder, I²S, interface, sensores e painel Web.
+- Display TFT, encoder e BME280.
+- Telemetria, logging, testes e build reproduzível.
+
+A memória é uma preocupação real. A Espressif explica que buffers dinâmicos de Wi-Fi e lwIP compartilham heap com a aplicação, que a configuração de buffers influencia throughput e memória disponível e que não existe configuração universal para todos os projetos. [R4]
+
+O ESP32-S3 possui I²S em modo Standard, com slots estéreo e larguras de 8/16/24/32 bits. A documentação do periférico deve ser a referência para formato, clock, DMA e restrições do SoC. A API Arduino é uma camada de conveniência, não uma prova de que todos os requisitos de temporização e observabilidade estejam resolvidos. [R5]
+
+## 3. Alternativas em avaliação
+
+### A. Arduino-ESP32 como framework principal
+
+O Arduino-ESP32 fornece APIs familiares e ecossistema amplo. A documentação Arduino-ESP32 lista suporte a I²S e Wi-Fi no ESP32-S3. [R6]
+
+Vantagens:
+- Curva inicial geralmente menor para prototipagem e integração de periféricos.
+- Ecossistema amplo de bibliotecas Arduino.
+- Há bibliotecas de áudio voltadas a rádio de Internet e DACs I²S.
+- Menor atrito inicial para exemplos de display, encoder e sensores.
+
+Riscos:
+- Bibliotecas podem encapsular rede, decoder, tarefas e buffers, dificultando instrumentação e substituição isolada.
+- Alocações dinâmicas e comportamento sob pressão de heap precisam ser medidos.
+- Compatibilidade pode variar entre versões do Core, ESP-IDF e bibliotecas.
+- O loop principal não deve executar operações bloqueantes de áudio; ainda será necessário projetar concorrência, filas e ownership dos buffers.
+
+Comprovar:
+- Se a biblioteca candidata permite observar/controlar buffer, decoder, I²S e reconexão.
+- Se TFT, painel Web e sensores podem operar sem interrupções audíveis.
+- Se heap interno e PSRAM permanecem estáveis em HTTPS e streams longos.
+
+### B. ESP-IDF nativo
+
+O ESP-IDF é o framework oficial da Espressif, organizado em componentes, com configuração Kconfig, build CMake e APIs nativas para periféricos, rede, FreeRTOS e memória. [R9]
+
+Vantagens:
+- Controle explícito da configuração do sistema e dos componentes.
+- Acesso direto a Wi-Fi, HTTP client, TLS, I²S, heap/PSRAM, FreeRTOS e logging.
+- Alinhamento com arquitetura em componentes independentes e interfaces testáveis.
+- Instrumentação detalhada de filas, buffers, tempos, falhas e memória.
+- HTTP client oficial suporta HTTPS via mbedTLS e modo de HTTP streaming. [R10]
+
+Riscos:
+- Maior custo inicial de configuração e integração.
+- Pode exigir portar/adaptar bibliotecas que assumem APIs Arduino.
+- É necessário selecionar, integrar e manter decoders e camada de áudio.
+- Controle mais fino não produz automaticamente áudio melhor.
+
+Comprovar:
+- Disponibilidade de componentes/decoders MP3 e AAC com licença, manutenção e desempenho adequados.
+- Complexidade real do pipeline stream, ICY, decoder, PCM e I²S.
+- Esforço de integração do display, encoder, BME280 e painel Web.
+
+### C. ESP-IDF com Arduino-ESP32 como componente
+
+A Espressif documenta o Arduino-ESP32 como componente de um projeto ESP-IDF. O projeto mantém o sistema de build, Kconfig e organização de componentes do IDF, permitindo usar APIs Arduino quando agregarem valor. [R1][R2]
+
+Vantagens:
+- Mantém build, configuração e gerenciamento de componentes do ESP-IDF.
+- Permite reutilizar bibliotecas e APIs Arduino quando compatíveis.
+- Combina APIs nativas IDF com abstrações Arduino.
+- Pode facilitar a reutilização de biblioteca Arduino de áudio sem abandonar a estrutura IDF.
+
+Riscos:
+- Compatibilidade de versões é dependência explícita.
+- Duas camadas aumentam a superfície de integração e podem criar duplicidade de inicialização ou conflitos de ownership de periféricos.
+- Exige definir qual camada é dona de cada periférico e serviço.
+- Nem toda biblioteca Arduino funciona automaticamente como componente IDF.
+
+Comprovar:
+- Compilação de biblioteca de áudio como componente.
+- Compatibilidade de I²S, Wi-Fi e FreeRTOS com o restante do projeto.
+- Ausência de conflitos de inicialização e dependências.
+- Ganho real em relação ao Arduino principal.
+
+## 4. Bibliotecas e frameworks de áudio candidatos
+
+### ESP32-audioI2S
+
+O projeto declara suporte a ESP32-S3, necessidade de PSRAM, DAC externo, compatibilidade testada com PCM5102A e codecs WAV, MP3, AAC, FLAC, Opus e Vorbis. Também declara suporte a streams ICY e playlists. [R7][R8]
+
+Interpretação: candidato direto para a primeira prova de áudio, pois reúne várias funções necessárias. O risco é o grau de controle e observabilidade sobre o pipeline. Inspecionar API, código e versão fixada antes de decidir se será usado integralmente, parcialmente ou apenas como referência.
+
+### Arduino Audio Tools
+
+O projeto oferece componentes para pipelines, streams, codecs e I/O. Sua documentação diferencia suporte completo de suporte parcial/não testado em plataformas. A tabela de arquiteturas não prova automaticamente que todos os recursos funcionam no ESP32-S3; a combinação exata de I²S, URLStream, codec e versão precisa ser validada. [R11][R12]
+
+Interpretação: candidato para pipeline modular, mas verificar individualmente os blocos necessários, dependências e suporte ao ESP32-S3.
+
+### ESP-ADF
+
+O ESP-ADF é o framework de áudio da Espressif e merece investigação documental. Antes de incluí-lo na PoC, confirmar suporte e manutenção para ESP32-S3, versões compatíveis do ESP-IDF, codecs MP3/AAC e custo de memória. Esta avaliação não declara compatibilidade completa nem o seleciona. [R14]
+
+### Decoders isolados
+
+Se nenhuma biblioteca completa atender à observabilidade, integrar decoders como componentes independentes e construir transporte, buffering e I²S no projeto. Oferece controle, mas amplia esforço de integração e manutenção. Licenças e obrigações de redistribuição precisam ser verificadas.
+
+## 5. Comparação preliminar
+
+Escala qualitativa: Forte, Adequado, Condicional ou A verificar. Classificações preliminares baseadas em documentação, não medições de bancada.
+
+| Critério | Arduino principal | ESP-IDF nativo | IDF + Arduino |
+|---|---|---|---|
+| Facilidade de protótipo | Forte | Condicional | Adequado |
+| Controle de build/Kconfig | Condicional | Forte | Forte |
+| Acesso às APIs nativas IDF | Disponível, com limites da integração | Forte | Forte |
+| Ecossistema Arduino | Forte | Condicional (portabilidade) | Forte, sujeito a compatibilidade |
+| Pipeline de áudio pronto | Candidato direto | A verificar | Candidato, a validar como componente |
+| Controle de tarefas/buffers | Adequado, exige disciplina | Forte | Forte |
+| Instrumentação profunda | Adequado | Forte | Forte |
+| Periféricos Arduino | Forte | Condicional | Forte |
+| Risco de compatibilidade | Moderado | Moderado | Maior superfície |
+| Complexidade inicial | Menor | Maior | Maior |
+| Adequação preliminar ao YZ | Candidato | Candidato forte | Candidato forte |
+
+Leitura: não há vencedor documental. Arduino reduz atrito inicial e possui biblioteca de áudio com compatibilidade declarada para ESP32-S3/PCM5102A. ESP-IDF oferece maior controle nativo. O híbrido pode combinar vantagens, mas aumenta a complexidade de compatibilidade. A PoC deverá resolver as incertezas.
+
+## 6. Critérios eliminatórios
+
+- Compilar de forma reproduzível para ESP32-S3 N16R8.
+- Produzir áudio estéreo I²S estável pelo PCM5102A.
+- Reproduzir HTTP e HTTPS com recuperação controlada.
+- Não entregar bytes de framing/ICY metadata incorretamente ao decoder.
+- Expor métricas mínimas de buffer, decoder e I²S.
+- Não apresentar crescimento contínuo de memória, travamentos ou underruns sob a carga definida.
+- Possuir licenças e dependências compatíveis com a distribuição planejada.
+
+## 7. Referências técnicas
+
+As páginas online são mutáveis. Registrar versão/commit efetivamente usados na PoC e, quando possível, guardar permalink versionado.
+
+- [R1] Espressif — Arduino as an ESP-IDF component: https://docs.espressif.com/projects/arduino-esp32/en/latest/esp-idf_component.html
+- [R2] Espressif — Arduino component on GitHub: https://github.com/espressif/arduino-esp32/blob/master/docs/en/esp-idf_component.rst
+- [R3] Espressif — Arduino-ESP32 migration guide 3.x to 4.0: https://docs.espressif.com/projects/arduino-esp32/en/latest/migration_guides/3.x_to_4.0.html
+- [R4] Espressif — ESP32-S3 Wi-Fi performance and power save: https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-guides/wifi-driver/wifi-performance-and-power-save.html
+- [R5] Espressif — ESP32-S3 I²S peripheral: https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-reference/peripherals/i2s.html
+- [R6] Espressif — Arduino-ESP32 libraries and peripheral support: https://docs.espressif.com/projects/arduino-esp32/en/latest/libraries.html
+- [R7] ESP32-audioI2S repository: https://github.com/schreibfaul1/ESP32-audioI2S
+- [R8] ESP32-audioI2S Wiki: https://github.com/schreibfaul1/ESP32-audioI2S/wiki
+- [R9] Espressif — ESP-IDF build system: https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-guides/build-system.html
+- [R10] Espressif — ESP HTTP Client for ESP32-S3: https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-reference/protocols/esp_http_client.html
+- [R11] Arduino Audio Tools repository: https://github.com/pschatzmann/arduino-audio-tools
+- [R12] Arduino Audio Tools supported architectures: https://github.com/pschatzmann/arduino-audio-tools/wiki/Supported-Architectures
+- [R13] Espressif — ESP-IDF versions: https://docs.espressif.com/projects/esp-idf/en/latest/esp32/versions.html
+- [R14] Espressif — ESP-ADF repository: https://github.com/espressif/esp-adf
+- [R15] Texas Instruments — PCM5102A: https://www.ti.com/product/PCM5102A
+
+## 8. Pendências
+
+- [ ] Fixar versão de ESP-IDF para comparação.
+- [ ] Fixar versão correspondente de Arduino-ESP32 e validar compatibilidade.
+- [ ] Inspecionar dependências, licença e API da versão escolhida de ESP32-audioI2S.
+- [ ] Inspecionar licença e suporte S3 dos componentes necessários do Arduino Audio Tools.
+- [ ] Investigar ESP-ADF para ESP32-S3 e codecs MP3/AAC.
+- [ ] Definir casos de teste e métricas comuns às três alternativas.
+- [ ] Executar PoCs e anexar resultados em FRAMEWORK_POC_RESULTS.md.
+- [ ] Registrar decisão final em ADR/0001-framework-de-firmware.md.
+
+## 9. Estado
+
+**DECISÃO NÃO TOMADA.** Pesquisa documental reduz o espaço de busca, mas não substitui a prova de conceito. Nenhum framework ou decoder está aprovado para produção.
