@@ -1,8 +1,9 @@
 # SDD — Inicialização do display TFT de 2,8"
 
 - **Status:** bring-up físico, orientação, texto, Boot Splash e UI LVGL
-  observados no display; ajustes finais implementados e build final aprovado;
-  validação física integrada desta revisão pendente
+  observados no display; ajustes finais implementados, build final aprovado,
+  ciclo Splash → UI confirmado no hardware e estabilidade visual prolongada
+  confirmada
 - **Issue:** [#7 — Inicializar display TFT de 2,8 polegadas](https://github.com/FernandoPucci/yz-internet-radio/issues/7)
 - **Branch de referência:** `feature/issue-7-main-ui`
 - **Commit-base:** `d420745`
@@ -64,8 +65,8 @@ Preparar um firmware mínimo, compilável com ESP-IDF 5.5.7, que:
 | R-08 | Registrar logs úteis | Diretriz de implementação | **Confirmado no monitor serial** |
 | R-09 | Não integrar LVGL nem splash no bring-up original | Escopo explicitamente reduzido | **Concluído no bring-up; extensão posterior registrada** |
 | R-10 | Alimentar e gravar pelo mesmo USB-C, sem fonte externa | Estado e plano de bancada informados | **Confirmado como procedimento** |
-| R-11 | Não apresentar emissora, bitrate, Wi-Fi ou RSSI fictícios | Diretriz da revisão final | **Implementado; validação visual integrada pendente** |
-| R-12 | Transicionar da Splash uma única vez após prazo mínimo e display pronto | Critério da Issue #7 | **Implementado; validação visual integrada pendente** |
+| R-11 | Não apresentar emissora, bitrate, Wi-Fi ou RSSI fictícios | Diretriz da revisão final | **Implementado e observado; estabilidade prolongada confirmada** |
+| R-12 | Transicionar da Splash uma única vez após prazo mínimo e display pronto | Critério da Issue #7 | **Confirmado no log final e na estabilidade prolongada** |
 
 ## 4. Estado de evidências
 
@@ -154,8 +155,8 @@ confirmá-las:
   firmware-fonte versionado para provar disponibilidade sistêmica.
 - Possibilidade de leitura de ID: SDO/MISO não está conectado no estado atual.
 - Consumo do display e corrente fornecida pelo regulador da placa ESP32-S3.
-- Flash, monitor serial e validação visual do ciclo completo desta revisão,
-  a serem realizados pelo usuário com o hardware conectado.
+- Confirmação explícita de estabilidade visual prolongada da UI do commit
+  `e6c92c5`, após permanecer em operação por alguns minutos.
 
 ## 5. Escopo
 
@@ -376,10 +377,9 @@ Resultado do build desta revisão:
   `CMakeLists.txt` e que faltava uma opção Kconfig, mas o CMake regenerou o
   projeto e o build terminou com sucesso. Nenhum warning de compilação C foi
   emitido para os arquivos alterados.
-- Flash e monitor do commit `33c199e` foram executados pelo usuário no
-  hardware, que confirmou aprovação integral do ciclo. Esta revisão posterior
-  corrigiu a espera do prazo mínimo e a sobrescrita do callback; ela ainda
-  precisa de novo flash e monitor.
+- Flash e monitor do commit `e6c92c5` foram executados pelo usuário no
+  hardware. O log confirmou Splash de **5009 ms**, transição única, UI pronta
+  e ausência do warning de callback sobrescrito.
 
 Primeiro teste físico realizado pelo usuário:
 
@@ -451,9 +451,10 @@ A tela é deliberadamente uma prova de layout sem estado falso de rádio:
 `Reprodução: parada`; não há nome de emissora, bitrate ou RSSI fictícios.
 
 A UI LVGL já foi observada no display físico conforme a evidência visual
-fornecida pelo usuário. A validação do commit `33c199e` também foi confirmada
-pelo usuário; a validação final desta revisão exige novo flash, monitor serial
-e observação do ciclo completo Splash → UI após as duas correções.
+fornecida pelo usuário. O commit `e6c92c5` foi gravado e o ciclo completo
+Splash → UI foi confirmado no monitor serial; a estabilidade visual
+prolongada desta versão também foi confirmada sem artefatos, travamento ou
+reset.
 
 ### Observação sobre a configuração local
 
@@ -524,8 +525,12 @@ relato do usuário. Build local, log ou backlight sozinho não conclui o teste.
   implementados; o build foi concluído com ESP-IDF 5.5.7.
 - **Validação física do commit `33c199e`:** o usuário confirmou que o ciclo
   passou integralmente, incluindo Splash, transição e UI sem artefatos. O log
-  enviado registrou `elapsed_ms=4990` e o warning de callback sobrescrito;
-  por isso, essa evidência não encerra a validação desta revisão posterior.
+  registrou `elapsed_ms=4990` e o warning de callback sobrescrito.
+- **Validação física do commit `e6c92c5`:** o usuário gravou o firmware e
+  enviou logs com `elapsed_ms=5009`, `main UI readiness confirmed` e
+  `main UI transition completed`, sem warning de callback sobrescrito. A
+  estabilidade visual prolongada foi confirmada sem artefatos, travamento ou
+  reset.
 
 ## 14. Critérios de aceite desta subetapa
 
@@ -543,19 +548,21 @@ relato do usuário. Build local, log ou backlight sozinho não conclui o teste.
   fornecida pelo usuário.
 - [x] Dados fictícios removidos da UI e substituídos por placeholders neutros.
 - [x] Readiness do display e execução única da transição representados no código.
-- [ ] Flash final desta revisão executado após as correções.
-- [ ] Splash medida em pelo menos cinco segundos após a correção de
-  quantização do tick.
-- [ ] Transição final Splash → UI observada sem o warning de callback
+- [x] Flash final desta revisão executado após as correções.
+- [x] Splash medida em pelo menos cinco segundos após a correção de
+  quantização do tick (`5009 ms`).
+- [x] Transição final Splash → UI observada sem o warning de callback
   sobrescrito.
-- [ ] Monitor serial final sem watchdog, brownout ou erros relevantes após as
+- [x] Monitor serial final sem watchdog, brownout ou erros relevantes após as
   correções.
+- [x] Estabilidade visual prolongada da UI final confirmada por alguns minutos,
+  sem artefatos, travamento ou reset.
 
-O bring-up mínimo, a orientação, o texto simples e o ciclo do commit `33c199e`
-foram validados fisicamente conforme confirmação do usuário. A UI LVGL foi
-implementada nesta branch e os placeholders neutros foram verificados sem
-artefatos. A validação final das correções de deadline e callback ainda está
-pendente. Não foram implementadas funcionalidades de Wi-Fi, streaming ou áudio.
+O bring-up mínimo, a orientação, o texto simples e o ciclo do commit `e6c92c5`
+foram validados fisicamente conforme logs e confirmação do usuário. A UI LVGL
+foi implementada nesta branch e os placeholders neutros foram verificados sem
+artefatos. A estabilidade prolongada foi confirmada. Não foram implementadas
+funcionalidades de Wi-Fi, streaming ou áudio.
 
 ## 15. Riscos e mitigação
 
@@ -597,4 +604,5 @@ pendente. Não foram implementadas funcionalidades de Wi-Fi, streaming ou áudio
 | 19/12/2026 | Criada a branch `feature/issue-7-main-ui`; integrada a UI LVGL 9.6.1 com `esp_lvgl_port` 2.9.3, buffers DMA parciais, fontes convertidas e transição não bloqueante após a Splash. |
 | 19/12/2026 | Revisão final implementada na branch específica: removidos dados fictícios da UI, adicionados placeholders neutros, readiness explícito do display, transição única após o mínimo de cinco segundos e logs de erro sem retry. |
 | 19/12/2026 | Build final da branch concluído com ESP-IDF 5.5.7; usuário confirmou flash, monitor e validação física integral do ciclo Splash → UI após estes ajustes. A saída serial detalhada não foi anexada. |
-| 19/12/2026 | Após o log físico registrar 4990 ms e a sobrescrita do callback na transição, corrigidos o deadline mínimo da Splash e a barreira de conclusão da Splash; novo build e nova validação física são necessários. |
+| 19/12/2026 | Após o log físico registrar 4990 ms e a sobrescrita do callback na transição, corrigidos o deadline mínimo da Splash e a barreira de conclusão da Splash; o commit `e6c92c5` foi compilado e validado no hardware com 5009 ms e sem warning de callback. |
+| 19/12/2026 | Usuário confirmou estabilidade visual prolongada do `e6c92c5` sem artefatos, travamento ou reset; critérios técnicos da Issue #7 atendidos. |
