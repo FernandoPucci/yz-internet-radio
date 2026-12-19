@@ -6,7 +6,6 @@
 #include "freertos/task.h"
 
 #define BOOT_SPLASH_DURATION_US (5LL * 1000 * 1000)
-#define BOOT_SPLASH_POLL_MS     10
 
 static const char *TAG = "boot_splash";
 
@@ -18,20 +17,36 @@ extern const uint8_t _binary_boot_splash_rgb565_bin_end[]
 static void boot_splash_task(void *context)
 {
     boot_splash_t *splash = (boot_splash_t *)context;
-    while (esp_timer_get_time() - splash->visible_since_us < BOOT_SPLASH_DURATION_US) {
-        vTaskDelay(pdMS_TO_TICKS(BOOT_SPLASH_POLL_MS));
-    }
+    vTaskDelay(pdMS_TO_TICKS(BOOT_SPLASH_DURATION_US / 1000));
 
     ESP_LOGI(
         TAG,
-        "visible elapsed_ms=%lld transition=main_ui",
+        "minimum visibility elapsed_ms=%lld",
         (esp_timer_get_time() - splash->visible_since_us) / 1000);
 
-    if (splash->ready_callback != NULL) {
-        esp_err_t err = splash->ready_callback(splash->callback_context);
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "main UI transition failed: %s", esp_err_to_name(err));
-        }
+    if (!splash->display_ready) {
+        ESP_LOGE(TAG, "main UI transition blocked: display is not ready");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    if (splash->transition_started) {
+        ESP_LOGE(TAG, "main UI transition already started; refusing duplicate call");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    splash->transition_started = true;
+    ESP_LOGI(TAG, "readiness conditions met; transitioning to main UI");
+    esp_err_t err = splash->ready_callback(splash->callback_context);
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "main UI transition failed; splash remains active: %s",
+            esp_err_to_name(err));
+    } else {
+        splash->ui_ready = true;
+        ESP_LOGI(TAG, "main UI transition completed");
     }
     vTaskDelete(NULL);
 }
@@ -42,13 +57,20 @@ esp_err_t boot_splash_start(
     boot_splash_ready_callback_t ready_callback,
     void *callback_context)
 {
-    if (splash == NULL || display == NULL) {
+    if (splash == NULL ||
+        display == NULL ||
+        display->io == NULL ||
+        display->panel == NULL ||
+        ready_callback == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
 
     splash->display = display;
     splash->ready_callback = ready_callback;
     splash->callback_context = callback_context;
+    splash->display_ready = true;
+    splash->transition_started = false;
+    splash->ui_ready = false;
 
     ESP_LOGI(TAG, "drawing embedded RGB565 splash");
     ESP_RETURN_ON_ERROR(
@@ -71,6 +93,7 @@ esp_err_t boot_splash_start(
         3,
         NULL);
     if (task_created != pdPASS) {
+        ESP_LOGE(TAG, "failed to create splash transition task");
         return ESP_ERR_NO_MEM;
     }
 

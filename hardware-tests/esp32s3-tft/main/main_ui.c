@@ -51,10 +51,13 @@ static esp_err_t create_main_screen(void)
     lv_obj_set_style_pad_all(card, 8, LV_PART_MAIN);
     lv_obj_align(card, LV_ALIGN_CENTER, 0, -10);
 
-    lv_obj_t *demo = lv_label_create(card);
-    lv_label_set_text(demo, "TELA PRINCIPAL - DEMONSTRAÇÃO");
-    set_label_style(demo, &yz_font_liberation_sans_regular_16, lv_color_hex(0x9CBBD0));
-    lv_obj_align(demo, LV_ALIGN_TOP_MID, 0, 2);
+    lv_obj_t *section_title = lv_label_create(card);
+    lv_label_set_text(section_title, "INFORMAÇÕES DO RÁDIO");
+    set_label_style(
+        section_title,
+        &yz_font_liberation_sans_regular_16,
+        lv_color_hex(0x9CBBD0));
+    lv_obj_align(section_title, LV_ALIGN_TOP_MID, 0, 2);
 
     lv_obj_t *station = lv_label_create(card);
     lv_label_set_text(station, "Nenhuma emissora selecionada");
@@ -69,32 +72,29 @@ static esp_err_t create_main_screen(void)
         lv_color_hex(0x00D9FF));
     lv_obj_align(state, LV_ALIGN_BOTTOM_MID, 0, -2);
 
-    lv_obj_t *sample_panel = lv_obj_create(screen);
-    lv_obj_set_size(sample_panel, 304, 56);
-    lv_obj_set_style_bg_color(sample_panel, lv_color_hex(0x0B2436), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(sample_panel, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_border_width(sample_panel, 1, LV_PART_MAIN);
-    lv_obj_set_style_border_color(sample_panel, lv_color_hex(0x27729A), LV_PART_MAIN);
-    lv_obj_set_style_radius(sample_panel, 6, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(sample_panel, 0, LV_PART_MAIN);
-    lv_obj_align(sample_panel, LV_ALIGN_BOTTOM_MID, 0, -2);
+    lv_obj_t *status_panel = lv_obj_create(screen);
+    lv_obj_set_size(status_panel, 304, 56);
+    lv_obj_set_style_bg_color(status_panel, lv_color_hex(0x0B2436), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(status_panel, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(status_panel, 1, LV_PART_MAIN);
+    lv_obj_set_style_border_color(status_panel, lv_color_hex(0x27729A), LV_PART_MAIN);
+    lv_obj_set_style_radius(status_panel, 6, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(status_panel, 0, LV_PART_MAIN);
+    lv_obj_align(status_panel, LV_ALIGN_BOTTOM_MID, 0, -2);
 
-    lv_obj_t *sample_data = lv_label_create(sample_panel);
+    lv_obj_t *status_data = lv_label_create(status_panel);
     lv_label_set_text(
-        sample_data,
-        "DADOS DE EXEMPLO\n"
-        "MELODY FM 94,1 | 128 kbps\n"
-        "Wi-Fi conectado | Sinal: -42 dBm");
-    lv_obj_set_width(sample_data, 288);
-    lv_obj_set_height(sample_data, 54);
+        status_data,
+        "Wi-Fi: não configurado\n"
+        "Reprodução: parada");
+    lv_obj_set_width(status_data, 288);
+    lv_obj_set_height(status_data, 54);
     set_label_style(
-        sample_data,
+        status_data,
         &yz_font_dejavu_sans_bold_14,
         lv_color_hex(0xF4F8FC));
-    lv_obj_set_style_text_line_space(sample_data, 0, LV_PART_MAIN);
-    lv_obj_align(sample_data, LV_ALIGN_CENTER, 0, 0);
-
-    ESP_LOGI(TAG, "sample data: MELODY FM 94,1, 128 kbps, Wi-Fi -42 dBm");
+    lv_obj_set_style_text_line_space(status_data, 0, LV_PART_MAIN);
+    lv_obj_align(status_data, LV_ALIGN_CENTER, 0, 0);
 
     return ESP_OK;
 }
@@ -138,10 +138,12 @@ esp_err_t main_ui_start(void *context)
 
     s_display = lvgl_port_add_disp(&display_config);
     if (s_display == NULL) {
+        ESP_LOGE(TAG, "main UI display registration failed: no memory");
         return ESP_ERR_NO_MEM;
     }
 
     if (!lvgl_port_lock(1000)) {
+        ESP_LOGE(TAG, "main UI object creation failed: LVGL lock timeout");
         return ESP_ERR_TIMEOUT;
     }
     esp_err_t err = create_main_screen();

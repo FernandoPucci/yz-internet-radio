@@ -1,13 +1,15 @@
 # SDD — Inicialização do display TFT de 2,8"
 
-- **Status:** orientação, texto e Boot Splash validados; UI LVGL implementada,
-  validação física da UI pendente
+- **Status:** bring-up físico, orientação, texto, Boot Splash e UI LVGL
+  observados no display; ajustes finais implementados e build final aprovado;
+  validação física integrada desta revisão pendente
 - **Issue:** [#7 — Inicializar display TFT de 2,8 polegadas](https://github.com/FernandoPucci/yz-internet-radio/issues/7)
 - **Branch de referência:** `feature/issue-7-main-ui`
 - **Commit-base:** `d420745`
 - **Framework alvo:** ESP-IDF 5.5.7
 - **Alvo:** ESP32-S3
-- **Escopo deste documento:** referência da subetapa de identificação e bring-up mínimo do LCD.
+- **Escopo deste documento:** referência do bring-up mínimo do LCD e da extensão
+  posterior com Boot Splash e prova de UI LVGL.
 
 > Este documento separa evidência de hipótese. Nenhuma sequência de inicialização de
 > controlador será implementada enquanto o controlador real não tiver evidência
@@ -17,8 +19,12 @@
 
 O projeto YZ INTERNET RÁDIO prevê uma interface visual em display TFT colorido e
 registra a Issue #7 para identificar, inicializar e validar esse subsistema em
-bancada. A etapa atual deve validar primeiro a comunicação SPI e a capacidade de
-desenho mínimo, antes de LVGL, da tela principal ou da Boot Splash Screen.
+bancada. O escopo original desta documentação foi o bring-up mínimo: comunicação
+SPI, desenho controlado, orientação e texto antes de qualquer integração gráfica.
+
+Após a validação desse bring-up, a branch foi estendida com a Boot Splash e uma
+prova de UI LVGL. Essa extensão não transforma a tela em um rádio funcional:
+Wi-Fi, seleção de emissora, streaming e áudio continuam fora desta etapa.
 
 O repositório contém documentação arquitetural, a referência visual da splash e
 artefatos locais de uma prova de conceito anterior. Não há, no commit-base,
@@ -40,7 +46,9 @@ Preparar um firmware mínimo, compilável com ESP-IDF 5.5.7, que:
 5. tente apresentar texto curto por um rasterizador mínimo, se isso não exigir
    uma dependência desnecessária;
 6. registre parâmetros e erros no monitor serial;
-7. permaneça isolado do firmware final, sem LVGL e sem a arquitetura da UI.
+7. mantenha o projeto isolado do firmware final;
+8. como extensão posterior, apresente a Boot Splash e a prova de UI LVGL sem
+   introduzir dependências fictícias de Wi-Fi, áudio ou emissoras.
 
 ## 3. Rastreabilidade da Issue #7
 
@@ -54,8 +62,10 @@ Preparar um firmware mínimo, compilável com ESP-IDF 5.5.7, que:
 | R-06 | Validar orientação e dimensões | Critério de aceite | **Confirmado após teste físico** |
 | R-07 | Exibir texto simples, se possível | Critério de aceite | **Confirmado após teste físico** |
 | R-08 | Registrar logs úteis | Diretriz de implementação | **Confirmado no monitor serial** |
-| R-09 | Não integrar LVGL nem splash nesta fase | Escopo explicitamente reduzido | **Decidido para esta subetapa** |
+| R-09 | Não integrar LVGL nem splash no bring-up original | Escopo explicitamente reduzido | **Concluído no bring-up; extensão posterior registrada** |
 | R-10 | Alimentar e gravar pelo mesmo USB-C, sem fonte externa | Estado e plano de bancada informados | **Confirmado como procedimento** |
+| R-11 | Não apresentar emissora, bitrate, Wi-Fi ou RSSI fictícios | Diretriz da revisão final | **Implementado; validação visual integrada pendente** |
+| R-12 | Transicionar da Splash uma única vez após prazo mínimo e display pronto | Critério da Issue #7 | **Implementado; validação visual integrada pendente** |
 
 ## 4. Estado de evidências
 
@@ -120,11 +130,11 @@ Informações observadas ou informadas e validadas pelo usuário:
   suficiente para escolher entre elas.
 - **H-03 — Driver:** `espressif/esp_lcd_ili9341` 2.1.0 foi selecionado e
   compilou com ESP-IDF 5.5.7.
-- **H-04 — Barramento:** o teste inicial usa `SPI2_HOST`, com modo SPI 0 e
-  clock de 10 MHz; esses parâmetros ainda precisam de validação física.
-- **H-05 — Formato:** o teste usa 16 bpp, bytes RGB565 em ordem MSB-first e
-  componentes BGR; os offsets não foram alterados e as transformações de
-  orientação foram confirmadas visualmente.
+- **H-04 — Barramento:** `SPI2_HOST`, modo SPI 0 e clock de 10 MHz foram
+  confirmados pelo funcionamento físico do painel.
+- **H-05 — Formato:** 16 bpp, bytes RGB565 em ordem MSB-first e componentes
+  BGR foram confirmados fisicamente; os offsets não foram alterados e as
+  transformações de orientação foram confirmadas visualmente.
 
 Referências públicas consultadas para delimitar as hipóteses, não para
 confirmá-las:
@@ -137,18 +147,15 @@ confirmá-las:
 
 ### 4.3 Pendente
 
-- Correspondência entre o controlador informado no anúncio e o CI da unidade
-  física, caso seja necessário confirmar por inspeção.
 - Datasheet, esquema ou documentação do fabricante da unidade física.
 - Identificação inequívoca da placa de desenvolvimento e seu esquemático.
-- Confirmação de que GPIOs 8–12 estão expostos e disponíveis na PCB.
 - Conflitos com periféricos futuros ou com firmware existente; a busca no
   código disponível não encontrou atribuições para GPIOs 8–12, mas não há
   firmware-fonte versionado para provar disponibilidade sistêmica.
-- Host SPI, frequência, modo/polaridade, largura de transação, formato de
-  pixel, ordem RGB/BGR e offsets.
 - Possibilidade de leitura de ID: SDO/MISO não está conectado no estado atual.
 - Consumo do display e corrente fornecida pelo regulador da placa ESP32-S3.
+- Flash, monitor serial e validação visual do ciclo completo desta revisão,
+  a serem realizados pelo usuário com o hardware conectado.
 
 ## 5. Escopo
 
@@ -162,12 +169,15 @@ confirmá-las:
 - Logs seriais de estado, parâmetros e erros.
 - Build, flash e monitor pela USB-C do computador.
 - Documentação dos resultados observados pelo usuário.
+- Extensão posterior com Boot Splash RGB565 e UI LVGL em landscape 320 × 240,
+  sem afirmar funcionalidades de rádio.
 
 ### Excluído
 
-- LVGL.
-- Boot Splash Screen e sua temporização de aproximadamente cinco segundos.
-- Tela principal do rádio.
+- No bring-up original, LVGL, Boot Splash Screen e a tela principal ficaram
+  fora do escopo; a extensão posterior documentada nas seções seguintes inclui
+  uma prova mínima desses elementos.
+- Tela funcional definitiva do rádio.
 - Wi-Fi, streaming, Audio Engine, encoder e BME280.
 - Touchscreen.
 - MicroSD.
@@ -192,8 +202,8 @@ confirmá-las:
 
 - **NFR-01 — Versão:** preservar ESP-IDF 5.5.7; não usar Arduino Core,
   TFT_eSPI ou Arduino_GFX sem nova discussão e aprovação.
-- **NFR-02 — Isolamento:** o teste não deve alterar a arquitetura do rádio nem
-  antecipar LVGL.
+- **NFR-02 — Isolamento:** o projeto de display permanece isolado da arquitetura
+  do rádio; a extensão LVGL é uma prova local e não implementa seus subsistemas.
 - **NFR-03 — Segurança elétrica:** manter 3V3, GND, J1 e USB-C conforme a
   montagem validada; não paralelizar fontes.
 - **NFR-04 — Reprodutibilidade:** registrar commit, versão do IDF, dependências,
@@ -343,22 +353,31 @@ idf.py build
 idf.py -p /dev/ttyACM<N> flash monitor
 ```
 
-Resultado do build:
+Resultados do build anterior do bring-up:
+
+- O firmware foi compilado, gravado e executado pela USB-C em `/dev/ttyACM0`;
+  o monitor confirmou as sequências de portrait e landscape sem erro serial.
+- A validação visual anterior confirmou cores, orientação, dimensões e texto.
+
+Resultado do build desta revisão:
 
 - `idf.py --version`: **ESP-IDF v5.5.7**.
-- `idf.py set-target esp32s3`: concluído.
+- Target efetivo: **ESP32-S3**, conforme `sdkconfig`.
 - `idf.py build`: concluído sem erros.
-- Firmware UI gerado: `build/esp32s3_tft_ui.bin`, aproximadamente 760 KB.
-- Bootloader gerado: 20.560 bytes.
-- Tamanho da menor partição de aplicação: 1 MiB; firmware ocupou `0xBAE20`,
-  com aproximadamente 27% livres.
-- `idf.py size`: código flash 404.510 bytes, dados flash 262.416 bytes,
-  DIRAM 145.211 bytes e buffers LVGL DMA de dois blocos de
-  `320 × 24 × 2 = 15.360` bytes cada.
-- Flash configurado no arquivo de argumentos: modo DIO, 80 MHz, 16 MB.
-- Flash executado pela USB-C em `/dev/ttyACM0`; o monitor confirmou a execução
-  repetida das sequências de portrait e landscape sem erro serial. A
-  validação visual confirmou cores, orientação, dimensões e texto.
+- Firmware gerado: `build/esp32s3_tft_ui.bin`, **766.368 bytes**
+  (`0xBB1A0`).
+- Bootloader gerado: **20.560 bytes** (`0x5050`).
+- Tamanho da menor partição de aplicação: **1 MiB**; firmware deixou
+  `0x44E60` bytes livres (**27%**).
+- `idf.py size`: código flash 405.118 bytes, dados flash 268.400 bytes,
+  DIRAM 145.227 bytes e imagem total de 766.257 bytes no relatório de tamanho.
+- Flash configurado: modo DIO, 80 MHz, **16 MB**; PSRAM octal ESP-PSRAM64.
+- Warnings relevantes: o IDF informou que `esp_blockdev` não contém
+  `CMakeLists.txt` e que faltava uma opção Kconfig, mas o CMake regenerou o
+  projeto e o build terminou com sucesso. Nenhum warning de compilação C foi
+  emitido para os arquivos alterados.
+- Flash e monitor do ciclo final ainda não foram executados nesta sessão; serão
+  realizados pelo usuário no hardware e registrados após o retorno dos logs.
 
 Primeiro teste físico realizado pelo usuário:
 
@@ -422,14 +441,14 @@ A branch `feature/issue-7-main-ui` mantém a inicialização do painel em
   Bold 20 px, Bold Italic 18 px e DejaVu Sans Bold 14 px. Os subconjuntos
   incluem ASCII e os caracteres portugueses definidos no padrão.
 
-A tela é deliberadamente uma demonstração sem estado falso de rádio:
-`Nenhuma emissora selecionada` e `Aguardando configuração`. A faixa inferior
-`DADOS DE EXEMPLO` mostra `MELODY FM 94,1 | 128 kbps` e
-`Wi-Fi conectado | Sinal: -42 dBm` apenas para orientar o layout futuro.
+A tela é deliberadamente uma prova de layout sem estado falso de rádio:
+`Nenhuma emissora selecionada` e `Aguardando configuração`. Nesta revisão, a
+área inferior passou a mostrar somente `Wi-Fi: não configurado` e
+`Reprodução: parada`; não há nome de emissora, bitrate ou RSSI fictícios.
 
-Ainda pendente: flash e validação visual no ILI9341 físico desta branch,
-incluindo confirmação de BGR, troca de bytes, ausência de faixas e transição
-Splash → UI.
+A UI LVGL já foi observada no display físico conforme a evidência visual
+fornecida pelo usuário. A validação final desta revisão ainda exige flash,
+monitor serial e observação do ciclo completo Splash → UI após os ajustes.
 
 ### Observação sobre a configuração local
 
@@ -476,8 +495,10 @@ ESP32-S3-WROOM-1 N16R8 informado.
 
 ### Teste E — UI LVGL
 
-- conferir a Splash por aproximadamente cinco segundos;
-- conferir a transição para `TELA PRINCIPAL - DEMONSTRAÇÃO`;
+- conferir a Splash por pelo menos aproximadamente cinco segundos;
+- conferir a transição única para `INFORMAÇÕES DO RÁDIO`;
+- conferir `Nenhuma emissora selecionada`, `Aguardando configuração`,
+  `Wi-Fi: não configurado` e `Reprodução: parada`;
 - verificar texto português e quatro estilos de fonte;
 - confirmar landscape 320 × 240 sem rotação por software;
 - confirmar cores corretas com `LCD_RGB_ENDIAN_BGR` e `swap_bytes=true`;
@@ -486,6 +507,18 @@ ESP32-S3-WROOM-1 N16R8 informado.
 
 Cada teste físico deve ser marcado como concluído somente após observação e
 relato do usuário. Build local, log ou backlight sozinho não conclui o teste.
+
+### Evidências separadas
+
+- **Testes físicos anteriores confirmados pelo usuário:** inicialização do
+  ILI9341, cores, orientação, dimensões, texto bitmap e atualizações repetidas;
+  a UI LVGL também foi observada no display conforme a evidência visual
+  fornecida.
+- **Esta execução:** placeholders neutros, condição explícita de prontidão,
+  transição única sem polling permanente e tratamento de erro foram
+  implementados; o build foi concluído com ESP-IDF 5.5.7.
+- **Ainda não realizado nesta execução:** flash, monitor serial e validação
+  visual do firmware com os ajustes finais.
 
 ## 14. Critérios de aceite desta subetapa
 
@@ -499,11 +532,19 @@ relato do usuário. Build local, log ou backlight sozinho não conclui o teste.
 - [x] Texto simples é exibido, se incluído.
 - [x] Logs seriais úteis são capturados.
 - [x] GPIOs, parâmetros SPI, controlador, driver e versão estão documentados.
+- [x] UI LVGL implementada e observada no display físico conforme evidência
+  fornecida pelo usuário.
+- [x] Dados fictícios removidos da UI e substituídos por placeholders neutros.
+- [x] Readiness do display e execução única da transição representados no código.
+- [ ] Flash final desta revisão executado.
+- [ ] Splash visível pelo mínimo de cinco segundos no ciclo final.
+- [ ] Transição final Splash → UI observada sem artefatos.
+- [ ] Monitor serial final sem watchdog, brownout ou erros relevantes.
 
 O bring-up mínimo, a orientação e o texto simples foram validados fisicamente.
-A UI LVGL e a separação Splash → UI foram implementadas nesta branch, mas a
-validação física da nova tela principal ainda é necessária. A issue #7 não será
-fechada antes desse teste.
+A UI LVGL foi implementada nesta branch e observada no display conforme
+evidência do usuário. Os ajustes finais foram compilados, mas o ciclo físico
+final ainda é necessário; a Issue #7 não será fechada antes dessa confirmação.
 
 ## 15. Riscos e mitigação
 
@@ -519,19 +560,16 @@ fechada antes desse teste.
 | Dependência externa incompatível | Falha de build ou manutenção | Fixar versão após validar no IDF escolhido |
 | Tela branca confundida com SPI funcional | Diagnóstico falso | Exigir padrões controlados e logs |
 
-## 16. Decisões pendentes para aprovação
+## 16. Pendências técnicas e operacionais
 
-1. O usuário possui foto, anúncio, datasheet ou marcação que confirme o
-   controlador? Caso contrário, aprovar a etapa de identificação antes do
-   firmware.
-2. A placa ESP32-S3 genérica pode ser identificada por modelo ou esquemático
-   para liberar a verificação dos GPIOs 8–12?
-3. Deve-se manter o teste em um novo projeto
-   `hardware-tests/esp32s3-tft/`, em vez de reutilizar o artefato `hello`?
-4. Após a identificação, aprovar o componente específico e sua versão, sem
-   introduzir LVGL?
-5. A leitura de ID com SDO/MISO será necessária e, se for, o usuário aprovará
-   a ligação temporária?
+1. Executar o flash e o monitor do firmware final pelo USB-C, sem
+   `erase-flash`.
+2. Confirmar no display o mínimo de cinco segundos da Splash, a transição única
+   e a UI neutra sem cortes, sobreposição, faixas, flicker ou corrupção.
+3. Registrar os logs finais e a estabilidade por alguns minutos, incluindo
+   watchdog, brownout, heap e PSRAM.
+4. Permanecem fora desta etapa a identificação formal da PCB, a medição de
+   consumo e a leitura de ID pelo SDO/MISO, que continua desconectado.
 
 ## 17. Histórico
 
@@ -546,3 +584,5 @@ fechada antes desse teste.
 | 19/12/2026 | Validadas fisicamente as duas orientações, dimensões lógicas, texto bitmap e atualizações repetidas sem corrupção. |
 | 19/12/2026 | Boot Splash RGB565 e galeria de fontes validadas no projeto isolado; definido Liberation Sans como padrão e DejaVu Sans Bold para cabeçalhos. |
 | 19/12/2026 | Criada a branch `feature/issue-7-main-ui`; integrada a UI LVGL 9.6.1 com `esp_lvgl_port` 2.9.3, buffers DMA parciais, fontes convertidas e transição não bloqueante após a Splash. |
+| 19/12/2026 | Revisão final implementada na branch específica: removidos dados fictícios da UI, adicionados placeholders neutros, readiness explícito do display, transição única após o mínimo de cinco segundos e logs de erro sem retry. |
+| 19/12/2026 | Build final da branch concluído com ESP-IDF 5.5.7; flash, monitor e validação física do ciclo após estes ajustes permanecem aguardando execução pelo usuário. |
