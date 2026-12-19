@@ -3,8 +3,6 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_err.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
 
 #define DISPLAY_PHYSICAL_WIDTH       240
 #define DISPLAY_PHYSICAL_HEIGHT      320
@@ -22,7 +20,6 @@
 typedef struct {
     esp_lcd_panel_io_handle_t io;
     esp_lcd_panel_handle_t panel;
-    SemaphoreHandle_t color_trans_done;
 } display_platform_t;
 
 esp_err_t display_platform_init(display_platform_t *display);

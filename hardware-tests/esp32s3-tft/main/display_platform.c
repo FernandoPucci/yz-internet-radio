@@ -7,39 +7,15 @@
 #include "esp_heap_caps.h"
 #include "esp_lcd_ili9341.h"
 #include "esp_log.h"
-#include "freertos/task.h"
 
 #define DISPLAY_HOST SPI2_HOST
 
 static const char *TAG = "display_platform";
 
-static bool IRAM_ATTR on_color_trans_done(
-    esp_lcd_panel_io_handle_t panel_io,
-    esp_lcd_panel_io_event_data_t *event_data,
-    void *user_ctx)
-{
-    (void)panel_io;
-    (void)event_data;
-
-    display_platform_t *display = (display_platform_t *)user_ctx;
-    BaseType_t high_task_woken = pdFALSE;
-    if (display != NULL && display->color_trans_done != NULL) {
-        xSemaphoreGiveFromISR(display->color_trans_done, &high_task_woken);
-    }
-    return high_task_woken == pdTRUE;
-}
-
 esp_err_t display_platform_init(display_platform_t *display)
 {
     ESP_RETURN_ON_FALSE(display != NULL, ESP_ERR_INVALID_ARG, TAG, "display is null");
     memset(display, 0, sizeof(*display));
-
-    display->color_trans_done = xSemaphoreCreateBinary();
-    ESP_RETURN_ON_FALSE(
-        display->color_trans_done != NULL,
-        ESP_ERR_NO_MEM,
-        TAG,
-        "color transfer semaphore allocation failed");
 
     const spi_bus_config_t bus_config = {
         .sclk_io_num = DISPLAY_PIN_SCLK,
@@ -63,8 +39,6 @@ esp_err_t display_platform_init(display_platform_t *display)
         .lcd_param_bits = 8,
         .spi_mode = 0,
         .trans_queue_depth = 10,
-        .on_color_trans_done = on_color_trans_done,
-        .user_ctx = display,
     };
     ESP_RETURN_ON_ERROR(
         esp_lcd_new_panel_io_spi(
@@ -171,7 +145,7 @@ esp_err_t display_platform_draw_rgb565(
     for (int y = 0; y < height; ++y) {
         /*
          * Assets are generated as native little-endian RGB565. The ILI9341
-         * path is MSB-first, so swap every pixel before submitting the DMA
+         * path is MSB-first, so swap every pixel before submitting the
          * transaction. LVGL uses its own equivalent swap_bytes flag later.
          */
         memcpy(
@@ -192,13 +166,21 @@ esp_err_t display_platform_draw_rgb565(
                 esp_err_to_name(err));
             break;
         }
-        if (xSemaphoreTake(display->color_trans_done, pdMS_TO_TICKS(1000)) != pdTRUE) {
+
+        /*
+         * A polling command with lcd_cmd=-1 is used as a queue barrier. It
+         * waits for the asynchronous color transaction to finish before the
+         * line buffer is reused, without installing a callback that LVGL
+         * would later have to overwrite.
+         */
+        err = esp_lcd_panel_io_tx_param(display->io, -1, NULL, 0);
+        if (err != ESP_OK) {
             ESP_LOGE(
                 TAG,
-                "%s row=%d DMA completion timeout",
+                "%s row=%d DMA completion barrier failed: %s",
                 asset_name != NULL ? asset_name : "(unnamed)",
-                y);
-            err = ESP_ERR_TIMEOUT;
+                y,
+                esp_err_to_name(err));
             break;
         }
     }

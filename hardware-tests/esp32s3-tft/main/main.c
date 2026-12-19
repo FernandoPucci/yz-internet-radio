@@ -7,16 +7,36 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "main_ui.h"
+#include <stdbool.h>
 
 static const char *TAG = "display_app";
 static display_platform_t s_display;
 static boot_splash_t s_splash;
+static bool s_ui_transition_attempted;
+static bool s_ui_ready;
 
 esp_err_t main_ui_start(void *context);
 
 static esp_err_t transition_to_main_ui(void *context)
 {
-    return main_ui_start(context);
+    if (s_ui_transition_attempted || s_ui_ready) {
+        ESP_LOGE(TAG, "main UI transition requested more than once");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    s_ui_transition_attempted = true;
+    esp_err_t err = main_ui_start(context);
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "main UI initialization failed; UI is not ready: %s",
+            esp_err_to_name(err));
+        return err;
+    }
+
+    s_ui_ready = true;
+    ESP_LOGI(TAG, "main UI readiness confirmed");
+    return ESP_OK;
 }
 
 void app_main(void)
