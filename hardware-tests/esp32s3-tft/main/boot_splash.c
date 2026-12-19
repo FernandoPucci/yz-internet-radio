@@ -17,7 +17,25 @@ extern const uint8_t _binary_boot_splash_rgb565_bin_end[]
 static void boot_splash_task(void *context)
 {
     boot_splash_t *splash = (boot_splash_t *)context;
-    vTaskDelay(pdMS_TO_TICKS(BOOT_SPLASH_DURATION_US / 1000));
+    /*
+     * Delay against the absolute deadline instead of polling at a fixed
+     * interval. The final short delay compensates for FreeRTOS tick
+     * quantization so the measured visibility cannot be below five seconds.
+     */
+    while (true) {
+        const int64_t remaining_us =
+            BOOT_SPLASH_DURATION_US -
+            (esp_timer_get_time() - splash->visible_since_us);
+        if (remaining_us <= 0) {
+            break;
+        }
+
+        TickType_t delay_ticks = pdMS_TO_TICKS((remaining_us + 999) / 1000);
+        if (delay_ticks == 0) {
+            delay_ticks = 1;
+        }
+        vTaskDelay(delay_ticks);
+    }
 
     ESP_LOGI(
         TAG,

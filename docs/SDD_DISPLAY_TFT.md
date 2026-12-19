@@ -364,20 +364,22 @@ Resultado do build desta revisão:
 - `idf.py --version`: **ESP-IDF v5.5.7**.
 - Target efetivo: **ESP32-S3**, conforme `sdkconfig`.
 - `idf.py build`: concluído sem erros.
-- Firmware gerado: `build/esp32s3_tft_ui.bin`, **766.368 bytes**
-  (`0xBB1A0`).
+- Firmware gerado: `build/esp32s3_tft_ui.bin`, **766.320 bytes**
+  (`0xBB170`).
 - Bootloader gerado: **20.560 bytes** (`0x5050`).
 - Tamanho da menor partição de aplicação: **1 MiB**; firmware deixou
-  `0x44E60` bytes livres (**27%**).
-- `idf.py size`: código flash 405.118 bytes, dados flash 268.400 bytes,
-  DIRAM 145.227 bytes e imagem total de 766.257 bytes no relatório de tamanho.
+  `0x44E90` bytes livres (**27%**).
+- `idf.py size`: código flash 405.158 bytes, dados flash 268.336 bytes,
+  DIRAM 145.191 bytes e imagem total de 766.197 bytes no relatório de tamanho.
 - Flash configurado: modo DIO, 80 MHz, **16 MB**; PSRAM octal ESP-PSRAM64.
 - Warnings relevantes: o IDF informou que `esp_blockdev` não contém
   `CMakeLists.txt` e que faltava uma opção Kconfig, mas o CMake regenerou o
   projeto e o build terminou com sucesso. Nenhum warning de compilação C foi
   emitido para os arquivos alterados.
-- Flash e monitor do ciclo final ainda não foram executados nesta sessão; serão
-  realizados pelo usuário no hardware e registrados após o retorno dos logs.
+- Flash e monitor do commit `33c199e` foram executados pelo usuário no
+  hardware, que confirmou aprovação integral do ciclo. Esta revisão posterior
+  corrigiu a espera do prazo mínimo e a sobrescrita do callback; ela ainda
+  precisa de novo flash e monitor.
 
 Primeiro teste físico realizado pelo usuário:
 
@@ -429,11 +431,13 @@ A branch `feature/issue-7-main-ui` mantém a inicialização do painel em
 `display_platform.c` e separa as responsabilidades:
 
 - `boot_splash.c`: desenha o asset RGB565 validado e inicia a contagem de cinco
-  segundos sem bloquear a tarefa principal durante a espera;
+  segundos sem bloquear a tarefa principal durante a espera; a espera usa um
+  deadline absoluto para compensar a quantização do tick;
 - `main_ui.c`: inicializa o `esp_lvgl_port` e registra o display lógico
   landscape de 320 × 240 somente na transição;
 - `display_platform.c`: preserva SPI2, 10 MHz, BGR, GPIOs 8–12 e o callback
-  usado para reciclar a linha DMA da Splash;
+  do LVGL como proprietário da conclusão de flush; a Splash aguarda a fila SPI
+  por uma barreira síncrona antes de reutilizar sua linha DMA;
 - `main_ui.c`: usa dois buffers LVGL DMA parciais de 24 linhas, com
   `swap_bytes=true`. O `esp_lvgl_port` é o único proprietário do callback de
   flush depois da transição;
@@ -447,8 +451,9 @@ A tela é deliberadamente uma prova de layout sem estado falso de rádio:
 `Reprodução: parada`; não há nome de emissora, bitrate ou RSSI fictícios.
 
 A UI LVGL já foi observada no display físico conforme a evidência visual
-fornecida pelo usuário. A validação final desta revisão ainda exige flash,
-monitor serial e observação do ciclo completo Splash → UI após os ajustes.
+fornecida pelo usuário. A validação do commit `33c199e` também foi confirmada
+pelo usuário; a validação final desta revisão exige novo flash, monitor serial
+e observação do ciclo completo Splash → UI após as duas correções.
 
 ### Observação sobre a configuração local
 
@@ -517,8 +522,10 @@ relato do usuário. Build local, log ou backlight sozinho não conclui o teste.
 - **Esta execução:** placeholders neutros, condição explícita de prontidão,
   transição única sem polling permanente e tratamento de erro foram
   implementados; o build foi concluído com ESP-IDF 5.5.7.
-- **Ainda não realizado nesta execução:** flash, monitor serial e validação
-  visual do firmware com os ajustes finais.
+- **Validação física do commit `33c199e`:** o usuário confirmou que o ciclo
+  passou integralmente, incluindo Splash, transição e UI sem artefatos. O log
+  enviado registrou `elapsed_ms=4990` e o warning de callback sobrescrito;
+  por isso, essa evidência não encerra a validação desta revisão posterior.
 
 ## 14. Critérios de aceite desta subetapa
 
@@ -536,15 +543,19 @@ relato do usuário. Build local, log ou backlight sozinho não conclui o teste.
   fornecida pelo usuário.
 - [x] Dados fictícios removidos da UI e substituídos por placeholders neutros.
 - [x] Readiness do display e execução única da transição representados no código.
-- [ ] Flash final desta revisão executado.
-- [ ] Splash visível pelo mínimo de cinco segundos no ciclo final.
-- [ ] Transição final Splash → UI observada sem artefatos.
-- [ ] Monitor serial final sem watchdog, brownout ou erros relevantes.
+- [ ] Flash final desta revisão executado após as correções.
+- [ ] Splash medida em pelo menos cinco segundos após a correção de
+  quantização do tick.
+- [ ] Transição final Splash → UI observada sem o warning de callback
+  sobrescrito.
+- [ ] Monitor serial final sem watchdog, brownout ou erros relevantes após as
+  correções.
 
-O bring-up mínimo, a orientação e o texto simples foram validados fisicamente.
-A UI LVGL foi implementada nesta branch e observada no display conforme
-evidência do usuário. Os ajustes finais foram compilados, mas o ciclo físico
-final ainda é necessário; a Issue #7 não será fechada antes dessa confirmação.
+O bring-up mínimo, a orientação, o texto simples e o ciclo do commit `33c199e`
+foram validados fisicamente conforme confirmação do usuário. A UI LVGL foi
+implementada nesta branch e os placeholders neutros foram verificados sem
+artefatos. A validação final das correções de deadline e callback ainda está
+pendente. Não foram implementadas funcionalidades de Wi-Fi, streaming ou áudio.
 
 ## 15. Riscos e mitigação
 
@@ -585,4 +596,5 @@ final ainda é necessário; a Issue #7 não será fechada antes dessa confirmaç
 | 19/12/2026 | Boot Splash RGB565 e galeria de fontes validadas no projeto isolado; definido Liberation Sans como padrão e DejaVu Sans Bold para cabeçalhos. |
 | 19/12/2026 | Criada a branch `feature/issue-7-main-ui`; integrada a UI LVGL 9.6.1 com `esp_lvgl_port` 2.9.3, buffers DMA parciais, fontes convertidas e transição não bloqueante após a Splash. |
 | 19/12/2026 | Revisão final implementada na branch específica: removidos dados fictícios da UI, adicionados placeholders neutros, readiness explícito do display, transição única após o mínimo de cinco segundos e logs de erro sem retry. |
-| 19/12/2026 | Build final da branch concluído com ESP-IDF 5.5.7; flash, monitor e validação física do ciclo após estes ajustes permanecem aguardando execução pelo usuário. |
+| 19/12/2026 | Build final da branch concluído com ESP-IDF 5.5.7; usuário confirmou flash, monitor e validação física integral do ciclo Splash → UI após estes ajustes. A saída serial detalhada não foi anexada. |
+| 19/12/2026 | Após o log físico registrar 4990 ms e a sobrescrita do callback na transição, corrigidos o deadline mínimo da Splash e a barreira de conclusão da Splash; novo build e nova validação física são necessários. |
