@@ -1,9 +1,9 @@
 # SDD — Inicialização do display TFT de 2,8"
 
-- **Status:** aprovado para implementação incremental; validação física pendente
+- **Status:** orientação e texto validados fisicamente
 - **Issue:** [#7 — Inicializar display TFT de 2,8 polegadas](https://github.com/FernandoPucci/yz-internet-radio/issues/7)
-- **Branch:** `feature/issue-7-display-tft`
-- **Commit-base:** `6fe77c01c716687ffbb03c2f29ac7dd7b126f6d0`
+- **Branch:** `feature/issue-7-display-orientation-text`
+- **Commit-base:** `d420745`
 - **Framework alvo:** ESP-IDF 5.5.7
 - **Alvo:** ESP32-S3
 - **Escopo deste documento:** referência da subetapa de identificação e bring-up mínimo do LCD.
@@ -50,8 +50,8 @@ Preparar um firmware mínimo, compilável com ESP-IDF 5.5.7, que:
 | R-03 | Usar ESP-IDF 5.5.7 | Diretriz desta subetapa | **Confirmado no build** |
 | R-04 | Preferir `esp_lcd` | Diretriz técnica desta subetapa | **Selecionado** |
 | R-05 | Desenhar cores sólidas e validar atualização | Critérios de cores e atualização | **Confirmado pelo usuário após teste físico** |
-| R-06 | Validar orientação e dimensões | Critério de aceite | **Pendente** |
-| R-07 | Exibir texto simples, se possível | Critério de aceite | **Pendente** |
+| R-06 | Validar orientação e dimensões | Critério de aceite | **Confirmado após teste físico** |
+| R-07 | Exibir texto simples, se possível | Critério de aceite | **Confirmado após teste físico** |
 | R-08 | Registrar logs úteis | Diretriz de implementação | **Confirmado no monitor serial** |
 | R-09 | Não integrar LVGL nem splash nesta fase | Escopo explicitamente reduzido | **Decidido para esta subetapa** |
 | R-10 | Alimentar e gravar pelo mesmo USB-C, sem fonte externa | Estado e plano de bancada informados | **Confirmado como procedimento** |
@@ -122,9 +122,8 @@ Informações observadas ou informadas e validadas pelo usuário:
 - **H-04 — Barramento:** o teste inicial usa `SPI2_HOST`, com modo SPI 0 e
   clock de 10 MHz; esses parâmetros ainda precisam de validação física.
 - **H-05 — Formato:** o teste usa 16 bpp, bytes RGB565 em ordem MSB-first e
-  componentes BGR; offsets,
-  orientação e eventual necessidade de ajustes ainda precisam de validação
-  visual.
+  componentes BGR; os offsets não foram alterados e as transformações de
+  orientação foram confirmadas visualmente.
 
 Referências públicas consultadas para delimitar as hipóteses, não para
 confirmá-las:
@@ -145,11 +144,9 @@ confirmá-las:
   código disponível não encontrou atribuições para GPIOs 8–12, mas não há
   firmware-fonte versionado para provar disponibilidade sistêmica.
 - Host SPI, frequência, modo/polaridade, largura de transação, formato de
-  pixel, ordem RGB/BGR, offsets e orientação inicial.
+  pixel, ordem RGB/BGR e offsets.
 - Possibilidade de leitura de ID: SDO/MISO não está conectado no estado atual.
 - Consumo do display e corrente fornecida pelo regulador da placa ESP32-S3.
-- Teste de orientação portrait/landscape.
-- Texto simples no display.
 
 ## 5. Escopo
 
@@ -159,7 +156,7 @@ confirmá-las:
 - Inicialização de SPI e sinais CS/DC/RESET.
 - Inicialização de LCD somente após identificação documentada.
 - Preenchimento de tela com cinco cores sólidas em sequência temporizada.
-- Texto curto opcional, usando fonte bitmap mínima local se aprovado.
+- Texto curto usando fonte bitmap 5x7 local, sem dependência adicional.
 - Logs seriais de estado, parâmetros e erros.
 - Build, flash e monitor pela USB-C do computador.
 - Documentação dos resultados observados pelo usuário.
@@ -265,8 +262,7 @@ O projeto é autônomo, fácil de remover ou promover depois. O `build/`,
    incluindo reset e sequência de init documentada.
 5. **Pattern runner:** desenho de retângulo preenchido e transição
    temporizada.
-6. **Text renderer opcional:** fonte bitmap mínima local, sem LVGL, somente
-   após as cores.
+6. **Text renderer:** fonte bitmap local 5x7, sem LVGL, somente após as cores.
 7. **Diagnóstico:** `ESP_LOGI/W/E` para etapas, versão, parâmetros e erros.
 
 ### 9.3 Ciclo de inicialização proposto
@@ -318,7 +314,7 @@ Possíveis resultados:
 | `espressif/esp_lcd_ili9341` | Selecionado, versão 2.1.0 | Compilado e validado no display com ESP-IDF 5.5.7 |
 | LVGL | Fora do escopo | Não adicionar |
 | TFT_eSPI / Arduino_GFX | Fora do escopo | Não adicionar sem aprovação |
-| Fonte de texto | Pendente | Preferir bitmap local; justificar dependência se necessária |
+| Fonte de texto | Confirmado | Bitmap local 5x7, sem LVGL ou dependência adicional |
 
 ## 12. Build, flash e monitor
 
@@ -338,12 +334,13 @@ Resultado do build:
 - `idf.py --version`: **ESP-IDF v5.5.7**.
 - `idf.py set-target esp32s3`: concluído.
 - `idf.py build`: concluído sem erros.
-- Firmware gerado: `build/esp32s3_tft_bringup.bin`, 250.912 bytes.
+- Firmware gerado: `build/esp32s3_tft_bringup.bin`, 253.088 bytes.
 - Bootloader gerado: 20.560 bytes.
 - Tamanho da menor partição de aplicação: 1 MiB; firmware ocupou 0x3d420.
 - Flash configurado no arquivo de argumentos: modo DIO, 80 MHz, 16 MB.
-- Flash executado pela USB-C em `/dev/ttyACM0`; o usuário confirmou o
-  funcionamento final dos padrões.
+- Flash executado pela USB-C em `/dev/ttyACM0`; o monitor confirmou a execução
+  repetida das sequências de portrait e landscape sem erro serial. A
+  validação visual confirmou cores, orientação, dimensões e texto.
 
 Primeiro teste físico realizado pelo usuário:
 
@@ -368,6 +365,26 @@ Regras:
 - não usar fonte externa no display;
 - não executar `erase-flash` sem motivo técnico claro e autorização;
 - registrar a saída de `idf.py --version`, build e monitor.
+
+### Implementação desta etapa
+
+O bring-up agora executa, em ciclo contínuo e isolado:
+
+- portrait com área lógica de **240 × 320**, usando `swap_xy=false`;
+- portrait com `mirror_x=false` e `mirror_y=true`;
+- landscape com área lógica de **320 × 240**, usando `swap_xy=true`,
+  `mirror_x=false` e `mirror_y=false`;
+- os cinco padrões de cor em cada orientação;
+- texto bitmap local 5x7, ampliado 3x, em `(10, 10)`, com os rótulos
+  `PORTRAIT` e `LANDSCAPE`.
+
+O buffer de linha SPI foi dimensionado pela maior dimensão lógica
+(`320 × 2` bytes), sem alterar GPIOs, alimentação ou frequência.
+
+Validação física concluída: as cinco cores permaneceram corretas, as duas
+orientações apresentaram as dimensões lógicas esperadas, os textos ficaram
+legíveis na posição conhecida e as atualizações repetidas não apresentaram
+corrupção.
 
 ### Observação sobre a configuração local
 
@@ -423,14 +440,14 @@ relato do usuário. Build local, log ou backlight sozinho não conclui o teste.
 - [x] Firmware é gravado pela USB-C do computador.
 - [x] Inicialização executa no display físico.
 - [x] Vermelho, verde, azul, branco e preto são exibidos corretamente.
-- [ ] Orientação e dimensões são verificadas.
-- [ ] Texto simples é exibido, se incluído.
+- [x] Orientação e dimensões são verificadas.
+- [x] Texto simples é exibido, se incluído.
 - [x] Logs seriais úteis são capturados.
 - [x] GPIOs, parâmetros SPI, controlador, driver e versão estão documentados.
 
-O bring-up mínimo foi validado. Orientação e texto permanecem como próxima
-etapa opcional; LVGL, Boot Splash Screen e integração com a tela principal
-continuam fora desta subetapa. A issue #7 não será fechada.
+O bring-up mínimo, a orientação e o texto simples foram validados fisicamente.
+LVGL, Boot Splash Screen e integração com a tela principal continuam fora
+desta subetapa. A issue #7 não será fechada.
 
 ## 15. Riscos e mitigação
 
@@ -469,3 +486,5 @@ continuam fora desta subetapa. A issue #7 não será fechada.
 | 19/12/2026 | Primeiro teste físico confirmou SPI/LCD; corrigida ordem de bytes RGB565 após inversão observada entre padrões; novo flash pendente. |
 | 19/12/2026 | Segundo teste físico confirmou troca RGB/BGR; configuração ajustada para BGR antes do próximo flash. |
 | 19/12/2026 | Usuário confirmou funcionamento final das cinco cores, logs e inicialização pela USB-C. Orientação e texto permanecem pendentes. |
+| 19/12/2026 | Implementados `swap_xy` para portrait/landscape e rasterizador bitmap 5x7 local; validação física pendente. |
+| 19/12/2026 | Validadas fisicamente as duas orientações, dimensões lógicas, texto bitmap e atualizações repetidas sem corrupção. |
