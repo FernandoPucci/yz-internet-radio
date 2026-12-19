@@ -1,0 +1,12 @@
+# VS Code local settings
+.vscode/
+
+# ESP-IDF generated files
+build/
+sdkconfig
+sdkconfig.old
+managed_components/
+
+# Python
+__pycache__/
+*.pyc

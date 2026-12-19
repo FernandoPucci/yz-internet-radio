@@ -165,6 +165,7 @@ A seleção do framework será conduzida por pesquisa documental, matriz compara
 - [Matriz comparativa e critérios de decisão](docs/FRAMEWORK_COMPARISON_MATRIX.md)
 - [Plano de prova de conceito](docs/FRAMEWORK_POC_PLAN.md)
 - [ADR 0001 — decisão de framework (pendente)](docs/ADR/0001-framework-de-firmware.md)
+- [SDD — display TFT e bring-up SPI](docs/SDD_DISPLAY_TFT.md)
 
 ## Decisões técnicas e validação
 
@@ -175,6 +176,8 @@ O projeto mantém explícita a diferença entre o que já está definido e o que
 - MCU: ESP32-S3.
 - DAC: PCM5102A por I²S.
 - Display: TFT colorido de 2,8 polegadas.
+- Bring-up validado: controlador ILI9341, SPI em GPIO 12/11/10/9/8, driver
+  `esp_lcd_ili9341` 2.1.0 sobre ESP-IDF 5.5.7.
 - Encoder físico para interação.
 - Sensor ambiental BME280.
 - Saída analógica do DAC disponível para um transmissor Bluetooth externo.
@@ -186,7 +189,7 @@ O projeto mantém explícita a diferença entre o que já está definido e o que
 
 - Escolha entre **Arduino Core** e **ESP-IDF**.
 - Biblioteca/estratégia definitiva para reprodução de streams.
-- Identificação exata do módulo TFT, controlador e interface.
+- Orientação e renderização de texto do display TFT após o bring-up mínimo.
 - Identificação do encoder e definição da pinagem.
 - Definição dos GPIOs de I²S após identificar a placa ESP32-S3 e validar a montagem.
 - Identificação da bateria, química, circuito de carga/proteção e método de medição.
