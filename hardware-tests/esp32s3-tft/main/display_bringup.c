@@ -1,5 +1,6 @@
-#include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 #include "driver/spi_master.h"
@@ -10,15 +11,19 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 #define LCD_HOST                SPI2_HOST
 #define LCD_H_RES               240
 #define LCD_V_RES               320
+#define LCD_LANDSCAPE_WIDTH    LCD_V_RES
+#define LCD_LANDSCAPE_HEIGHT   LCD_H_RES
 #define LCD_PIXEL_CLOCK_HZ      (10 * 1000 * 1000)
 #define LCD_CMD_BITS            8
-#define LCD_PARAM_BITS          8
+#define LCD_PARAM_BITS         8
 
 #define LCD_PIN_SCLK            12
 #define LCD_PIN_MOSI            11
@@ -26,76 +31,115 @@
 #define LCD_PIN_DC              9
 #define LCD_PIN_RST             8
 
-#define PATTERN_DURATION_MS     3000
-#define TEXT_DURATION_MS        3000
-#define FONT_WIDTH              5
-#define FONT_HEIGHT             7
-#define TEXT_SCALE              3
-#define LCD_MAX_DIMENSION       ((LCD_H_RES > LCD_V_RES) ? LCD_H_RES : LCD_V_RES)
+#define SPLASH_DURATION_US      (5LL * 1000 * 1000)
+#define GALLERY_DURATION_US     (5000LL * 1000)
+#define DISPLAY_POLL_MS         10
 
 static const char *TAG = "display_bringup";
+static SemaphoreHandle_t s_color_trans_done;
+
+extern const uint8_t _binary_boot_splash_rgb565_bin_start[]
+    asm("_binary_boot_splash_rgb565_bin_start");
+extern const uint8_t _binary_boot_splash_rgb565_bin_end[]
+    asm("_binary_boot_splash_rgb565_bin_end");
+extern const uint8_t _binary_font_gallery_bin_start[]
+    asm("_binary_font_gallery_bin_start");
+extern const uint8_t _binary_font_gallery_bin_end[]
+    asm("_binary_font_gallery_bin_end");
 
 typedef struct {
     const char *name;
-    uint16_t color;
-} color_pattern_t;
+    const uint8_t *start;
+    const uint8_t *end;
+} embedded_asset_t;
 
-static const color_pattern_t PATTERNS[] = {
-    {"red", 0xF800},
-    {"green", 0x07E0},
-    {"blue", 0x001F},
-    {"white", 0xFFFF},
-    {"black", 0x0000},
+static const embedded_asset_t SPLASH_ASSET = {
+    .name = "boot_splash_rgb565",
+    .start = _binary_boot_splash_rgb565_bin_start,
+    .end = _binary_boot_splash_rgb565_bin_end,
 };
 
-static const uint8_t FONT_5X7[26][FONT_HEIGHT] = {
-    {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}, // A
-    {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E}, // B
-    {0x0F, 0x10, 0x10, 0x10, 0x10, 0x10, 0x0F}, // C
-    {0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E}, // D
-    {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F}, // E
-    {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10}, // F
-    {0x0F, 0x10, 0x10, 0x17, 0x11, 0x11, 0x0F}, // G
-    {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}, // H
-    {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x1F}, // I
-    {0x01, 0x01, 0x01, 0x01, 0x11, 0x11, 0x0E}, // J
-    {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11}, // K
-    {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F}, // L
-    {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11}, // M
-    {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11}, // N
-    {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}, // O
-    {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10}, // P
-    {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D}, // Q
-    {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11}, // R
-    {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E}, // S
-    {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}, // T
-    {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}, // U
-    {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04}, // V
-    {0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11}, // W
-    {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11}, // X
-    {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04}, // Y
-    {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F}, // Z
+static const embedded_asset_t GALLERY_ASSET = {
+    .name = "font_gallery",
+    .start = _binary_font_gallery_bin_start,
+    .end = _binary_font_gallery_bin_end,
 };
 
-static esp_err_t draw_solid_color(
-    esp_lcd_panel_handle_t panel,
-    int width,
-    int height,
-    uint16_t color)
+static bool IRAM_ATTR on_color_trans_done(
+    esp_lcd_panel_io_handle_t panel_io,
+    esp_lcd_panel_io_event_data_t *event_data,
+    void *user_ctx)
 {
-    uint16_t *line = heap_caps_malloc(width * sizeof(uint16_t), MALLOC_CAP_DMA);
-    ESP_RETURN_ON_FALSE(line != NULL, ESP_ERR_NO_MEM, TAG, "color line allocation failed");
-
-    for (int x = 0; x < width; ++x) {
-        // ILI9341 expects each RGB565 pixel most-significant byte first.
-        line[x] = SPI_SWAP_DATA_TX(color, 16);
+    (void)panel_io;
+    (void)event_data;
+    SemaphoreHandle_t done = (SemaphoreHandle_t)user_ctx;
+    BaseType_t high_task_woken = pdFALSE;
+    if (done != NULL) {
+        xSemaphoreGiveFromISR(done, &high_task_woken);
     }
+    return high_task_woken == pdTRUE;
+}
+
+static esp_err_t draw_embedded_rgb565(
+    esp_lcd_panel_handle_t panel,
+    const embedded_asset_t *asset,
+    int width,
+    int height)
+{
+    const size_t expected_size = (size_t)width * height * sizeof(uint16_t);
+    const size_t asset_size = (size_t)(asset->end - asset->start);
+    ESP_RETURN_ON_FALSE(
+        asset_size == expected_size,
+        ESP_ERR_INVALID_SIZE,
+        TAG,
+        "%s has %u bytes; expected %u",
+        asset->name,
+        (unsigned)asset_size,
+        (unsigned)expected_size);
+
+    uint16_t *line = heap_caps_malloc(width * sizeof(uint16_t), MALLOC_CAP_DMA);
+    ESP_RETURN_ON_FALSE(
+        line != NULL,
+        ESP_ERR_NO_MEM,
+        TAG,
+        "%s DMA line allocation failed",
+        asset->name);
+
+    ESP_LOGI(
+        TAG,
+        "drawing asset=%s size=%dx%d bytes=%u",
+        asset->name,
+        width,
+        height,
+        (unsigned)asset_size);
 
     esp_err_t err = ESP_OK;
     for (int y = 0; y < height; ++y) {
+        /*
+         * The generator stores native little-endian RGB565 values. The
+         * validated SPI path still performs the required MSB-first swap here.
+         */
+        memcpy(
+            line,
+            asset->start + ((size_t)y * width * sizeof(uint16_t)),
+            width * sizeof(uint16_t));
+        for (int x = 0; x < width; ++x) {
+            line[x] = SPI_SWAP_DATA_TX(line[x], 16);
+        }
+
         err = esp_lcd_panel_draw_bitmap(panel, 0, y, width, y + 1, line);
         if (err != ESP_OK) {
-            ESP_LOGE(TAG, "draw row %d failed: %s", y, esp_err_to_name(err));
+            ESP_LOGE(
+                TAG,
+                "asset=%s row=%d failed: %s",
+                asset->name,
+                y,
+                esp_err_to_name(err));
+            break;
+        }
+        if (xSemaphoreTake(s_color_trans_done, pdMS_TO_TICKS(1000)) != pdTRUE) {
+            ESP_LOGE(TAG, "asset=%s row=%d DMA completion timeout", asset->name, y);
+            err = ESP_ERR_TIMEOUT;
             break;
         }
     }
@@ -104,148 +148,22 @@ static esp_err_t draw_solid_color(
     return err;
 }
 
-static const uint8_t *glyph_for_char(char character)
-{
-    if (character >= 'A' && character <= 'Z') {
-        return FONT_5X7[character - 'A'];
-    }
-    return NULL;
-}
-
-static esp_err_t draw_text(
-    esp_lcd_panel_handle_t panel,
-    int width,
-    int height,
-    int x,
-    int y,
-    const char *text,
-    uint16_t foreground,
-    uint16_t background)
-{
-    const size_t text_length = strlen(text);
-    const int text_width = (int)text_length * (FONT_WIDTH + 1) * TEXT_SCALE;
-    const int text_height = FONT_HEIGHT * TEXT_SCALE;
-
-    ESP_RETURN_ON_FALSE(x >= 0 && y >= 0, ESP_ERR_INVALID_ARG, TAG, "text origin is negative");
-    ESP_RETURN_ON_FALSE(
-        x + text_width <= width && y + text_height <= height,
-        ESP_ERR_INVALID_ARG,
-        TAG,
-        "text does not fit logical area");
-
-    uint16_t *line = heap_caps_malloc(text_width * sizeof(uint16_t), MALLOC_CAP_DMA);
-    ESP_RETURN_ON_FALSE(line != NULL, ESP_ERR_NO_MEM, TAG, "text line allocation failed");
-
-    esp_err_t err = ESP_OK;
-    for (int row = 0; row < text_height; ++row) {
-        const int glyph_row = row / TEXT_SCALE;
-        for (size_t character_index = 0; character_index < text_length; ++character_index) {
-            const uint8_t *glyph = glyph_for_char(text[character_index]);
-            for (int glyph_column = 0; glyph_column < FONT_WIDTH + 1; ++glyph_column) {
-                const bool is_pixel =
-                    glyph != NULL &&
-                    glyph_column < FONT_WIDTH &&
-                    (glyph[glyph_row] & (1 << (FONT_WIDTH - 1 - glyph_column))) != 0;
-                const uint16_t pixel = is_pixel ? foreground : background;
-                for (int scale_column = 0; scale_column < TEXT_SCALE; ++scale_column) {
-                    const int column =
-                        ((int)character_index * (FONT_WIDTH + 1) + glyph_column) *
-                            TEXT_SCALE +
-                        scale_column;
-                    line[column] = SPI_SWAP_DATA_TX(pixel, 16);
-                }
-            }
-        }
-
-        err = esp_lcd_panel_draw_bitmap(panel, x, y + row, x + text_width, y + row + 1, line);
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "draw text row %d failed: %s", row, esp_err_to_name(err));
-            break;
-        }
-    }
-
-    heap_caps_free(line);
-    return err;
-}
-
-static esp_err_t set_orientation(
-    esp_lcd_panel_handle_t panel,
-    bool landscape,
-    int *width,
-    int *height)
+static esp_err_t set_landscape(esp_lcd_panel_handle_t panel)
 {
     ESP_RETURN_ON_ERROR(
-        esp_lcd_panel_swap_xy(panel, landscape),
+        esp_lcd_panel_swap_xy(panel, true),
         TAG,
-        "failed to set panel axis swap");
+        "failed to set landscape axis swap");
     ESP_RETURN_ON_ERROR(
-        esp_lcd_panel_mirror(panel, false, !landscape),
+        esp_lcd_panel_mirror(panel, false, false),
         TAG,
-        "failed to set panel mirror");
+        "failed to set landscape mirror");
 
-    *width = landscape ? LCD_V_RES : LCD_H_RES;
-    *height = landscape ? LCD_H_RES : LCD_V_RES;
     ESP_LOGI(
         TAG,
-        "orientation=%s logical_area=%dx%d swap_xy=%s",
-        landscape ? "landscape" : "portrait",
-        *width,
-        *height,
-        landscape ? "true" : "false");
-    ESP_LOGI(
-        TAG,
-        "orientation_transform mirror_x=%s mirror_y=%s",
-        "false",
-        landscape ? "false" : "true");
-    return ESP_OK;
-}
-
-static esp_err_t show_orientation(
-    esp_lcd_panel_handle_t panel,
-    bool landscape)
-{
-    int width = 0;
-    int height = 0;
-    ESP_RETURN_ON_ERROR(
-        set_orientation(panel, landscape, &width, &height),
-        TAG,
-        "orientation setup failed");
-
-    for (size_t i = 0; i < sizeof(PATTERNS) / sizeof(PATTERNS[0]); ++i) {
-        ESP_LOGI(
-            TAG,
-            "orientation=%s pattern=%s color=0x%04X area=%dx%d",
-            landscape ? "landscape" : "portrait",
-            PATTERNS[i].name,
-            PATTERNS[i].color,
-            width,
-            height);
-        ESP_RETURN_ON_ERROR(
-            draw_solid_color(panel, width, height, PATTERNS[i].color),
-            TAG,
-            "orientation color draw failed");
-        vTaskDelay(pdMS_TO_TICKS(PATTERN_DURATION_MS));
-    }
-
-    const char *label = landscape ? "LANDSCAPE" : "PORTRAIT";
-    ESP_LOGI(
-        TAG,
-        "text=%s origin=(%d,%d) scale=%d font=%dx%d",
-        label,
-        10,
-        10,
-        TEXT_SCALE,
-        FONT_WIDTH,
-        FONT_HEIGHT);
-    ESP_RETURN_ON_ERROR(
-        draw_solid_color(panel, width, height, 0x0000),
-        TAG,
-        "text background draw failed");
-    ESP_RETURN_ON_ERROR(
-        draw_text(panel, width, height, 10, 10, label, 0xFFFF, 0x0000),
-        TAG,
-        "text draw failed");
-    vTaskDelay(pdMS_TO_TICKS(TEXT_DURATION_MS));
+        "orientation=landscape logical_area=%dx%d swap_xy=true mirror_x=false mirror_y=false",
+        LCD_LANDSCAPE_WIDTH,
+        LCD_LANDSCAPE_HEIGHT);
     return ESP_OK;
 }
 
@@ -259,12 +177,19 @@ static esp_err_t init_panel(esp_lcd_panel_handle_t *panel_out)
         .miso_io_num = -1,
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
-        .max_transfer_sz = LCD_MAX_DIMENSION * sizeof(uint16_t),
+        .max_transfer_sz = LCD_LANDSCAPE_WIDTH * sizeof(uint16_t),
     };
     ESP_RETURN_ON_ERROR(
         spi_bus_initialize(LCD_HOST, &bus_config, SPI_DMA_CH_AUTO),
         TAG,
         "SPI bus initialization failed");
+
+    s_color_trans_done = xSemaphoreCreateBinary();
+    ESP_RETURN_ON_FALSE(
+        s_color_trans_done != NULL,
+        ESP_ERR_NO_MEM,
+        TAG,
+        "color transfer semaphore allocation failed");
 
     const esp_lcd_panel_io_spi_config_t io_config = {
         .dc_gpio_num = LCD_PIN_DC,
@@ -274,6 +199,8 @@ static esp_err_t init_panel(esp_lcd_panel_handle_t *panel_out)
         .lcd_param_bits = LCD_PARAM_BITS,
         .spi_mode = 0,
         .trans_queue_depth = 10,
+        .on_color_trans_done = on_color_trans_done,
+        .user_ctx = s_color_trans_done,
     };
 
     esp_lcd_panel_io_handle_t io = NULL;
@@ -294,7 +221,10 @@ static esp_err_t init_panel(esp_lcd_panel_handle_t *panel_out)
         TAG,
         "ILI9341 panel creation failed");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(panel), TAG, "LCD reset failed");
-    ESP_RETURN_ON_ERROR(esp_lcd_panel_init(panel), TAG, "ILI9341 initialization failed");
+    ESP_RETURN_ON_ERROR(
+        esp_lcd_panel_init(panel),
+        TAG,
+        "ILI9341 initialization failed");
     ESP_RETURN_ON_ERROR(
         esp_lcd_panel_disp_on_off(panel, true),
         TAG,
@@ -304,15 +234,83 @@ static esp_err_t init_panel(esp_lcd_panel_handle_t *panel_out)
     return ESP_OK;
 }
 
+static esp_err_t run_splash(esp_lcd_panel_handle_t panel)
+{
+    ESP_LOGI(
+        TAG,
+        "splash_start asset=%s nominal_duration_ms=%lld",
+        SPLASH_ASSET.name,
+        SPLASH_DURATION_US / 1000);
+    ESP_RETURN_ON_ERROR(
+        draw_embedded_rgb565(
+            panel,
+            &SPLASH_ASSET,
+            LCD_LANDSCAPE_WIDTH,
+            LCD_LANDSCAPE_HEIGHT),
+        TAG,
+        "boot splash draw failed");
+
+    /*
+     * This is an elapsed-time state machine. The task yields in small
+     * intervals instead of blocking for the complete splash duration.
+     */
+    const int64_t started_at = esp_timer_get_time();
+    bool active = true;
+    while (active) {
+        const int64_t elapsed = esp_timer_get_time() - started_at;
+        if (elapsed >= SPLASH_DURATION_US) {
+            active = false;
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(DISPLAY_POLL_MS));
+        }
+    }
+
+    const int64_t elapsed = esp_timer_get_time() - started_at;
+    ESP_LOGI(
+        TAG,
+        "splash_end elapsed_ms=%lld transition=font_gallery",
+        elapsed / 1000);
+    return ESP_OK;
+}
+
+static esp_err_t run_font_gallery(esp_lcd_panel_handle_t panel)
+{
+    ESP_LOGI(
+        TAG,
+        "font_gallery_start asset=%s duration_ms=%lld",
+        GALLERY_ASSET.name,
+        GALLERY_DURATION_US / 1000);
+    ESP_RETURN_ON_ERROR(
+        draw_embedded_rgb565(
+            panel,
+            &GALLERY_ASSET,
+            LCD_LANDSCAPE_WIDTH,
+            LCD_LANDSCAPE_HEIGHT),
+        TAG,
+        "font gallery draw failed");
+
+    const int64_t started_at = esp_timer_get_time();
+    while (esp_timer_get_time() - started_at < GALLERY_DURATION_US) {
+        vTaskDelay(pdMS_TO_TICKS(DISPLAY_POLL_MS));
+    }
+    ESP_LOGI(
+        TAG,
+        "font_gallery_end elapsed_ms=%lld",
+        (esp_timer_get_time() - started_at) / 1000);
+    return ESP_OK;
+}
+
 void app_main(void)
 {
-    ESP_LOGI(TAG, "TFT bring-up start");
+    ESP_LOGI(TAG, "TFT boot splash validation start");
     ESP_LOGI(TAG, "ESP-IDF %s, controller ILI9341", esp_get_idf_version());
     ESP_LOGI(
         TAG,
-        "resolution=%dx%d bpp=16 spi_clock=%dHz host=%d",
+        "resolution=%dx%d landscape=%dx%d bpp=16 spi_clock=%dHz host=%d",
         LCD_H_RES,
         LCD_V_RES,
+        LCD_LANDSCAPE_WIDTH,
+        LCD_LANDSCAPE_HEIGHT,
         LCD_PIXEL_CLOCK_HZ,
         LCD_HOST);
     ESP_LOGI(
@@ -323,13 +321,18 @@ void app_main(void)
         LCD_PIN_CS,
         LCD_PIN_DC,
         LCD_PIN_RST);
+    ESP_LOGI(
+        TAG,
+        "assets: splash=%u bytes gallery=%u bytes",
+        (unsigned)(SPLASH_ASSET.end - SPLASH_ASSET.start),
+        (unsigned)(GALLERY_ASSET.end - GALLERY_ASSET.start));
 
     esp_lcd_panel_handle_t panel = NULL;
     ESP_ERROR_CHECK(init_panel(&panel));
-    ESP_LOGI(TAG, "ILI9341 initialized; starting orientation and text validation");
+    ESP_ERROR_CHECK(set_landscape(panel));
+    ESP_ERROR_CHECK(run_splash(panel));
 
     while (true) {
-        ESP_ERROR_CHECK(show_orientation(panel, false));
-        ESP_ERROR_CHECK(show_orientation(panel, true));
+        ESP_ERROR_CHECK(run_font_gallery(panel));
     }
 }
