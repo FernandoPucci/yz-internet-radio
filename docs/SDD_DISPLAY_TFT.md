@@ -1,0 +1,471 @@
+# SDD — Inicialização do display TFT de 2,8"
+
+- **Status:** aprovado para implementação incremental; validação física pendente
+- **Issue:** [#7 — Inicializar display TFT de 2,8 polegadas](https://github.com/FernandoPucci/yz-internet-radio/issues/7)
+- **Branch:** `feature/issue-7-display-tft`
+- **Commit-base:** `6fe77c01c716687ffbb03c2f29ac7dd7b126f6d0`
+- **Framework alvo:** ESP-IDF 5.5.7
+- **Alvo:** ESP32-S3
+- **Escopo deste documento:** referência da subetapa de identificação e bring-up mínimo do LCD.
+
+> Este documento separa evidência de hipótese. Nenhuma sequência de inicialização de
+> controlador será implementada enquanto o controlador real não tiver evidência
+> suficiente.
+
+## 1. Contexto
+
+O projeto YZ INTERNET RÁDIO prevê uma interface visual em display TFT colorido e
+registra a Issue #7 para identificar, inicializar e validar esse subsistema em
+bancada. A etapa atual deve validar primeiro a comunicação SPI e a capacidade de
+desenho mínimo, antes de LVGL, da tela principal ou da Boot Splash Screen.
+
+O repositório contém documentação arquitetural, a referência visual da splash e
+artefatos locais de uma prova de conceito anterior. Não há, no commit-base,
+`CMakeLists.txt`, `main/` ou componente de firmware versionado para o display.
+O diretório local `hardware-tests/esp32s3-hello` contém apenas `sdkconfig` e
+`build/` gerados/ignorados. Portanto, a implementação deverá ser criada de forma
+isolada e incremental após esta revisão.
+
+## 2. Objetivo
+
+Preparar um firmware mínimo, compilável com ESP-IDF 5.5.7, que:
+
+1. inicialize o barramento SPI com a pinagem física confirmada;
+2. use o driver nativo `esp_lcd` e o componente específico do controlador somente
+   depois da identificação do controlador;
+3. configure resolução, formato de pixel e orientação conforme documentação do
+   controlador confirmado;
+4. apresente padrões sólidos vermelho, verde, azul, branco e preto;
+5. tente apresentar texto curto por um rasterizador mínimo, se isso não exigir
+   uma dependência desnecessária;
+6. registre parâmetros e erros no monitor serial;
+7. permaneça isolado do firmware final, sem LVGL e sem a arquitetura da UI.
+
+## 3. Rastreabilidade da Issue #7
+
+| ID | Requisito/decisão | Relação com #7 | Estado |
+|---|---|---|---|
+| R-01 | Identificar o controlador real antes da inicialização | Critério de aceite: modelo/controlador identificado | **Confirmado pelo usuário e validado no display** |
+| R-02 | Validar interface SPI e pinagem em bancada | Escopo e critérios de aceite | **Confirmado pelo usuário após teste físico** |
+| R-03 | Usar ESP-IDF 5.5.7 | Diretriz desta subetapa | **Confirmado no build** |
+| R-04 | Preferir `esp_lcd` | Diretriz técnica desta subetapa | **Selecionado** |
+| R-05 | Desenhar cores sólidas e validar atualização | Critérios de cores e atualização | **Confirmado pelo usuário após teste físico** |
+| R-06 | Validar orientação e dimensões | Critério de aceite | **Pendente** |
+| R-07 | Exibir texto simples, se possível | Critério de aceite | **Pendente** |
+| R-08 | Registrar logs úteis | Diretriz de implementação | **Confirmado no monitor serial** |
+| R-09 | Não integrar LVGL nem splash nesta fase | Escopo explicitamente reduzido | **Decidido para esta subetapa** |
+| R-10 | Alimentar e gravar pelo mesmo USB-C, sem fonte externa | Estado e plano de bancada informados | **Confirmado como procedimento** |
+
+## 4. Estado de evidências
+
+### 4.1 Confirmado
+
+Informações observadas ou informadas e validadas pelo usuário:
+
+- Módulo controlador: **ESP32-S3-WROOM-1 N16R8**.
+- Flash do módulo: **16 MB**; PSRAM: **8 MB**.
+- Placa de desenvolvimento: variante genérica; fabricante e modelo da PCB
+  ainda não identificados.
+- Ambiente de desenvolvimento informado: Ubuntu 22.04, VS Code e ESP-IDF
+  **5.5.7**.
+- Um primeiro firmware já foi compilado, gravado e executado; a comunicação
+  serial já foi validada.
+- Porta serial observada anteriormente: `/dev/ttyACM0`; deve ser descoberta
+  novamente no momento do teste.
+- Display marcado `2.8" TFT SPI 240x320 V1.2`, com resolução indicada de
+  **240 × 320**, interface SPI e conector de 14 pinos.
+- O anúncio/documentação de compra informado pelo usuário identifica o
+  controlador como **ILI9341**.
+- O módulo não possui touchscreen nesta unidade; U2 está sem componente.
+- O slot microSD existe, mas está fora desta etapa.
+- O backlight acendeu no teste de alimentação.
+- Com o backlight ligado, foi medida aproximadamente **3,3 V entre VCC e GND**.
+- J1 foi fechado por solda, com continuidade verificada entre os pads.
+- A alimentação atual é feita do pino 3V3 da placa ESP32-S3, alimentada pelo
+  mesmo cabo USB-C conectado ao computador.
+- VCC e GND estão ligados conforme a montagem validada.
+- Pinagem dos fios efetivamente conectados:
+
+  | Sinal | GPIO |
+  |---|---:|
+  | SCK | 12 |
+  | SDI/MOSI | 11 |
+  | CS | 10 |
+  | DC | 9 |
+  | RESET | 8 |
+  | SDO/MISO | não conectado |
+
+- `LED` não deverá ser alterado sem necessidade; o backlight já está aceso.
+- Não devem ser conectados sinais de touch (`T_IRQ`, `T_DO`, `T_DIN`, `T_CS`,
+  `T_CLK`) nem sinais do microSD.
+- No repositório, o `sdkconfig` gerado localmente registra:
+  - `CONFIG_IDF_INIT_VERSION="5.5.7"`;
+  - `CONFIG_IDF_TARGET="esp32s3"`;
+  - console UART 0 a 115200, com USB Serial/JTAG secundário habilitado;
+  - nível de log padrão INFO.
+- A branch de trabalho foi criada a partir de `master` atualizado em
+  `6fe77c01c716687ffbb03c2f29ac7dd7b126f6d0`.
+- O projeto isolado foi configurado e compilado com ESP-IDF **5.5.7**.
+- O Component Manager resolveu `espressif/esp_lcd_ili9341` na versão **2.1.0**.
+- A configuração do projeto de teste registra flash de **16 MB** e PSRAM
+  **octal ESP-PSRAM64**, coerentes com o módulo N16R8 informado.
+
+### 4.2 Hipóteses e parâmetros inicialmente selecionados
+
+- **H-01 — ILI9341:** a identificação foi confirmada pelo usuário com base no
+  anúncio/documentação de compra e validada pelo funcionamento do exemplar.
+- **H-02 — ST7789 ou outro controlador:** referências públicas para o mesmo
+  texto de PCB também mencionam ST7789 e outras variantes; não há evidência
+  suficiente para escolher entre elas.
+- **H-03 — Driver:** `espressif/esp_lcd_ili9341` 2.1.0 foi selecionado e
+  compilou com ESP-IDF 5.5.7.
+- **H-04 — Barramento:** o teste inicial usa `SPI2_HOST`, com modo SPI 0 e
+  clock de 10 MHz; esses parâmetros ainda precisam de validação física.
+- **H-05 — Formato:** o teste usa 16 bpp, bytes RGB565 em ordem MSB-first e
+  componentes BGR; offsets,
+  orientação e eventual necessidade de ajustes ainda precisam de validação
+  visual.
+
+Referências públicas consultadas para delimitar as hipóteses, não para
+confirmá-las:
+
+- [Componente `esp_lcd_ili9341` no ESP Component Registry](https://components.espressif.com/components/espressif/esp_lcd_ili9341)
+- [Exemplo SPI LCD do ESP-IDF](https://github.com/espressif/esp-idf/tree/master/examples/peripherals/lcd/spi_lcd_touch)
+- [Referência pública que relata ILI9341/ST7789 para a inscrição V1.2](https://note.com/tomoac/n/ne5e67a8a5e9)
+- [Discussão pública sobre a ausência de documentação única para a PCB V1.2](https://forum.arduino.cc/t/solved-cabling-a-2-8-tft-spi-240x320-v1-2-display-to-an-arduino-mega-or-uno/1176294)
+
+### 4.3 Pendente
+
+- Correspondência entre o controlador informado no anúncio e o CI da unidade
+  física, caso seja necessário confirmar por inspeção.
+- Datasheet, esquema ou documentação do fabricante da unidade física.
+- Identificação inequívoca da placa de desenvolvimento e seu esquemático.
+- Confirmação de que GPIOs 8–12 estão expostos e disponíveis na PCB.
+- Conflitos com periféricos futuros ou com firmware existente; a busca no
+  código disponível não encontrou atribuições para GPIOs 8–12, mas não há
+  firmware-fonte versionado para provar disponibilidade sistêmica.
+- Host SPI, frequência, modo/polaridade, largura de transação, formato de
+  pixel, ordem RGB/BGR, offsets e orientação inicial.
+- Possibilidade de leitura de ID: SDO/MISO não está conectado no estado atual.
+- Consumo do display e corrente fornecida pelo regulador da placa ESP32-S3.
+- Teste de orientação portrait/landscape.
+- Texto simples no display.
+
+## 5. Escopo
+
+### Incluído
+
+- Projeto de teste isolado para ESP32-S3.
+- Inicialização de SPI e sinais CS/DC/RESET.
+- Inicialização de LCD somente após identificação documentada.
+- Preenchimento de tela com cinco cores sólidas em sequência temporizada.
+- Texto curto opcional, usando fonte bitmap mínima local se aprovado.
+- Logs seriais de estado, parâmetros e erros.
+- Build, flash e monitor pela USB-C do computador.
+- Documentação dos resultados observados pelo usuário.
+
+### Excluído
+
+- LVGL.
+- Boot Splash Screen e sua temporização de aproximadamente cinco segundos.
+- Tela principal do rádio.
+- Wi-Fi, streaming, Audio Engine, encoder e BME280.
+- Touchscreen.
+- MicroSD.
+- Controle dinâmico do backlight, salvo diagnóstico necessário.
+- Fonte externa, alteração adicional de J1 ou aumento de tensão.
+
+## 6. Requisitos funcionais
+
+| ID | Requisito | Critério de verificação |
+|---|---|---|
+| RF-01 | Inicializar o SPI nos GPIOs 12/11/10/9/8 conforme tabela validada | Log da configuração e observação de funcionamento sem remapeamento |
+| RF-02 | Não enviar comandos específicos antes de confirmar o controlador | Revisão do SDD e do código antes do flash |
+| RF-03 | Resetar e inicializar o controlador pela sequência documentada | Log sem erro e imagem controlada no painel |
+| RF-04 | Configurar a resolução física correta | Imagem sem deslocamento e dimensões confirmadas |
+| RF-05 | Exibir vermelho, verde, azul, branco e preto uniformes | Observação física de cada padrão |
+| RF-06 | Atualizar padrões repetidamente sem travamento | Ciclo contínuo observado no monitor e display |
+| RF-07 | Testar portrait e landscape quando suportado | Dimensões lógicas e orientação registradas |
+| RF-08 | Exibir texto curto, se a etapa de cores for aprovada | Texto legível em posições conhecidas |
+| RF-09 | Registrar falhas sem ocultar códigos de erro | Log serial capturado pelo usuário |
+
+## 7. Requisitos não funcionais
+
+- **NFR-01 — Versão:** preservar ESP-IDF 5.5.7; não usar Arduino Core,
+  TFT_eSPI ou Arduino_GFX sem nova discussão e aprovação.
+- **NFR-02 — Isolamento:** o teste não deve alterar a arquitetura do rádio nem
+  antecipar LVGL.
+- **NFR-03 — Segurança elétrica:** manter 3V3, GND, J1 e USB-C conforme a
+  montagem validada; não paralelizar fontes.
+- **NFR-04 — Reprodutibilidade:** registrar commit, versão do IDF, dependências,
+  configuração SPI e comando usado.
+- **NFR-05 — Diagnóstico:** erros devem identificar a fase (SPI, painel,
+  desenho ou atualização), com parâmetros relevantes.
+- **NFR-06 — Parada segura:** em caso de falha, não testar sequências aleatórias,
+  não aumentar tensão e não trocar GPIOs sem evidência.
+- **NFR-07 — Recursos:** evitar dependências gráficas grandes para um teste de
+  cor; qualquer dependência adicional deverá ser justificada.
+
+## 8. Hardware e alimentação
+
+### 8.1 Pinagem de teste
+
+| Display | ESP32-S3 | Estado |
+|---|---:|---|
+| SCK | GPIO 12 | Confirmado pelo usuário; disponibilidade na PCB pendente |
+| SDI/MOSI | GPIO 11 | Confirmado pelo usuário; disponibilidade na PCB pendente |
+| CS | GPIO 10 | Confirmado pelo usuário; disponibilidade na PCB pendente |
+| DC | GPIO 9 | Confirmado pelo usuário; disponibilidade na PCB pendente |
+| RESET | GPIO 8 | Confirmado pelo usuário; disponibilidade na PCB pendente |
+| SDO/MISO | — | Não conectado intencionalmente |
+| LED | — | Backlight já aceso; não alterar |
+| VCC | 3V3 | Alimentação validada em bancada pelo usuário |
+| GND | GND | Ligado |
+
+### 8.2 J1 e regulador
+
+J1 está fechado por solda. A continuidade e o funcionamento observado foram
+registrados como evidência da montagem atual, não como prova da topologia
+completa do circuito. A marcação visual de U1 como `662K` não é identificação
+inequívoca de componente. O SDD não registra XC6206P332, AMS1117 ou qualquer
+corrente nominal como fato confirmado.
+
+O consumo do display não foi medido. O firmware não deve alterar a alimentação,
+J1 ou LED para tentar corrigir uma falha de comunicação.
+
+## 9. Arquitetura proposta
+
+### 9.1 Organização
+
+Organização implementada para o teste inicial:
+
+```text
+hardware-tests/esp32s3-tft/
+├── CMakeLists.txt
+├── sdkconfig.defaults
+├── main/
+│   ├── CMakeLists.txt
+│   └── display_bringup.c
+└── idf_component.yml       # somente se o driver externo for necessário
+```
+
+O projeto é autônomo, fácil de remover ou promover depois. O `build/`,
+`sdkconfig` e `managed_components/` são artefatos gerados e ignorados; o
+`dependencies.lock` é mantido para reprodutibilidade. O `build/` existente do
+`esp32s3-hello` não foi tratado como fonte.
+
+### 9.2 Camadas
+
+1. **Configuração:** constantes de GPIO, host SPI e parâmetros aprovados,
+   concentradas em um único arquivo.
+2. **SPI bus:** `spi_bus_initialize()` com MOSI/SCK; MISO permanece
+   desabilitado enquanto não houver fio.
+3. **Panel IO:** `esp_lcd` SPI com CS e DC.
+4. **Controller panel:** componente específico escolhido após identificação,
+   incluindo reset e sequência de init documentada.
+5. **Pattern runner:** desenho de retângulo preenchido e transição
+   temporizada.
+6. **Text renderer opcional:** fonte bitmap mínima local, sem LVGL, somente
+   após as cores.
+7. **Diagnóstico:** `ESP_LOGI/W/E` para etapas, versão, parâmetros e erros.
+
+### 9.3 Ciclo de inicialização proposto
+
+1. Imprimir versão do firmware, alvo, versão do IDF e pinagem.
+2. Validar que a configuração foi compilada para ESP32-S3.
+3. Inicializar o host SPI e registrar sucesso/erro.
+4. Criar o IO SPI do LCD.
+5. Criar o painel do controlador **somente após R-01**.
+6. Executar reset e init conforme datasheet/componente confirmado.
+7. Configurar resolução, bpp, ordem de cor e orientação documentados.
+8. Ligar o painel por API do driver, sem controlar o LED nesta etapa.
+9. Executar os padrões de cores.
+10. Executar orientação/texto apenas se os padrões forem aprovados.
+
+Até R-01, os passos 5–8 são bloqueados. Uma tela branca com backlight não será
+interpretada como prova de comunicação.
+
+## 10. Identificação do controlador — gate obrigatório
+
+Antes do código específico, seguir esta ordem:
+
+1. Procurar marcação no CI, FPC, verso da placa, etiqueta, anúncio original,
+   datasheet ou esquema do fornecedor.
+2. Comparar a revisão física V1.2 e a pinagem de 14 pinos com a documentação
+   encontrada, sem assumir que módulos com a mesma inscrição são idênticos.
+3. Confirmar se o fabricante informa o controlador e a sequência de init.
+4. Avaliar leitura de ID pela interface SPI. Isso exigiria conectar SDO/MISO
+   temporariamente e documentar a alteração física antes de fazê-la; não será
+   presumida nesta subetapa.
+5. Se restarem dois controladores plausíveis, parar e apresentar as alternativas
+   ao usuário. Não selecionar uma sequência por tentativa e erro.
+
+Possíveis resultados:
+
+- **Evidência suficiente para ILI9341:** avaliar `espressif/esp_lcd_ili9341`
+  e seu exemplo; ainda realizar build no IDF 5.5.7.
+- **Evidência suficiente para outro controlador:** selecionar o componente
+  `esp_lcd` correspondente, se existir, e documentar a versão.
+- **Sem identificação:** não implementar init específica; solicitar foto,
+  datasheet, link do fornecedor ou confirmação adicional.
+
+## 11. Dependências
+
+| Dependência | Estado | Regra |
+|---|---|---|
+| ESP-IDF 5.5.7 | Confirmado no `sdkconfig` local; `idf.py` não está no PATH desta sessão | Ativar o ambiente correto antes do build |
+| `esp_lcd` | Driver nativo proposto | Usar APIs da linha 5.5.7 |
+| `espressif/esp_lcd_ili9341` | Selecionado, versão 2.1.0 | Compilado e validado no display com ESP-IDF 5.5.7 |
+| LVGL | Fora do escopo | Não adicionar |
+| TFT_eSPI / Arduino_GFX | Fora do escopo | Não adicionar sem aprovação |
+| Fonte de texto | Pendente | Preferir bitmap local; justificar dependência se necessária |
+
+## 12. Build, flash e monitor
+
+O ambiente foi ativado e os comandos de configuração/build foram executados:
+
+```bash
+# em um shell com ESP-IDF 5.5.7 ativado
+idf.py --version
+ls /dev/ttyACM*
+idf.py set-target esp32s3       # somente se necessário após revisar configuração
+idf.py build
+idf.py -p /dev/ttyACM<N> flash monitor
+```
+
+Resultado do build:
+
+- `idf.py --version`: **ESP-IDF v5.5.7**.
+- `idf.py set-target esp32s3`: concluído.
+- `idf.py build`: concluído sem erros.
+- Firmware gerado: `build/esp32s3_tft_bringup.bin`, 250.912 bytes.
+- Bootloader gerado: 20.560 bytes.
+- Tamanho da menor partição de aplicação: 1 MiB; firmware ocupou 0x3d420.
+- Flash configurado no arquivo de argumentos: modo DIO, 80 MHz, 16 MB.
+- Flash executado pela USB-C em `/dev/ttyACM0`; o usuário confirmou o
+  funcionamento final dos padrões.
+
+Primeiro teste físico realizado pelo usuário:
+
+- Inicialização SPI/LCD funcionou.
+- O display apresentou padrões de cor.
+- Foi observada inversão aparente entre os padrões verde e azul.
+- O diagnóstico identificou ordem de bytes RGB565 incompatível com o buffer
+  `uint16_t` em little-endian.
+- A correção foi aplicada com `SPI_SWAP_DATA_TX(..., 16)` e recompilada com
+- sucesso.
+- O segundo teste físico mostrou vermelho e azul trocados, confirmando que o
+  exemplar usa ordem de componentes BGR; a configuração foi ajustada para
+  `LCD_RGB_ENDIAN_BGR`.
+- Após o ajuste BGR, o usuário confirmou que vermelho, verde, azul, branco e
+  preto correspondem aos logs e são exibidos corretamente.
+
+Regras:
+
+- confirmar a porta no momento do teste; não fixar `/dev/ttyACM0` sem verificar;
+- fechar o monitor antes de uma nova gravação, se necessário;
+- usar o mesmo cabo USB-C para alimentação da placa e gravação;
+- não usar fonte externa no display;
+- não executar `erase-flash` sem motivo técnico claro e autorização;
+- registrar a saída de `idf.py --version`, build e monitor.
+
+### Observação sobre a configuração local
+
+O `sdkconfig.defaults` do teste foi configurado para ESP-IDF 5.5.7, alvo
+ESP32-S3, flash de **16 MB** e PSRAM **octal ESP-PSRAM64**, coerentes com o
+ESP32-S3-WROOM-1 N16R8 informado.
+
+## 13. Estratégia de testes
+
+### Teste A — pré-verificação
+
+- confirmar ESP-IDF 5.5.7 no ambiente ativo;
+- verificar os GPIOs 8–12 no esquemático da placa, quando a placa for
+  identificada;
+- conferir a ligação física da tabela;
+- confirmar ausência de MISO, touch e microSD;
+- confirmar VCC/GND, J1 e USB-C sem fonte paralela;
+- revisar controlador, host SPI e parâmetros antes do flash.
+
+### Teste B — inicialização
+
+- build sem erros;
+- flash pela USB-C;
+- monitor serial aberto;
+- logs de SPI, IO e painel sem erro;
+- observar transição de backlight/tela branca para imagem controlada.
+
+### Teste C — cores
+
+- vermelho uniforme;
+- verde uniforme;
+- azul uniforme;
+- branco uniforme;
+- preto uniforme;
+- sem faixas, deslocamento ou corrupção;
+- repetição sem travamento.
+
+### Teste D — orientação e texto
+
+- portrait e landscape, conforme o controlador suportar;
+- largura/altura lógica registradas;
+- texto curto em posições conhecidas;
+- atualização repetida sem corrupção.
+
+Cada teste físico deve ser marcado como concluído somente após observação e
+relato do usuário. Build local, log ou backlight sozinho não conclui o teste.
+
+## 14. Critérios de aceite desta subetapa
+
+- [x] Controlador identificado por evidência documental e validado no exemplar.
+- [x] Driver `esp_lcd` e componente compatível com IDF 5.5.7 selecionados.
+- [x] Projeto mínimo compila.
+- [x] Firmware é gravado pela USB-C do computador.
+- [x] Inicialização executa no display físico.
+- [x] Vermelho, verde, azul, branco e preto são exibidos corretamente.
+- [ ] Orientação e dimensões são verificadas.
+- [ ] Texto simples é exibido, se incluído.
+- [x] Logs seriais úteis são capturados.
+- [x] GPIOs, parâmetros SPI, controlador, driver e versão estão documentados.
+
+O bring-up mínimo foi validado. Orientação e texto permanecem como próxima
+etapa opcional; LVGL, Boot Splash Screen e integração com a tela principal
+continuam fora desta subetapa. A issue #7 não será fechada.
+
+## 15. Riscos e mitigação
+
+| Risco | Consequência | Mitigação |
+|---|---|---|
+| Controlador não é ILI9341 | Init incorreta, tela branca ou corrupção | Gate documental; não testar sequências aleatórias |
+| Módulos V1.2 não são uniformes | Documentação de outra unidade não se aplica | Comparar fotos, revisão, pinagem e evidência do exemplar |
+| GPIO 8–12 conflitam na PCB | Boot ou periféricos afetados | Identificar placa e revisar esquemático antes do flash |
+| SDO não conectado | Sem leitura de ID | Manter modo write-only ou solicitar ligação temporária aprovada |
+| Corrente do display não medida | Reset, brownout ou sobrecarga | Não inferir capacidade; medir se houver sintoma |
+| `sdkconfig` local divergente do N16R8 | Flash/PSRAM mal configuradas | Reconciliar configuração antes do build |
+| Ambiente IDF ausente no shell | Build não reproduzível | Ativar export do ESP-IDF 5.5.7 e registrar versão; resolvido no build |
+| Dependência externa incompatível | Falha de build ou manutenção | Fixar versão após validar no IDF escolhido |
+| Tela branca confundida com SPI funcional | Diagnóstico falso | Exigir padrões controlados e logs |
+
+## 16. Decisões pendentes para aprovação
+
+1. O usuário possui foto, anúncio, datasheet ou marcação que confirme o
+   controlador? Caso contrário, aprovar a etapa de identificação antes do
+   firmware.
+2. A placa ESP32-S3 genérica pode ser identificada por modelo ou esquemático
+   para liberar a verificação dos GPIOs 8–12?
+3. Deve-se manter o teste em um novo projeto
+   `hardware-tests/esp32s3-tft/`, em vez de reutilizar o artefato `hello`?
+4. Após a identificação, aprovar o componente específico e sua versão, sem
+   introduzir LVGL?
+5. A leitura de ID com SDO/MISO será necessária e, se for, o usuário aprovará
+   a ligação temporária?
+
+## 17. Histórico
+
+| Data | Alteração |
+|---|---|
+| 19/12/2026 | SDD criado na branch `feature/issue-7-display-tft`; controlador ainda bloqueante; nenhuma implementação de firmware realizada. |
+| 19/12/2026 | Usuário confirmou ILI9341 pelo anúncio; teste isolado implementado e build concluído; flash e validação física pendentes. |
+| 19/12/2026 | Primeiro teste físico confirmou SPI/LCD; corrigida ordem de bytes RGB565 após inversão observada entre padrões; novo flash pendente. |
+| 19/12/2026 | Segundo teste físico confirmou troca RGB/BGR; configuração ajustada para BGR antes do próximo flash. |
+| 19/12/2026 | Usuário confirmou funcionamento final das cinco cores, logs e inicialização pela USB-C. Orientação e texto permanecem pendentes. |
