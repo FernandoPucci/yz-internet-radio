@@ -1,7 +1,7 @@
 # Padrão de fontes do display TFT
 
-- **Status:** definido após validação visual no ILI9341
-- **Escopo:** firmware isolado do display e futura tela principal
+- **Status:** definido após validação visual no ILI9341 e integrado à prova LVGL
+- **Escopo:** firmware isolado do display e tela principal
 - **Orientação:** landscape, 320 × 240
 - **Framework:** ESP-IDF 5.5.7, sem LVGL nesta etapa
 
@@ -27,11 +27,15 @@ destaques. A fonte usada nele é **DejaVu Sans Bold**.
 - Os glifos devem ser rasterizados fora do firmware e convertidos para bitmap.
 - A cobertura deve incluir caracteres portugueses, por exemplo:
   `Á À Ã Â É Ê Í Ó Ô Õ Ú Ü Ç ç`.
-- A implementação continua sem LVGL; a decisão de integrar uma biblioteca de
-  fontes será avaliada separadamente com a UI principal.
+- A integração LVGL das fontes foi realizada separadamente na branch
+  `feature/issue-7-main-ui`.
 
 ## Validação
 
 O projeto isolado mantém uma galeria RGB565 temporária com as quatro amostras
 aprovadas. Ela é exibida após a splash para permitir nova conferência visual no
 display físico.
+
+Na UI LVGL, os glifos são gerados fora do firmware com `lv_font_conv`, em 4 bpp,
+mantendo ASCII e os caracteres portugueses aprovados. A galeria permanece
+disponível para o bring-up, mas não é embutida no firmware da UI.

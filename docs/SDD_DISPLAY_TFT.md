@@ -1,8 +1,9 @@
 # SDD — Inicialização do display TFT de 2,8"
 
-- **Status:** orientação e texto validados fisicamente
+- **Status:** orientação, texto e Boot Splash validados; UI LVGL implementada,
+  validação física da UI pendente
 - **Issue:** [#7 — Inicializar display TFT de 2,8 polegadas](https://github.com/FernandoPucci/yz-internet-radio/issues/7)
-- **Branch:** `feature/issue-7-display-orientation-text`
+- **Branch de referência:** `feature/issue-7-main-ui`
 - **Commit-base:** `d420745`
 - **Framework alvo:** ESP-IDF 5.5.7
 - **Alvo:** ESP32-S3
@@ -235,7 +236,7 @@ J1 ou LED para tentar corrigir uma falha de comunicação.
 
 ### 9.1 Organização
 
-Organização implementada para o teste inicial:
+Organização do projeto de bring-up e da prova de UI:
 
 ```text
 hardware-tests/esp32s3-tft/
@@ -243,8 +244,12 @@ hardware-tests/esp32s3-tft/
 ├── sdkconfig.defaults
 ├── main/
 │   ├── CMakeLists.txt
-│   └── display_bringup.c
-└── idf_component.yml       # somente se o driver externo for necessário
+│   ├── main.c
+│   ├── display_platform.c/.h
+│   ├── boot_splash.c/.h
+│   ├── main_ui.c/.h
+│   └── fonts/*.c
+└── idf_component.yml
 ```
 
 O projeto é autônomo, fácil de remover ou promover depois. O `build/`,
@@ -264,7 +269,14 @@ O projeto é autônomo, fácil de remover ou promover depois. O `build/`,
 5. **Pattern runner:** desenho de retângulo preenchido e transição
    temporizada.
 6. **Text renderer:** fonte bitmap local 5x7, sem LVGL, somente após as cores.
-7. **Diagnóstico:** `ESP_LOGI/W/E` para etapas, versão, parâmetros e erros.
+7. **LVGL port:** `esp_lvgl_port` sobre `esp_lcd`, com buffers parciais DMA,
+   callback de conclusão de transferência e `lv_display_flush_ready()`.
+8. **Boot Splash:** asset RGB565 independente, exibido antes do registro do
+   display LVGL e com transição temporizada em tarefa própria.
+9. **Tela principal:** objetos LVGL criados somente após a Splash, protegidos
+   pelo mutex do `esp_lvgl_port`.
+10. **Diagnóstico:** `ESP_LOGI/W/E` para etapas, versão, parâmetros, memória e
+    erros.
 
 ### 9.3 Ciclo de inicialização proposto
 
@@ -313,9 +325,10 @@ Possíveis resultados:
 | ESP-IDF 5.5.7 | Confirmado no `sdkconfig` local; `idf.py` não está no PATH desta sessão | Ativar o ambiente correto antes do build |
 | `esp_lcd` | Driver nativo proposto | Usar APIs da linha 5.5.7 |
 | `espressif/esp_lcd_ili9341` | Selecionado, versão 2.1.0 | Compilado e validado no display com ESP-IDF 5.5.7 |
-| LVGL | Fora do escopo | Não adicionar |
+| `espressif/esp_lvgl_port` | Integrado, versão 2.9.3 | Port oficial sobre `esp_lcd`; versão fixada no lock |
+| `lvgl/lvgl` | Integrado, versão 9.6.1 | UI em modo partial RGB565 |
 | TFT_eSPI / Arduino_GFX | Fora do escopo | Não adicionar sem aprovação |
-| Fonte de texto | Confirmado | Bitmap local 5x7, sem LVGL ou dependência adicional |
+| Fonte de texto | Integrado | Liberation Sans e DejaVu Sans Bold convertidas para LVGL |
 
 ## 12. Build, flash e monitor
 
@@ -335,9 +348,13 @@ Resultado do build:
 - `idf.py --version`: **ESP-IDF v5.5.7**.
 - `idf.py set-target esp32s3`: concluído.
 - `idf.py build`: concluído sem erros.
-- Firmware gerado: `build/esp32s3_tft_bringup.bin`, 253.088 bytes.
+- Firmware UI gerado: `build/esp32s3_tft_ui.bin`, aproximadamente 760 KB.
 - Bootloader gerado: 20.560 bytes.
-- Tamanho da menor partição de aplicação: 1 MiB; firmware ocupou 0x3d420.
+- Tamanho da menor partição de aplicação: 1 MiB; firmware ocupou `0xBAE20`,
+  com aproximadamente 27% livres.
+- `idf.py size`: código flash 404.510 bytes, dados flash 262.416 bytes,
+  DIRAM 145.211 bytes e buffers LVGL DMA de dois blocos de
+  `320 × 24 × 2 = 15.360` bytes cada.
 - Flash configurado no arquivo de argumentos: modo DIO, 80 MHz, 16 MB.
 - Flash executado pela USB-C em `/dev/ttyACM0`; o monitor confirmou a execução
   repetida das sequências de portrait e landscape sem erro serial. A
@@ -387,6 +404,33 @@ orientações apresentaram as dimensões lógicas esperadas, os textos ficaram
 legíveis na posição conhecida e as atualizações repetidas não apresentaram
 corrupção.
 
+### Implementação da UI LVGL
+
+A branch `feature/issue-7-main-ui` mantém a inicialização do painel em
+`display_platform.c` e separa as responsabilidades:
+
+- `boot_splash.c`: desenha o asset RGB565 validado e inicia a contagem de cinco
+  segundos sem bloquear a tarefa principal durante a espera;
+- `main_ui.c`: inicializa o `esp_lvgl_port` e registra o display lógico
+  landscape de 320 × 240 somente na transição;
+- `display_platform.c`: preserva SPI2, 10 MHz, BGR, GPIOs 8–12 e o callback
+  usado para reciclar a linha DMA da Splash;
+- `main_ui.c`: usa dois buffers LVGL DMA parciais de 24 linhas, com
+  `swap_bytes=true`. O `esp_lvgl_port` é o único proprietário do callback de
+  flush depois da transição;
+- `main/fonts/`: contém subconjuntos 4 bpp de Liberation Sans Regular 16 px,
+  Bold 20 px, Bold Italic 18 px e DejaVu Sans Bold 14 px. Os subconjuntos
+  incluem ASCII e os caracteres portugueses definidos no padrão.
+
+A tela é deliberadamente uma demonstração sem estado falso de rádio:
+`Nenhuma emissora selecionada` e `Aguardando configuração`. A faixa inferior
+`DADOS DE EXEMPLO` mostra `MELODY FM 94,1 | 128 kbps` e
+`Wi-Fi conectado | Sinal: -42 dBm` apenas para orientar o layout futuro.
+
+Ainda pendente: flash e validação visual no ILI9341 físico desta branch,
+incluindo confirmação de BGR, troca de bytes, ausência de faixas e transição
+Splash → UI.
+
 ### Observação sobre a configuração local
 
 O `sdkconfig.defaults` do teste foi configurado para ESP-IDF 5.5.7, alvo
@@ -430,6 +474,16 @@ ESP32-S3-WROOM-1 N16R8 informado.
 - texto curto em posições conhecidas;
 - atualização repetida sem corrupção.
 
+### Teste E — UI LVGL
+
+- conferir a Splash por aproximadamente cinco segundos;
+- conferir a transição para `TELA PRINCIPAL - DEMONSTRAÇÃO`;
+- verificar texto português e quatro estilos de fonte;
+- confirmar landscape 320 × 240 sem rotação por software;
+- confirmar cores corretas com `LCD_RGB_ENDIAN_BGR` e `swap_bytes=true`;
+- repetir invalidações e flushes sem faixas amarelas, tearing ou corrupção;
+- registrar heap interno/PSRAM, watchdog, brownout e erros seriais.
+
 Cada teste físico deve ser marcado como concluído somente após observação e
 relato do usuário. Build local, log ou backlight sozinho não conclui o teste.
 
@@ -447,8 +501,9 @@ relato do usuário. Build local, log ou backlight sozinho não conclui o teste.
 - [x] GPIOs, parâmetros SPI, controlador, driver e versão estão documentados.
 
 O bring-up mínimo, a orientação e o texto simples foram validados fisicamente.
-LVGL, Boot Splash Screen e integração com a tela principal continuam fora
-desta subetapa. A issue #7 não será fechada.
+A UI LVGL e a separação Splash → UI foram implementadas nesta branch, mas a
+validação física da nova tela principal ainda é necessária. A issue #7 não será
+fechada antes desse teste.
 
 ## 15. Riscos e mitigação
 
@@ -490,3 +545,4 @@ desta subetapa. A issue #7 não será fechada.
 | 19/12/2026 | Implementados `swap_xy` para portrait/landscape e rasterizador bitmap 5x7 local; validação física pendente. |
 | 19/12/2026 | Validadas fisicamente as duas orientações, dimensões lógicas, texto bitmap e atualizações repetidas sem corrupção. |
 | 19/12/2026 | Boot Splash RGB565 e galeria de fontes validadas no projeto isolado; definido Liberation Sans como padrão e DejaVu Sans Bold para cabeçalhos. |
+| 19/12/2026 | Criada a branch `feature/issue-7-main-ui`; integrada a UI LVGL 9.6.1 com `esp_lvgl_port` 2.9.3, buffers DMA parciais, fontes convertidas e transição não bloqueante após a Splash. |

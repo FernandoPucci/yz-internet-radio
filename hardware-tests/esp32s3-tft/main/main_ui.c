@@ -1,0 +1,158 @@
+#include "main_ui.h"
+
+#include "esp_lvgl_port.h"
+#include "esp_check.h"
+#include "esp_log.h"
+#include "lvgl.h"
+
+static const char *TAG = "main_ui";
+static lv_display_t *s_display;
+
+extern const lv_font_t yz_font_liberation_sans_regular_16;
+extern const lv_font_t yz_font_liberation_sans_bold_20;
+extern const lv_font_t yz_font_liberation_sans_bold_italic_18;
+extern const lv_font_t yz_font_dejavu_sans_bold_14;
+
+static void set_label_style(
+    lv_obj_t *label,
+    const lv_font_t *font,
+    lv_color_t color)
+{
+    lv_obj_set_style_text_font(label, font, LV_PART_MAIN);
+    lv_obj_set_style_text_color(label, color, LV_PART_MAIN);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+}
+
+static esp_err_t create_main_screen(void)
+{
+    lv_obj_t *screen = lv_screen_active();
+    lv_obj_set_style_bg_color(screen, lv_color_hex(0x04101D), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, LV_PART_MAIN);
+
+    lv_obj_t *header = lv_label_create(screen);
+    lv_label_set_text(header, "YZ INTERNET RÁDIO");
+    set_label_style(header, &yz_font_dejavu_sans_bold_14, lv_color_hex(0x00D9FF));
+    lv_obj_align(header, LV_ALIGN_TOP_MID, 0, 8);
+
+    lv_obj_t *header_rule = lv_obj_create(screen);
+    lv_obj_remove_style_all(header_rule);
+    lv_obj_set_size(header_rule, 304, 1);
+    lv_obj_set_style_bg_color(header_rule, lv_color_hex(0x27729A), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(header_rule, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_align(header_rule, LV_ALIGN_TOP_MID, 0, 31);
+
+    lv_obj_t *card = lv_obj_create(screen);
+    lv_obj_set_size(card, 304, 140);
+    lv_obj_set_style_bg_color(card, lv_color_hex(0x0B2436), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(card, 1, LV_PART_MAIN);
+    lv_obj_set_style_border_color(card, lv_color_hex(0x27729A), LV_PART_MAIN);
+    lv_obj_set_style_radius(card, 8, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(card, 8, LV_PART_MAIN);
+    lv_obj_align(card, LV_ALIGN_CENTER, 0, -10);
+
+    lv_obj_t *demo = lv_label_create(card);
+    lv_label_set_text(demo, "TELA PRINCIPAL - DEMONSTRAÇÃO");
+    set_label_style(demo, &yz_font_liberation_sans_regular_16, lv_color_hex(0x9CBBD0));
+    lv_obj_align(demo, LV_ALIGN_TOP_MID, 0, 2);
+
+    lv_obj_t *station = lv_label_create(card);
+    lv_label_set_text(station, "Nenhuma emissora selecionada");
+    set_label_style(station, &yz_font_liberation_sans_bold_20, lv_color_hex(0xF4F8FC));
+    lv_obj_align(station, LV_ALIGN_CENTER, 0, 3);
+
+    lv_obj_t *state = lv_label_create(card);
+    lv_label_set_text(state, "Aguardando configuração");
+    set_label_style(
+        state,
+        &yz_font_liberation_sans_bold_italic_18,
+        lv_color_hex(0x00D9FF));
+    lv_obj_align(state, LV_ALIGN_BOTTOM_MID, 0, -2);
+
+    lv_obj_t *sample_panel = lv_obj_create(screen);
+    lv_obj_set_size(sample_panel, 304, 56);
+    lv_obj_set_style_bg_color(sample_panel, lv_color_hex(0x0B2436), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(sample_panel, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(sample_panel, 1, LV_PART_MAIN);
+    lv_obj_set_style_border_color(sample_panel, lv_color_hex(0x27729A), LV_PART_MAIN);
+    lv_obj_set_style_radius(sample_panel, 6, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(sample_panel, 0, LV_PART_MAIN);
+    lv_obj_align(sample_panel, LV_ALIGN_BOTTOM_MID, 0, -2);
+
+    lv_obj_t *sample_data = lv_label_create(sample_panel);
+    lv_label_set_text(
+        sample_data,
+        "DADOS DE EXEMPLO\n"
+        "MELODY FM 94,1 | 128 kbps\n"
+        "Wi-Fi conectado | Sinal: -42 dBm");
+    lv_obj_set_width(sample_data, 288);
+    lv_obj_set_height(sample_data, 54);
+    set_label_style(
+        sample_data,
+        &yz_font_dejavu_sans_bold_14,
+        lv_color_hex(0xF4F8FC));
+    lv_obj_set_style_text_line_space(sample_data, 0, LV_PART_MAIN);
+    lv_obj_align(sample_data, LV_ALIGN_CENTER, 0, 0);
+
+    ESP_LOGI(TAG, "sample data: MELODY FM 94,1, 128 kbps, Wi-Fi -42 dBm");
+
+    return ESP_OK;
+}
+
+esp_err_t main_ui_start(void *context)
+{
+    display_platform_t *display = (display_platform_t *)context;
+    if (display == NULL || display->io == NULL || display->panel == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    const lvgl_port_cfg_t lvgl_config = ESP_LVGL_PORT_INIT_CONFIG();
+    ESP_RETURN_ON_ERROR(
+        lvgl_port_init(&lvgl_config),
+        TAG,
+        "LVGL port initialization failed");
+
+    const lvgl_port_display_cfg_t display_config = {
+        .io_handle = display->io,
+        .panel_handle = display->panel,
+        .buffer_size = DISPLAY_WIDTH * DISPLAY_DRAW_BUFFER_LINES,
+        .double_buffer = true,
+        .hres = DISPLAY_WIDTH,
+        .vres = DISPLAY_HEIGHT,
+        .monochrome = false,
+        .rotation = {
+            .swap_xy = true,
+            .mirror_x = false,
+            .mirror_y = false,
+        },
+        .color_format = LV_COLOR_FORMAT_RGB565,
+        .flags = {
+            .buff_dma = true,
+            .buff_spiram = false,
+            .sw_rotate = false,
+            .swap_bytes = true,
+            .full_refresh = false,
+            .direct_mode = false,
+        },
+    };
+
+    s_display = lvgl_port_add_disp(&display_config);
+    if (s_display == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    if (!lvgl_port_lock(1000)) {
+        return ESP_ERR_TIMEOUT;
+    }
+    esp_err_t err = create_main_screen();
+    lvgl_port_unlock();
+    if (err == ESP_OK) {
+        ESP_LOGI(
+            TAG,
+            "main UI ready: %dx%d, partial DMA buffers=%d lines, RGB565 swap_bytes=true",
+            DISPLAY_WIDTH,
+            DISPLAY_HEIGHT,
+            DISPLAY_DRAW_BUFFER_LINES);
+    }
+    return err;
+}
