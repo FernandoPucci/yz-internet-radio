@@ -580,14 +580,22 @@ funcionalidades de Wi-Fi, streaming ou áudio.
 
 ## 16. Pendências técnicas e operacionais
 
-1. Executar o flash e o monitor do firmware final pelo USB-C, sem
-   `erase-flash`.
-2. Confirmar no display o mínimo de cinco segundos da Splash, a transição única
-   e a UI neutra sem cortes, sobreposição, faixas, flicker ou corrupção.
-3. Registrar os logs finais e a estabilidade por alguns minutos, incluindo
-   watchdog, brownout, heap e PSRAM.
-4. Permanecem fora desta etapa a identificação formal da PCB, a medição de
-   consumo e a leitura de ID pelo SDO/MISO, que continua desconectado.
+Os critérios de aceite desta etapa foram atendidos e as validações finais estão
+registradas nas seções 12 a 14. Não há pendências de software ou de validação
+funcional do display que impeçam o encerramento da Issue #7.
+
+Permanecem fora do escopo desta issue, como melhorias ou verificações futuras,
+sem bloquear seu fechamento:
+
+1. Identificação formal da PCB e revisão de eventuais conflitos de GPIOs na
+   integração definitiva.
+2. Medição elétrica do consumo do display, caso seja necessária para o projeto
+   de alimentação.
+3. Leitura de ID pelo sinal SDO/MISO, que permanece intencionalmente desconectado.
+
+Esses itens não invalidam o funcionamento já demonstrado no hardware de teste
+e deverão ser tratados somente se forem necessários nas próximas etapas de
+integração do produto.
 
 ## 17. Histórico
 
