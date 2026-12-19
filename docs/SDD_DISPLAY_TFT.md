@@ -132,6 +132,7 @@ confirmá-las:
 - [Exemplo SPI LCD do ESP-IDF](https://github.com/espressif/esp-idf/tree/master/examples/peripherals/lcd/spi_lcd_touch)
 - [Referência pública que relata ILI9341/ST7789 para a inscrição V1.2](https://note.com/tomoac/n/ne5e67a8a5e9)
 - [Discussão pública sobre a ausência de documentação única para a PCB V1.2](https://forum.arduino.cc/t/solved-cabling-a-2-8-tft-spi-240x320-v1-2-display-to-an-arduino-mega-or-uno/1176294)
+- [Padrão de fontes do display TFT](DISPLAY_FONT_STANDARD.md)
 
 ### 4.3 Pendente
 
@@ -488,3 +489,4 @@ desta subetapa. A issue #7 não será fechada.
 | 19/12/2026 | Usuário confirmou funcionamento final das cinco cores, logs e inicialização pela USB-C. Orientação e texto permanecem pendentes. |
 | 19/12/2026 | Implementados `swap_xy` para portrait/landscape e rasterizador bitmap 5x7 local; validação física pendente. |
 | 19/12/2026 | Validadas fisicamente as duas orientações, dimensões lógicas, texto bitmap e atualizações repetidas sem corrupção. |
+| 19/12/2026 | Boot Splash RGB565 e galeria de fontes validadas no projeto isolado; definido Liberation Sans como padrão e DejaVu Sans Bold para cabeçalhos. |
