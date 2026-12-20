@@ -4,6 +4,7 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_err.h"
+#include "lvgl.h"
 
 #define DISPLAY_PHYSICAL_WIDTH       240
 #define DISPLAY_PHYSICAL_HEIGHT      320
@@ -32,3 +33,19 @@ esp_err_t display_platform_draw_rgb565(
     const char *asset_name,
     int width,
     int height);
+
+/**
+ * Draw UTF-8 text over an embedded RGB565 background without using LVGL
+ * objects or the LVGL display port.
+ */
+esp_err_t display_platform_draw_rgb565_text_overlay(
+    display_platform_t *display,
+    const uint8_t *background_start,
+    const uint8_t *background_end,
+    int width,
+    int height,
+    const char *text,
+    const lv_font_t *font,
+    int bottom_margin,
+    uint16_t text_color,
+    uint16_t shadow_color);

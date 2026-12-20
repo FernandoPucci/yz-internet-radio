@@ -1,13 +1,17 @@
 #include "boot_splash.h"
 
+#include "firmware_version.h"
 #include "esp_check.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/task.h"
+#include "lvgl.h"
 
 #define BOOT_SPLASH_DURATION_US (5LL * 1000 * 1000)
 
 static const char *TAG = "boot_splash";
+
+extern const lv_font_t yz_font_liberation_sans_regular_16;
 
 extern const uint8_t _binary_boot_splash_rgb565_bin_start[]
     asm("_binary_boot_splash_rgb565_bin_start");
@@ -101,6 +105,37 @@ esp_err_t boot_splash_start(
             DISPLAY_HEIGHT),
         TAG,
         "splash draw failed");
+
+    char version_text[96];
+    int version_text_length = snprintf(
+        version_text,
+        sizeof(version_text),
+        "Versão.: %s",
+        firmware_version_get());
+    if (version_text_length < 0 ||
+        (size_t)version_text_length >= sizeof(version_text)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    ESP_LOGI(
+        TAG,
+        "drawing firmware version=%s mode=%s",
+        firmware_version_get(),
+        firmware_version_build_mode_get());
+    ESP_RETURN_ON_ERROR(
+        display_platform_draw_rgb565_text_overlay(
+            display,
+            _binary_boot_splash_rgb565_bin_start,
+            _binary_boot_splash_rgb565_bin_end,
+            DISPLAY_WIDTH,
+            DISPLAY_HEIGHT,
+            version_text,
+            &yz_font_liberation_sans_regular_16,
+            5,
+            0xFFFF,
+            0x0000),
+        TAG,
+        "splash version overlay failed");
 
     splash->visible_since_us = esp_timer_get_time();
     BaseType_t task_created = xTaskCreate(
