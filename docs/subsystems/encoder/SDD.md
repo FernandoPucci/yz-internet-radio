@@ -96,15 +96,15 @@ por amostra. A sequência elétrica positiva implementada é:
 ```
 
 As transições de dois bits, estados inválidos e sequências não compatíveis
-são ignoradas. No módulo HW-040 validado, as transições válidas são
-acumuladas até completar:
+são ignoradas. Na calibração do firmware integrado, cada tick físico
+observado corresponde a uma transição válida:
 
 ```text
-2 transições válidas = 1 detent
+1 transição válida = 1 tick
 ```
 
-O contador de aplicação recebe somente um evento por detent, nunca um evento
-por transição elétrica.
+O contador de aplicação recebe um evento por tick físico observado. Esta
+calibração deve ser reconfirmada após o próximo flash no hardware integrado.
 
 Não é aplicado um debounce temporal genérico em CLK/DT. Uma filtragem desse
 tipo poderia descartar transições válidas em rotações lentas. A proteção
@@ -265,9 +265,9 @@ velocidade ainda não foram arquivados no repositório.
 
 ## 11. Limitações e pendências
 
-- A configuração de duas transições por detent foi confirmada pelo teste
-  físico: com quatro transições, o contador só mudava no segundo clique.
-  Não há captura de osciloscópio ou analisador lógico anexada.
+- A calibração anterior usava duas transições por detent. No firmware
+  integrado, o primeiro tick não gerou evento no driver; a configuração foi
+  ajustada para uma transição válida por tick e aguarda reconfirmação física.
 - A rotação rápida e a estabilidade prolongada ainda devem ser repetidas
   com registro de logs.
 - Ainda não há teste automatizado do decodificador sem hardware.
