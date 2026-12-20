@@ -1,7 +1,7 @@
 # ADR 0001 — Framework do firmware
 
-- Status: Proposto / decisão pendente
-- Data: 14/12/2026
+- Status: **Aceito**
+- Data da decisão: 20/12/2026
 - Decisores: mantenedor do projeto
 - Issue: [#1](https://github.com/FernandoPucci/yz-internet-radio/issues/1)
 
@@ -9,33 +9,46 @@
 
 O YZ INTERNET RÁDIO utiliza ESP32-S3-WROOM-1 N16R8, PCM5102A por I²S, reprodução de streams de Internet, display TFT, encoder, BME280 e painel Web. Continuidade do áudio, uso controlado de RAM/PSRAM, observabilidade e manutenção são requisitos importantes.
 
-## Alternativas
+## Decisão
+
+Adotar **ESP-IDF como framework principal do firmware**.
+
+A arquitetura deverá permanecer aberta à integração híbrida com Arduino-ESP32 como componente do ESP-IDF, caso uma necessidade técnica concreta — por exemplo, uma biblioteca ou subsistema cuja reutilização seja vantajosa — justifique essa integração.
+
+A opção híbrida é uma possibilidade condicionada a avaliação técnica, não uma dependência nem o padrão inicial do projeto. Qualquer adoção deverá:
+- apresentar a necessidade e o benefício esperado;
+- verificar compatibilidade entre versões de ESP-IDF e Arduino-ESP32;
+- delimitar ownership de periféricos, inicialização e recursos;
+- avaliar impacto em build, memória, concorrência, manutenção e testes;
+- registrar a decisão e suas consequências em ADR complementar ou revisão deste ADR.
+
+## Baseline e evidências
+
+- ESP-IDF é o framework principal definido para a arquitetura e para o firmware integrado.
+- ESP-IDF 5.5.7 foi utilizado nos hardware tests de display e encoder e está comprovado nesses projetos.
+- A versão definitiva do framework/toolchain do firmware integrado deverá ser fixada na Issue #22, considerando compatibilidade e reprodutibilidade do ambiente.
+- Os SDDs dos subsistemas display e encoder documentam implementações e validações realizadas com ESP-IDF.
+- A avaliação documental e a matriz comparativa permanecem como material de referência para decisões futuras; não constituem um gate para reabrir a escolha já tomada.
+
+## Alternativas consideradas
 
 1. Arduino-ESP32 como framework principal.
 2. ESP-IDF nativo.
-3. ESP-IDF com Arduino-ESP32 como componente.
+3. ESP-IDF com Arduino-ESP32 integrado como componente, quando necessário.
 
-## Decisão
+A alternativa 1 não será adotada como baseline. A alternativa 3 permanece permitida mediante justificativa e avaliação, conforme os critérios acima.
 
-**Ainda não tomada.** Não iniciar implementação definitiva dos subsistemas dependentes do framework antes da conclusão da pesquisa, comparação e PoC descritas em:
-- [FRAMEWORK_EVALUATION.md](../FRAMEWORK_EVALUATION.md)
-- [FRAMEWORK_COMPARISON_MATRIX.md](../FRAMEWORK_COMPARISON_MATRIX.md)
-- [FRAMEWORK_POC_PLAN.md](../FRAMEWORK_POC_PLAN.md)
+## Consequências
 
-## Consequências esperadas
-
-A escolha afetará estrutura do repositório, sistema de build, dependências, drivers, APIs de rede, estratégia de áudio, testes e manutenção. A decisão final deverá registrar benefícios, custos, riscos aceitos e plano de migração, se aplicável.
-
-## Evidências necessárias para aprovar
-
-- Pesquisa documental com fontes primárias e versões fixadas.
-- Matriz comparativa revisada.
-- PoCs reproduzíveis nas alternativas tecnicamente viáveis.
-- Resultados dos testes de I²S, decoder, streaming, rede, memória e estabilidade.
-- Verificação de licenças e manutenção das bibliotecas selecionadas.
+- A estrutura principal do firmware será organizada como projeto ESP-IDF baseado em componentes.
+- APIs nativas ESP-IDF/FreeRTOS serão preferidas quando atenderem aos requisitos.
+- Bibliotecas Arduino não estão proibidas, mas sua inclusão deverá ser avaliada individualmente e não poderá introduzir dependência implícita do framework Arduino como arquitetura principal.
+- Build, versões, dependências e configuração deverão ser reproduzíveis.
+- Os hardware tests existentes permanecem como projetos isolados e evidências dos subsistemas já validados.
 
 ## Histórico
 
 | Data | Alteração |
 |---|---|
-| 14/12/2026 | ADR criado como pendente; sem escolha prematura de framework. |
+| 14/12/2026 | ADR criado como pendente, mantendo três alternativas em avaliação. |
+| 20/12/2026 | Decidido ESP-IDF como framework principal, com abertura condicionada ao uso híbrido ESP-IDF + Arduino como componente quando houver necessidade técnica justificada. |
