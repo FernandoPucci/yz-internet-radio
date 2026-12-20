@@ -1,0 +1,21 @@
+flowchart LR
+    subgraph MCU["ESP32-S3-WROOM-1 N16R8"]
+      CPU[ESP32-S3]
+      FLASH[16 MB Flash]
+      PSRAM[8 MB PSRAM]
+      WIFI[Wi-Fi]
+    end
+    TFT[TFT ILI9341\nSPI - GPIO 8..12]
+    ENC[HW-040 #1\nGPIO 4/5/6]
+    DAC[PCM5102A\nI²S - GPIOs TBD]
+    BME[BME280\nInterface/GPIO TBD]
+    BT[Transmissor Bluetooth externo]
+    CPU --- FLASH
+    CPU --- PSRAM
+    CPU --- WIFI
+    CPU <--> TFT
+    CPU <--> ENC
+    CPU --> DAC
+    CPU <--> BME
+    DAC --> Analog[Saída analógica]
+    Analog --> BT
