@@ -50,14 +50,20 @@ jobs:
           set -euo pipefail
           CHECKED_OUT_SHA="$(git rev-parse HEAD)"
           echo "Event: $GITHUB_EVENT_NAME"
+          echo "Action: $GITHUB_EVENT_ACTION"
           echo "Ref: $GITHUB_REF"
           echo "Checked out commit: $CHECKED_OUT_SHA"
           echo "Expected source commit: $YZ_FIRMWARE_SOURCE_COMMIT"
           test "$CHECKED_OUT_SHA" = "$YZ_FIRMWARE_SOURCE_COMMIT"
+
+          # Merge metadata is authoritative only for a closed PR that GitHub
+          # confirms was merged. Open/synchronize/reopen events use validation
+          # mode and must not require merge_commit_sha or merged_at.
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" && "$GITHUB_EVENT_ACTION" == "closed" && "$PR_MERGED" == "true" ]]; then
             test -n "$PR_MERGE_SHA"
             test -n "$PR_MERGED_AT"
             test "$CHECKED_OUT_SHA" = "$PR_MERGE_SHA"
+            echo "YZ_FIRMWARE_VERSION_MODE=github-actions-official" >> "$GITHUB_ENV"
             echo "YZ_FIRMWARE_VERSION_COMMIT_SHA=$PR_MERGE_SHA" >> "$GITHUB_ENV"
             echo "YZ_FIRMWARE_VERSION_MERGED_AT=$PR_MERGED_AT" >> "$GITHUB_ENV"
             echo "Merged PR timestamp (UTC source): $PR_MERGED_AT"
