@@ -35,9 +35,9 @@ Não reutilizar GPIOs `reserved`, `candidate` ou `validated` sem revisar explici
 | 10 | TFT CS | validated | Bring-up TFT documentado. |
 | 11 | TFT MOSI | validated | Bring-up TFT documentado. |
 | 12 | TFT SCLK | validated | Bring-up TFT documentado. |
-| 4 | Encoder 1 CLK | candidate | HW-040 já conectado; usuário verificou os resistores do módulo. Aguardando validação funcional pelo firmware. |
-| 5 | Encoder 1 DT | candidate | HW-040 já conectado; usuário verificou os resistores do módulo. Aguardando validação funcional pelo firmware. |
-| 6 | Encoder 1 SW | candidate | HW-040 já conectado; usuário verificou os resistores do módulo. Aguardando validação funcional pelo firmware. |
+| 4 | Encoder 1 CLK | validated | HW-040 validado em bancada no projeto `esp32s3-encoder`; leitura de quadratura funcional. |
+| 5 | Encoder 1 DT | validated | HW-040 validado em bancada no projeto `esp32s3-encoder`; leitura de quadratura funcional. |
+| 6 | Encoder 1 SW | validated | HW-040 validado em bancada no projeto `esp32s3-encoder`; botão funcional com pull-up interno e debounce. |
 | TBD | PCM5102A BCLK | candidate | I²S usa GPIO Matrix; atribuição pendente do mapa completo e da validação física. |
 | TBD | PCM5102A LRCK/WS | candidate | I²S usa GPIO Matrix; atribuição pendente do mapa completo e da validação física. |
 | TBD | PCM5102A DOUT | candidate | I²S usa GPIO Matrix; atribuição pendente do mapa completo e da validação física. |
@@ -58,6 +58,7 @@ Não reutilizar GPIOs `reserved`, `candidate` ou `validated` sem revisar explici
 
 - **2026-12-19:** GPIOs 4, 5 e 6 indicados como candidatos para CLK, DT e SW do primeiro encoder HW-040.
 - **2026-12-20:** usuário confirmou a ligação física do HW-040 (GPIOs 4/5/6, 3V3 e GND) e a verificação dos resistores do módulo. A validação funcional ainda está pendente.
+- **2026-12-20:** usuário confirmou a validação funcional do HW-040 nos dois sentidos e do botão. GPIOs 4, 5 e 6 promovidos para `validated`.
 - **2026-12-19:** definido que a pinagem I²S permanece em aberto; a GPIO Matrix permite selecionar GPIOs compatíveis após o levantamento global.
 - **2026-12-19:** estabelecida a regra de manter este mapa centralizado e atualizá-lo a cada nova atribuição ou validação.
 

@@ -4,7 +4,7 @@
 > Issue de referência: [#9 — Implementar driver e validar encoder físico](https://github.com/FernandoPucci/yz-internet-radio/issues/9)  
 > Projeto: YZ INTERNET RÁDIO  
 > Hardware: ESP32-S3-WROOM-1 N16R8 + TFT ILI9341 320×240 + encoder HW-040  
-> Status: especificação para implementação e validação em bancada.
+> Status: implementação concluída e validação funcional inicial realizada; estabilidade prolongada permanece dependente de novos testes de bancada.
 
 ## 1. Objetivo
 
@@ -35,7 +35,7 @@ O usuário informou que já realizou as ligações e verificou os resistores do 
 - Não alimentar o módulo com 5 V.
 - A pinagem foi montada fisicamente, mas a validação funcional por firmware ainda precisa ser executada.
 
-Atualizar o mapa global em `docs/GPIO_MAP.md` somente após a implementação e os testes confirmarem o funcionamento. Até lá, manter GPIOs 4, 5 e 6 como `candidate` (montagem física realizada, validação funcional pendente).
+Após a implementação e a confirmação funcional em bancada, os GPIOs 4, 5 e 6 devem ser promovidos para `validated` no mapa global.
 
 ## 3. Contexto do repositório e estratégia de teste
 
@@ -273,6 +273,36 @@ A issue somente poderá ser considerada concluída quando:
 - documentação e `docs/GPIO_MAP.md` forem atualizados com o resultado real.
 
 Não fechar a Issue #9 automaticamente ao terminar a implementação. Apresentar evidências/resultados e aguardar validação do usuário em bancada.
+
+## 13. Resultado da implementação e validação inicial
+
+O projeto independente foi implementado em:
+
+`hardware-tests/esp32s3-encoder/`
+
+Características confirmadas no firmware:
+
+- polling periódico dos GPIOs;
+- tabela de transições válidas para CLK/DT;
+- quatro transições válidas por detent, configurável;
+- nenhum debounce temporal genérico aplicado à quadratura;
+- debounce independente do SW de 30 ms;
+- pull-up interno habilitado somente no SW GPIO6;
+- fila FreeRTOS entre o driver e a UI;
+- atualização LVGL protegida por `lvgl_port_lock()`;
+- correção de sentido aplicada no driver por `invert_direction = true`.
+
+O build foi concluído com ESP-IDF 5.5.7 para ESP32-S3. O usuário confirmou em bancada:
+
+- rotação para os dois sentidos;
+- incremento e decremento do contador;
+- funcionamento do botão em GPIO6;
+- indicação visual dos eventos;
+- reset do contador após clique.
+
+O reset ocorrer na liberação é o comportamento esperado: `BUTTON_PRESSED` é emitido após o pressionamento estável, enquanto `BUTTON_CLICK` só é emitido após pressionamento e liberação estáveis. Assim, manter o botão pressionado não gera múltiplos resets.
+
+O encerramento formal da Issue #9 ainda deve aguardar a revisão dos logs e, se necessário, testes prolongados de rotação rápida, watchdog e estabilidade.
 
 ## 11. Limites de escopo e decisões preservadas
 
