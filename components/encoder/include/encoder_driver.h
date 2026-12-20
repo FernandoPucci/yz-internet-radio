@@ -4,6 +4,7 @@
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 #include <stdint.h>
@@ -46,9 +47,11 @@ typedef struct {
 
 typedef struct {
     QueueHandle_t event_queue;
+    SemaphoreHandle_t stopped;
     TaskHandle_t task;
     encoder_driver_config_t config;
     volatile bool running;
+    bool task_started;
 } encoder_driver_t;
 
 void encoder_driver_config_default(encoder_driver_config_t *config);

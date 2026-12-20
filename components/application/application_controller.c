@@ -16,10 +16,12 @@ static const char *TAG = "application";
 struct application_controller {
     QueueHandle_t event_queue;
     SemaphoreHandle_t state_mutex;
+    SemaphoreHandle_t stopped;
     TaskHandle_t task;
     application_controller_config_t config;
     application_state_t state;
     volatile bool running;
+    bool task_started;
 };
 
 static void update_state(
@@ -78,6 +80,7 @@ static void application_task(void *context)
     }
 
     controller->task = NULL;
+    xSemaphoreGive(controller->stopped);
     vTaskDelete(NULL);
 }
 
@@ -126,12 +129,18 @@ esp_err_t application_controller_create(
         config->event_queue_length,
         sizeof(application_event_t));
     created->state_mutex = xSemaphoreCreateMutex();
-    if (created->event_queue == NULL || created->state_mutex == NULL) {
+    created->stopped = xSemaphoreCreateBinary();
+    if (created->event_queue == NULL ||
+        created->state_mutex == NULL ||
+        created->stopped == NULL) {
         if (created->event_queue != NULL) {
             vQueueDelete(created->event_queue);
         }
         if (created->state_mutex != NULL) {
             vSemaphoreDelete(created->state_mutex);
+        }
+        if (created->stopped != NULL) {
+            vSemaphoreDelete(created->stopped);
         }
         free(created);
         return ESP_ERR_NO_MEM;
@@ -158,6 +167,7 @@ esp_err_t application_controller_start(application_controller_t *controller)
         TAG,
         "controller already running");
 
+    xSemaphoreTake(controller->stopped, 0);
     controller->running = true;
     if (xTaskCreate(
             application_task,
@@ -169,6 +179,7 @@ esp_err_t application_controller_start(application_controller_t *controller)
         controller->running = false;
         return ESP_ERR_NO_MEM;
     }
+    controller->task_started = true;
     return ESP_OK;
 }
 
@@ -180,11 +191,19 @@ esp_err_t application_controller_stop(application_controller_t *controller)
         TAG,
         "controller is null");
 
+    if (!controller->task_started) {
+        return ESP_OK;
+    }
+
     controller->running = false;
     if (controller->task != NULL) {
-        vTaskDelete(controller->task);
-        controller->task = NULL;
+        xTaskAbortDelay(controller->task);
     }
+    if (xSemaphoreTake(controller->stopped, pdMS_TO_TICKS(250)) != pdTRUE) {
+        ESP_LOGE(TAG, "application controller task did not stop in time");
+        return ESP_ERR_TIMEOUT;
+    }
+    controller->task_started = false;
     return ESP_OK;
 }
 
@@ -207,6 +226,9 @@ esp_err_t application_controller_destroy(application_controller_t *controller)
     if (controller->state_mutex != NULL) {
         vSemaphoreDelete(controller->state_mutex);
     }
+    if (controller->stopped != NULL) {
+        vSemaphoreDelete(controller->stopped);
+    }
     free(controller);
     return ESP_OK;
 }
@@ -223,7 +245,9 @@ esp_err_t application_controller_publish(
         "invalid event publication arguments");
 
     if (xQueueSend(controller->event_queue, event, 0) != pdPASS) {
-        if (xSemaphoreTake(controller->state_mutex, portMAX_DELAY) ==
+        if (xSemaphoreTake(
+                controller->state_mutex,
+                pdMS_TO_TICKS(100)) ==
             pdTRUE) {
             ++controller->state.central_queue_overflow_count;
             xSemaphoreGive(controller->state_mutex);

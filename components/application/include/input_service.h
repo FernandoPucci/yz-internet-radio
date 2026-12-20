@@ -4,6 +4,7 @@
 #include "encoder_driver.h"
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 #include <stdint.h>
 
