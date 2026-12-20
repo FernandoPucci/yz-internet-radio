@@ -1,0 +1,91 @@
+name: Firmware CI
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - closed
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firmware-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
+
+jobs:
+  build:
+    name: ESP-IDF 5.5.7 / ESP32-S3
+    # A closed PR is relevant only when it was actually merged.
+    if: github.event_name != 'pull_request' || github.event.action != 'closed' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          # Keep full history: the version generator and diagnostics need Git metadata.
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.event.pull_request.merge_commit_sha || github.sha }}
+
+      - name: Resolve build identity
+        id: identity
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          PR_MERGED: ${{ github.event.pull_request.merged }}
+          PR_MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          PR_MERGED_AT: ${{ github.event.pull_request.merged_at }}
+          EVENT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CHECKED_OUT_SHA="$(git rev-parse HEAD)"
+          echo "checked_out_sha=${CHECKED_OUT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Event: ${EVENT_NAME}/${EVENT_ACTION:-n/a}"
+          echo "Checked out commit: ${CHECKED_OUT_SHA}"
+
+          if [[ "${EVENT_NAME}" == "pull_request" && "${EVENT_ACTION}" == "closed" && "${PR_MERGED}" == "true" ]]; then
+            if [[ -z "${PR_MERGE_SHA}" || -z "${PR_MERGED_AT}" ]]; then
+              echo "::error::Merged PR event is missing merge_commit_sha or merged_at."
+              exit 1
+            fi
+            if [[ "${CHECKED_OUT_SHA}" != "${PR_MERGE_SHA}" ]]; then
+              echo "::error::Checkout SHA does not match the PR merge commit SHA."
+              exit 1
+            fi
+            echo "release_build=true" >> "$GITHUB_OUTPUT"
+            echo "version_sha=${PR_MERGE_SHA}" >> "$GITHUB_OUTPUT"
+            echo "merged_at=${PR_MERGED_AT}" >> "$GITHUB_OUTPUT"
+            echo "Official merge metadata: SHA=${PR_MERGE_SHA}; merged_at=${PR_MERGED_AT}"
+          else
+            echo "release_build=false" >> "$GITHUB_OUTPUT"
+            echo "version_sha=" >> "$GITHUB_OUTPUT"
+            echo "merged_at=" >> "$GITHUB_OUTPUT"
+            echo "Validation build only; it must not publish or update the official README version."
+          fi
+
+      - name: Build firmware (ESP-IDF 5.5.7)
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5.7
+          target: esp32s3
+          path: firmware
+          command: idf.py build
+
+      - name: Publish firmware binary artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yz-internet-radio-${{ steps.identity.outputs.checked_out_sha }}
+          path: firmware/build/*.bin
+          if-no-files-found: error
+          retention-days: 30
