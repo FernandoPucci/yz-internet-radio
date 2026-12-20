@@ -1,0 +1,23 @@
+flowchart TB
+    User[Usuário]
+    Internet((Internet))
+    Admin[Administrador]
+    subgraph YZ["YZ INTERNET RÁDIO"]
+      ESP[ESP32-S3 Firmware]
+      TFT[TFT + LVGL]
+      ENC[Encoder HW-040]
+      DAC[PCM5102A]
+      SENSOR[BME280]
+      WEB[Web Admin]
+    end
+    User --> ENC
+    TFT --> User
+    Admin --> WEB
+    Internet <--> ESP
+    ESP <--> TFT
+    ENC --> ESP
+    ESP <--> SENSOR
+    ESP --> DAC
+    WEB <--> ESP
+    DAC --> Analog[Saída analógica]
+    Analog --> BT[Transmissor Bluetooth externo]
