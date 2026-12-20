@@ -1,0 +1,108 @@
+name: Firmware
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: >-
+      github.event_name != 'push' ||
+      !contains(github.event.head_commit.message, '[skip firmware-version]')
+    runs-on: ubuntu-latest
+    env:
+      YZ_FIRMWARE_SOURCE_COMMIT: ${{ github.sha }}
+    steps:
+      - name: Checkout source commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Select version metadata mode
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == "refs/heads/master" ]] &&
+             [[ "$GITHUB_EVENT_NAME" == "push" ||
+                "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "YZ_FIRMWARE_VERSION_MODE=github-actions-official" >> "$GITHUB_ENV"
+          else
+            echo "YZ_FIRMWARE_VERSION_MODE=github-actions-validation" >> "$GITHUB_ENV"
+          fi
+          echo "Checked out commit: $(git rev-parse HEAD)"
+
+      - name: Build ESP32-S3 firmware
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5.7
+          target: esp32s3
+          path: firmware
+          command: idf.py build
+
+      - name: Show generated firmware metadata
+        shell: bash
+        run: |
+          cat firmware/build/esp-idf/firmware_version/generated/firmware_version.manifest.json
+
+      - name: Upload firmware and metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: |
+            firmware/build/yz_internet_radio.bin
+            firmware/build/esp-idf/firmware_version/generated/firmware_version.manifest.json
+
+  publish-readme:
+    needs: build
+    if: >-
+      needs.build.result == 'success' &&
+      github.ref == 'refs/heads/master' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout master
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download build metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: firmware-${{ github.run_id }}-${{ github.run_attempt }}
+          path: version-artifact
+
+      - name: Update README version section
+        shell: bash
+        run: |
+          manifest="$(find version-artifact -name firmware_version.manifest.json -print -quit)"
+          test -n "$manifest"
+          python3 tools/update_readme_version.py \
+            --readme README.md \
+            --manifest "$manifest"
+
+      - name: Commit official version metadata
+        shell: bash
+        run: |
+          if git diff --quiet -- README.md; then
+            echo "README already contains this official firmware version"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          git commit -m "chore(release): update firmware version [skip firmware-version]"
+          git push origin HEAD:master
