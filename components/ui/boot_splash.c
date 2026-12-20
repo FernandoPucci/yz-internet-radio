@@ -11,7 +11,7 @@
 
 static const char *TAG = "boot_splash";
 
-extern const lv_font_t yz_font_liberation_sans_regular_16;
+extern const lv_font_t yz_font_dejavu_sans_bold_14;
 
 extern const uint8_t _binary_boot_splash_rgb565_bin_start[]
     asm("_binary_boot_splash_rgb565_bin_start");
@@ -130,9 +130,9 @@ esp_err_t boot_splash_start(
             DISPLAY_WIDTH,
             DISPLAY_HEIGHT,
             version_text,
-            &yz_font_liberation_sans_regular_16,
+            &yz_font_dejavu_sans_bold_14,
             5,
-            0xFFFF,
+            0xFFE0,
             0x0000),
         TAG,
         "splash version overlay failed");
