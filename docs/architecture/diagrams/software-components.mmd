@@ -1,28 +1,66 @@
 flowchart TB
-    UI[Application / LVGL UI]
-    INPUT[Input Service]
-    DISPLAY[Display Driver]
-    STATION[StationManager]
-    AUDIO[AudioEngine]
-    WIFI[Wi-Fi Service]
-    STREAM[HTTP/HTTPS/ICY Stream Client]
-    BUFFER[Network Buffer]
-    DECODER[Audio Decoder]
-    I2S[I²S Output / DMA]
-    CONFIG[ConfigManager / Storage]
-    SENSOR[SensorManager]
-    WEB[WebAdmin]
-    INPUT --> UI
-    UI --> STATION
-    UI --> AUDIO
-    UI --> DISPLAY
-    STATION --> AUDIO
-    WIFI --> STREAM
+    subgraph PRESENTATION["Presentation Adapters"]
+      UI["UI / LVGL"]
+      WEB["WebAdmin"]
+    end
+
+    APP["Application Controller\nCentral Event Queue + App State"]
+
+    subgraph DOMAIN["Domain Services"]
+      STATION["StationManager"]
+      AUDIO["AudioEngine\nPlayback State + Volume"]
+      STREAM["StreamTransport\nHTTP / HTTPS / ICY"]
+      DECODER["AudioDecoder"]
+      OUTPUT["AudioOutput / I2S"]
+      SENSOR["SensorManager"]
+      CONFIG["ConfigManager"]
+    end
+
+    subgraph PLATFORM["Drivers & Platform Services"]
+      INPUT["Input Service / Encoder Adapter"]
+      ENC["Encoder Driver"]
+      WIFI["WiFiService"]
+      NET["Connectivity Abstraction"]
+      BME["BME280 Driver"]
+      DISPLAY["Display Platform"]
+      STORAGE["Storage / ESP-IDF"]
+      BOARD["Board Configuration"]
+    end
+
+    UI -->|"commands / state"| APP
+    WEB -->|"authenticated commands / state"| APP
+    ENC -->|"private driver queue"| INPUT
+    INPUT -->|"typed input events"| APP
+    WIFI --> NET
+    STREAM -->|"network capability"| NET
+    WEB -.->|"HTTP server uses network stack"| NET
+    APP --> STATION
+    APP --> AUDIO
+    APP --> SENSOR
+    APP --> CONFIG
+    APP --> WIFI
+    STATION -->|"station descriptor"| APP
     AUDIO --> STREAM
-    STREAM --> BUFFER --> DECODER --> I2S
-    CONFIG <--> STATION
-    CONFIG <--> WIFI
-    SENSOR --> UI
-    WEB <--> CONFIG
-    WEB <--> STATION
-    WEB --> AUDIO
+    STREAM -->|"clean audio bytes"| DECODER
+    DECODER -->|"PCM + format"| AUDIO
+    AUDIO --> OUTPUT
+    OUTPUT -->|"I2S / DMA"| DAC["PCM5102A"]
+    SENSOR --> BME
+    SENSOR -->|"sensor events"| APP
+    WIFI -->|"connectivity events"| APP
+    AUDIO -->|"playback events"| APP
+    CONFIG --> STORAGE
+    DISPLAY --> UI
+    BOARD --> ENC
+    BOARD --> DISPLAY
+    BOARD --> BME
+    BOARD --> OUTPUT
+
+    classDef presentation fill:#e8f0fe,stroke:#4b6ea8,color:#172b4d
+    classDef application fill:#e7f4e4,stroke:#4d8b48,color:#173d19
+    classDef domain fill:#fff2d9,stroke:#b58a35,color:#49350d
+    classDef platform fill:#f1eafa,stroke:#8662a8,color:#332044
+    class UI,WEB presentation
+    class APP application
+    class STATION,AUDIO,STREAM,DECODER,OUTPUT,SENSOR,CONFIG domain
+    class INPUT,ENC,WIFI,NET,BME,DISPLAY,STORAGE,BOARD platform
