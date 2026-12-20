@@ -26,7 +26,8 @@ A opção híbrida é uma possibilidade condicionada a avaliação técnica, nã
 
 - ESP-IDF é o framework principal definido para a arquitetura e para o firmware integrado.
 - ESP-IDF 5.5.7 foi utilizado nos hardware tests de display e encoder e está comprovado nesses projetos.
-- A versão definitiva do framework/toolchain do firmware integrado deverá ser fixada na Issue #22, considerando compatibilidade e reprodutibilidade do ambiente.
+- A baseline do firmware integrado foi fixada em **ESP-IDF 5.5.7** na revisão arquitetural de 20/12/2026 e será aplicada pela Issue #22.
+- A versão do toolchain e as dependências exatas devem ser registradas no projeto integrado para garantir builds reproduzíveis. Alterar a baseline exige justificativa técnica e revisão documental.
 - Os SDDs dos subsistemas display e encoder documentam implementações e validações realizadas com ESP-IDF.
 - A avaliação documental e a matriz comparativa permanecem como material de referência para decisões futuras; não constituem um gate para reabrir a escolha já tomada.
 
@@ -52,3 +53,4 @@ A alternativa 1 não será adotada como baseline. A alternativa 3 permanece perm
 |---|---|
 | 14/12/2026 | ADR criado como pendente, mantendo três alternativas em avaliação. |
 | 20/12/2026 | Decidido ESP-IDF como framework principal, com abertura condicionada ao uso híbrido ESP-IDF + Arduino como componente quando houver necessidade técnica justificada. |
+| 20/12/2026 | Fixada ESP-IDF 5.5.7 como baseline do firmware integrado, por ser a versão comprovada nos hardware tests de display e encoder; mudanças exigem justificativa e validação. |
