@@ -9,6 +9,7 @@ idf_component_register(
     INCLUDE_DIRS "include"
     REQUIRES
         display_platform
+        firmware_version
         esp_lvgl_port
         lvgl
     EMBED_FILES

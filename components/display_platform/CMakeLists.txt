@@ -6,5 +6,6 @@ idf_component_register(
         esp_lcd_ili9341
         esp_driver_spi
         esp_timer
+        lvgl
 )
 

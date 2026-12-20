@@ -17,6 +17,18 @@ Um projeto DIY de áudio conectado, com reprodução de streams pela Internet, i
 
 </div>
 
+<!-- FIRMWARE_VERSION_START -->
+## Versão atual do firmware
+
+`Aguardando a primeira geração oficial`
+
+Commit: `não disponível`
+Build: `não disponível`
+
+A versão será atualizada automaticamente após um build oficial bem-sucedido
+na branch principal.
+<!-- FIRMWARE_VERSION_END -->
+
 ---
 
 ## Visão geral

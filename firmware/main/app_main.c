@@ -3,6 +3,7 @@
 #include "boot_splash.h"
 #include "display_platform.h"
 #include "encoder_driver.h"
+#include "firmware_version.h"
 #include "input_service.h"
 #include "esp_check.h"
 #include "esp_idf_version.h"
@@ -191,6 +192,14 @@ void app_main(void)
 {
     ESP_LOGI(TAG, "YZ INTERNET RÁDIO integrated firmware boot");
     ESP_LOGI(TAG, "ESP-IDF %s, target=%s", esp_get_idf_version(), CONFIG_IDF_TARGET);
+    ESP_LOGI(
+        TAG,
+        "firmware version=%s mode=%s official=%s source_commit=%s build_utc=%s",
+        firmware_version_get(),
+        firmware_version_build_mode_get(),
+        firmware_version_is_official() ? "true" : "false",
+        firmware_version_source_commit_get(),
+        firmware_version_build_utc_get());
 
     esp_err_t err = display_platform_init(&s_context.display);
     if (err != ESP_OK) {

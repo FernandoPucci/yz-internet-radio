@@ -6,6 +6,7 @@ idf_component_register(
         board_config
         display_platform
         encoder
+        firmware_version
         ui
 )
 
