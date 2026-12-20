@@ -44,7 +44,7 @@ A imagem abaixo é uma referência visual da tela de inicialização. **A versã
 <img src="assets/boot-splash-concept.svg" alt="Conceito da tela de inicialização do YZ INTERNET RÁDIO, com assinatura by @PR2YZ, bandeira do Brasil e endereço do GitHub" width="100%">
 </div>
 
-A implementação deverá usar temporização não bloqueante (por exemplo, baseada em `millis()` no Arduino Core ou mecanismo equivalente no ESP-IDF). O firmware deve continuar inicializando os subsistemas durante a exibição. Os 5 segundos representam o tempo mínimo/nominal de apresentação; a transição não deverá expor uma tela principal com dados ou subsistemas ainda não prontos.
+A implementação deverá usar temporização não bloqueante, compatível com a arquitetura ESP-IDF. O firmware deve continuar inicializando os subsistemas durante a exibição. Os 5 segundos representam o tempo mínimo/nominal de apresentação; a transição não deverá expor uma tela principal com dados ou subsistemas ainda não prontos.
 
 ## Conceito do equipamento
 
@@ -157,58 +157,68 @@ O painel administrativo deverá permitir:
 - Não utilizar MD5 ou SHA-256 simples para armazenar senhas.
 - **Não haverá API REST pública nesta primeira versão.**
 
-## Engenharia de plataforma e SDD
+## Arquitetura e documentação
 
-A seleção do framework será conduzida por pesquisa documental, matriz comparativa e prova de conceito reproduzível. A decisão permanece em aberto até a conclusão dos testes.
+A arquitetura geral do produto está consolidada no **[SDD — Arquitetura geral](docs/architecture/SDD.md)**. O SDD geral organiza responsabilidades, interfaces, fluxos, decisões e pendências, sem substituir os documentos específicos de cada subsistema.
 
+### SDDs dos subsistemas validados
+
+- [SDD — Display TFT](docs/subsystems/display/SDD.md): ILI9341, SPI, Boot Splash, LVGL e interface validada.
+- [SDD — Encoder HW-040](docs/subsystems/encoder/SDD.md): quadratura, detents, botão, debounce e eventos.
+- [Mapa centralizado de GPIOs](docs/GPIO_MAP.md).
+
+### Plataforma de firmware
+
+A decisão foi formalizada no [ADR 0001 — ESP-IDF como framework principal](docs/ADR/0001-framework-de-firmware.md). A Issue [#1](https://github.com/FernandoPucci/yz-internet-radio/issues/1) está concluída.
+
+ESP-IDF é a plataforma principal. A integração híbrida com Arduino-ESP32 como componente do ESP-IDF poderá ser avaliada quando houver necessidade técnica concreta; não é requisito nem baseline atual.
+
+Documentos de pesquisa que permanecem como referência:
 - [Avaliação documental Arduino-ESP32 × ESP-IDF](docs/FRAMEWORK_EVALUATION.md)
-- [Matriz comparativa e critérios de decisão](docs/FRAMEWORK_COMPARISON_MATRIX.md)
-- [Plano de prova de conceito](docs/FRAMEWORK_POC_PLAN.md)
-- [ADR 0001 — decisão de framework (pendente)](docs/ADR/0001-framework-de-firmware.md)
-- [SDD — display TFT e bring-up SPI](docs/SDD_DISPLAY_TFT.md)
+- [Matriz comparativa](docs/FRAMEWORK_COMPARISON_MATRIX.md)
+- [Plano de PoC](docs/FRAMEWORK_POC_PLAN.md)
 
 ## Decisões técnicas e validação
 
-O projeto mantém explícita a diferença entre o que já está definido e o que ainda precisa ser avaliado.
+O projeto diferencia hardware e software validados, decisões aprovadas e itens ainda pendentes.
 
-### Requisitos e definições atuais
+### Confirmado ou validado
 
-- MCU: ESP32-S3.
-- DAC: PCM5102A por I²S.
-- Display: TFT colorido de 2,8 polegadas.
-- Bring-up validado: controlador ILI9341, SPI em GPIO 12/11/10/9/8, driver
-  `esp_lcd_ili9341` 2.1.0 sobre ESP-IDF 5.5.7.
-- Encoder físico para interação.
-- Sensor ambiental BME280.
-- Saída analógica do DAC disponível para um transmissor Bluetooth externo.
-- Painel Web administrativo com autenticação.
-- Biblioteca de estações com estrutura de dados compartilhada entre firmware e painel.
-- Validação dos subsistemas em bancada antes da PCB.
+- MCU: ESP32-S3-WROOM-1 N16R8, 16 MB Flash e 8 MB PSRAM.
+- Framework principal: ESP-IDF; versão 5.5.7 comprovada nos hardware tests.
+- Display: TFT ILI9341 2,8", SPI, resolução física 240 × 320 e UI landscape 320 × 240.
+- Pinagem TFT validada: GPIO 8–12, conforme [GPIO_MAP.md](docs/GPIO_MAP.md).
+- Encoder HW-040 #1 validado: CLK GPIO 4, DT GPIO 5 e SW GPIO 6.
+- DAC selecionado: PCM5102A por I²S; validação física ainda pendente.
+- Bluetooth: transmissor externo conectado à saída analógica do DAC.
+- Produto Internet-only, sem SI4732.
+- Desenvolvimento incremental, com validação dos subsistemas em bancada antes da PCB.
 
-### Decisões pendentes
+### Pendências técnicas
 
-- Escolha entre **Arduino Core** e **ESP-IDF**.
-- Biblioteca/estratégia definitiva para reprodução de streams.
-- Orientação e renderização de texto do display TFT após o bring-up mínimo.
-- Identificação do encoder e definição da pinagem.
-- Definição dos GPIOs de I²S após identificar a placa ESP32-S3 e validar a montagem.
-- Identificação da bateria, química, circuito de carga/proteção e método de medição.
-- Definição do mecanismo de persistência e detalhes de implementação do painel Web.
+- Fixar versão/toolchain do firmware integrado na Issue #22.
+- Integrar display e primeiro encoder ao firmware principal.
+- Validar Wi-Fi e conectividade no hardware integrado.
+- Definir e validar GPIOs e sinais I²S do PCM5102A.
+- Validar DAC, saída analógica e pipeline de áudio.
+- Selecionar decoder, codecs, buffers e estratégia de streaming.
+- Definir interface/GPIOs e validar BME280.
+- Definir persistência, particionamento, painel Web e autenticação.
+- Validar circuito de bateria e método de medição, se mantido no escopo do produto.
 
-Nenhuma pinagem ou circuito de bateria deve ser considerado definitivo antes da identificação dos componentes reais e da validação elétrica.
+Nenhuma pinagem ou circuito ainda não validado deve ser tratado como definitivo. O segundo encoder permanece fora do escopo atual e sem GPIO reservado.
 
 ## Plano de desenvolvimento
 
-O trabalho está organizado em marcos e Issues. A sequência prioriza as decisões de base e a validação do caminho de áudio antes da integração completa da interface.
+A sequência atual da Etapa 1 prioriza a arquitetura e a integração incremental:
 
-| Marco | Foco | Issues |
+| Ordem | Foco | Issue |
 |---|---|---|
-| M0 | Fundação técnica e decisões arquiteturais | [#1](https://github.com/FernandoPucci/yz-internet-radio/issues/1) |
-| M1 | Firmware, Wi-Fi e Audio Engine | [#2–#6](https://github.com/FernandoPucci/yz-internet-radio/issues/2) |
-| M2 | Display, tela principal e encoder | [#7–#9](https://github.com/FernandoPucci/yz-internet-radio/issues/7) |
-| M3 | BME280 e monitoramento da bateria | [#10–#11](https://github.com/FernandoPucci/yz-internet-radio/issues/10) |
-| M4 | Modelo de emissoras, persistência e favoritos | [#12–#13](https://github.com/FernandoPucci/yz-internet-radio/issues/12) |
-| M5 | Painel Web, autenticação e diagnóstico | [#14–#15](https://github.com/FernandoPucci/yz-internet-radio/issues/14) |
+| Concluída | Validação isolada do primeiro encoder | [#9](https://github.com/FernandoPucci/yz-internet-radio/issues/9) |
+| Atual | SDD geral e consolidação dos SDDs dos subsistemas | [#26](https://github.com/FernandoPucci/yz-internet-radio/issues/26) |
+| Decisão concluída | ESP-IDF como framework principal; híbrido condicional | [#1](https://github.com/FernandoPucci/yz-internet-radio/issues/1) |
+| Próxima | Fundação do firmware integrado: display + encoder | [#22](https://github.com/FernandoPucci/yz-internet-radio/issues/22) |
+| Após #22 | Versionamento automático e exibição na Boot Splash | [#24](https://github.com/FernandoPucci/yz-internet-radio/issues/24) |
 
 **Acompanhe o trabalho:** [Issues abertas](https://github.com/FernandoPucci/yz-internet-radio/issues) · [Quadro do projeto](https://github.com/users/FernandoPucci/projects/5)
 
