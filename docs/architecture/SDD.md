@@ -403,8 +403,13 @@ O identificador de produção deriva dos sete primeiros caracteres do SHA do com
 5. Desenhar a Boot Splash e iniciar sua tarefa de duração mínima.
 6. Durante a Splash, manter o caminho de entrada e o estado da aplicação ativos.
 7. Após o tempo mínimo, criar a UI LVGL uma única vez e iniciar o diagnóstico por snapshots da aplicação.
-8. Iniciar WiFiService, SensorManager, ConfigManager e demais serviços de forma independente quando disponíveis.
-9. Cada subsistema publica readiness e falhas por contrato.
+8. Inicializar o ConfigManager e disponibilizar seu status para os serviços
+   autorizados.
+9. Inicializar e iniciar o WiFiService somente após o contrato do ConfigManager
+   estar disponível; a conexão permanece assíncrona e não bloqueante.
+10. Iniciar SensorManager e demais serviços de forma independente quando
+    disponíveis.
+11. Cada subsistema publica readiness e falhas por contrato.
 
 Wi-Fi, BME280, áudio e WebAdmin não são pré-requisitos para a UI local estar disponível. Falhas devem ser representadas como estados degradados/indisponíveis e permitir recuperação sem reinicialização global quando tecnicamente possível.
 

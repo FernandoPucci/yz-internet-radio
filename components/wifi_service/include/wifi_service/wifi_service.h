@@ -10,6 +10,10 @@
 #define WIFI_SERVICE_MAX_PROFILES 8U
 #define WIFI_SERVICE_SSID_MAX_LEN 32U
 #define WIFI_SERVICE_PASSWORD_MAX_LEN 63U
+#define WIFI_SERVICE_SOFTAP_CHANNEL_MIN 1U
+#define WIFI_SERVICE_SOFTAP_CHANNEL_MAX 14U
+#define WIFI_SERVICE_SOFTAP_MAX_CONNECTIONS_MIN 1U
+#define WIFI_SERVICE_SOFTAP_MAX_CONNECTIONS_MAX 10U
 
 #define WIFI_SERVICE_DEFAULT_TASK_STACK_SIZE 4096U
 #define WIFI_SERVICE_DEFAULT_TASK_PRIORITY 5U
@@ -112,6 +116,12 @@ typedef enum {
     WIFI_SERVICE_EVENT_STOPPED,
 } wifi_service_event_type_t;
 
+/*
+ * Station profile limits mirror ConfigManager schema v1: SSIDs contain
+ * 1..WIFI_SERVICE_SSID_MAX_LEN raw bytes. OPEN profiles have no password;
+ * WPA2_PSK profiles have 8..WIFI_SERVICE_PASSWORD_MAX_LEN raw password
+ * bytes. The redacted public view intentionally contains no password.
+ */
 typedef struct {
     uint32_t profile_id;
     uint8_t ssid[WIFI_SERVICE_SSID_MAX_LEN];
@@ -162,6 +172,17 @@ typedef struct {
     int64_t state_changed_timestamp_us;
 } wifi_service_status_t;
 
+/*
+ * SoftAP configuration validation:
+ * - ssid_len: 1..WIFI_SERVICE_SSID_MAX_LEN;
+ * - password_len: 0 for OPEN, 8..WIFI_SERVICE_PASSWORD_MAX_LEN for WPA2_PSK;
+ * - channel: WIFI_SERVICE_SOFTAP_CHANNEL_MIN..
+ *   WIFI_SERVICE_SOFTAP_CHANNEL_MAX;
+ * - max_connections: WIFI_SERVICE_SOFTAP_MAX_CONNECTIONS_MIN..
+ *   WIFI_SERVICE_SOFTAP_MAX_CONNECTIONS_MAX.
+ *
+ * SSID and password are raw bytes and do not include a trailing NUL.
+ */
 typedef struct {
     uint8_t ssid[WIFI_SERVICE_SSID_MAX_LEN];
     size_t ssid_len;
@@ -234,8 +255,10 @@ esp_err_t wifi_service_start(wifi_service_t *service);
 /*
  * stop() is cooperative and idempotent after a successful stop. It disables
  * new event-sink calls, cancels pending work and waits up to the configured
- * timeout. On ESP_ERR_TIMEOUT the object remains valid and must not be
- * deinitialized or destroyed until a later stop succeeds.
+ * timeout. On ESP_ERR_TIMEOUT the object remains valid, start() remains
+ * rejected, and a later stop() must complete before deinitialize() or
+ * destroy() can release resources. destroy() propagates the timeout and does
+ * not free the handle in that case.
  */
 esp_err_t wifi_service_stop(wifi_service_t *service);
 esp_err_t wifi_service_deinitialize(wifi_service_t *service);
@@ -252,11 +275,23 @@ esp_err_t wifi_service_request_profile_change(
     wifi_service_t *service,
     uint32_t profile_id);
 
+/*
+ * start_softap() copies config before returning. It rejects invalid lengths,
+ * security/password combinations, channel values and client limits. The
+ * caller retains ownership of its input buffer and may clear it after return.
+ */
 esp_err_t wifi_service_start_softap(
     wifi_service_t *service,
     const wifi_service_softap_config_t *config);
 esp_err_t wifi_service_stop_softap(wifi_service_t *service);
 
+/*
+ * Getters are thread-safe and return value snapshots copied while holding
+ * the service state lock. Each individual snapshot is internally consistent.
+ * A status snapshot and a network-info snapshot obtained by two separate
+ * calls are not an atomic pair; use status.network when both values must
+ * describe the same instant.
+ */
 esp_err_t wifi_service_get_status(
     wifi_service_t *service,
     wifi_service_status_t *status);
@@ -265,10 +300,16 @@ esp_err_t wifi_service_get_network_info(
     wifi_service_network_info_t *info);
 
 /*
- * The service obtains redacted profile snapshots from ConfigManager. If
- * capacity is insufficient, *count receives the required capacity and the
+ * The service obtains redacted profile snapshots from ConfigManager.
+ *
+ * Valid arguments require service and count to be non-NULL. If capacity is
+ * greater than zero, profiles must be non-NULL. If capacity is zero,
+ * profiles may be NULL and the call is a size query; a non-NULL profiles
+ * pointer is ignored in that case.
+ *
+ * If capacity is insufficient, *count receives the required capacity and the
  * function returns ESP_ERR_INVALID_SIZE without partially filling profiles.
- * A zero capacity may be used for a size query.
+ * SSIDs are raw byte sequences and are never NUL-terminated by contract.
  */
 esp_err_t wifi_service_get_profiles(
     wifi_service_t *service,

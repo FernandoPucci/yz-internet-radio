@@ -4,6 +4,7 @@ flowchart TB
       WEB["WebAdmin"]
     end
 
+    COMPOSE["app_main\nComposition Root"]
     APP["Application Controller\nCentral Event Queue + App State"]
 
     subgraph DOMAIN["Domain Services"]
@@ -27,6 +28,9 @@ flowchart TB
       BOARD["Board Configuration"]
     end
 
+    COMPOSE -->|"creates/configures"| APP
+    COMPOSE -->|"creates/configures"| WIFI
+    COMPOSE -.->|"binds event sink context"| WIFI
     UI -->|"commands"| APP
     APP -->|"view state / events"| UI
     WEB -->|"authenticated commands"| APP
@@ -40,7 +44,6 @@ flowchart TB
     APP --> AUDIO
     APP --> SENSOR
     APP --> CONFIG
-    APP -->|"service commands via composition"| WIFI
     STATION -->|"station descriptor"| APP
     AUDIO --> STREAM
     STREAM -->|"clean audio bytes"| DECODER
@@ -63,6 +66,7 @@ flowchart TB
     classDef domain fill:#fff2d9,stroke:#b58a35,color:#49350d
     classDef platform fill:#f1eafa,stroke:#8662a8,color:#332044
     class UI,WEB presentation
+    class COMPOSE application
     class APP application
     class STATION,AUDIO,STREAM,DECODER,OUTPUT,SENSOR,CONFIG domain
     class INPUT,ENC,WIFI,NET,BME,DISPLAY,STORAGE,BOARD platform

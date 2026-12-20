@@ -179,11 +179,33 @@ Recebe solicitações de conexão, desconexão, troca de perfil e SoftAP.
 Recebe eventos do ESP-IDF.
 
 - handlers não bloqueiam;
-- eventos críticos possuem fallback por bitmask/mailbox;
+- eventos críticos possuem um fallback reservado, sem alocação dinâmica;
 - eventos coalescíveis podem ser substituídos pelo valor mais recente;
 - eventos críticos não são descartados silenciosamente;
 - filas são independentes para impedir que comandos atrasem eventos de
   desconexão, associação ou IP.
+
+#### Fallback de eventos críticos
+
+O processamento segue esta sequência:
+
+1. o handler classifica o evento como crítico ou coalescível;
+2. tenta publicar o registro completo na Internal Event Queue sem bloquear;
+3. se a fila normal estiver cheia e o evento for crítico, grava o evento em um
+   ring buffer reservado de fallback;
+4. o registro de fallback preserva tipo, motivo do driver, dados de IP quando
+   aplicável e um número de sequência monotônico;
+5. o handler incrementa a métrica de overflow da fila normal e notifica a
+   tarefa do serviço;
+6. a tarefa drena primeiro os registros críticos em ordem de sequência e só
+   depois processa comandos e eventos coalescíveis.
+
+O fallback reservado é dimensionado para absorver a saturação transitória da
+fila normal. Se o fallback também atingir sua capacidade, o serviço registra
+um overflow crítico não recuperável, preserva o último motivo disponível,
+desabilita novas transições otimistas e publica/retém `ERROR`; essa condição
+não é silenciosa e impede que o serviço declare conectividade sem processar o
+evento crítico.
 
 Os contadores de overflow e coalescência fazem parte do diagnóstico público.
 
@@ -209,9 +231,19 @@ Regras:
 - `stop()` após parada concluída é idempotente;
 - `start()` após `stop()` bem-sucedido é permitido;
 - `stop()` durante conexão cancela conexão e reconexão pendentes;
+- `start()` enquanto uma parada estiver em andamento retorna
+  `ESP_ERR_INVALID_STATE`;
 - `deinitialize()` exige serviço parado;
 - timeout de parada retorna `ESP_ERR_TIMEOUT` e preserva o objeto;
-- após timeout, `destroy()` e `deinitialize()` não liberam recursos;
+- após timeout, o estado permanece `STOPPING`, novos callbacks não são
+  iniciados e uma nova chamada a `stop()` pode concluir o encerramento;
+- após timeout, `start()` continua rejeitado até uma parada bem-sucedida;
+- `deinitialize()` após timeout retorna `ESP_ERR_INVALID_STATE` e não libera
+  recursos;
+- `destroy()` após timeout retorna `ESP_ERR_TIMEOUT`, mantém o handle válido e
+  deve ser repetido depois que `stop()` concluir;
+- `destroy()` só libera o handle depois de `stop()` e `deinitialize()` bem
+  sucedidos;
 - nenhum recurso é destruído enquanto a tarefa proprietária estiver viva.
 
 Credenciais Station e SoftAP são copiadas somente para armazenamento
@@ -238,6 +270,10 @@ SoftAP → Station:
 2. liberar sua configuração temporária;
 3. reconfigurar Station;
 4. entrar em `NO_CONFIGURATION`, `SCANNING` ou `CONNECTING`.
+
+`SOFTAP_STOPPED` é um evento de lifecycle, não um estado principal. Após esse
+evento, o estado operacional será um dos estados Station acima ou `STOPPED`,
+conforme a operação solicitada.
 
 Falha em qualquer transição resulta em `ERROR`, sem declarar o modo anterior
 como operacional.
