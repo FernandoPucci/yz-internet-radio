@@ -110,7 +110,7 @@ esp_err_t boot_splash_start(
     int version_text_length = snprintf(
         version_text,
         sizeof(version_text),
-        "Versão.: %s",
+        "Versão: %s",
         firmware_version_get());
     if (version_text_length < 0 ||
         (size_t)version_text_length >= sizeof(version_text)) {
