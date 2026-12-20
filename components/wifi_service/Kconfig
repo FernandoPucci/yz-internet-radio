@@ -1,0 +1,11 @@
+menu "WiFiService"
+
+config WIFI_SERVICE_RUN_LIFECYCLE_SELF_TEST
+    bool "Run WiFiService lifecycle self-test during boot"
+    default n
+    help
+        Runs the WiFiService lifecycle smoke test in the integrated firmware
+        before the production service is started. The test does not connect to
+        an access point and is disabled by default.
+
+endmenu

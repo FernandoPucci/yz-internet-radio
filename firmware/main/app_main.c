@@ -6,11 +6,13 @@
 #include "encoder_driver.h"
 #include "firmware_version.h"
 #include "input_service.h"
+#include "wifi_service/wifi_service.h"
 #include "esp_check.h"
 #include "esp_idf_version.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "main_ui.h"
+#include "nvs_flash.h"
 
 #include <stdbool.h>
 
@@ -22,6 +24,7 @@ typedef struct {
     encoder_driver_t encoder;
     application_controller_t *application;
     input_service_t *input;
+    wifi_service_t *wifi;
     bool display_initialized;
     bool encoder_initialized;
     bool ui_transition_attempted;
@@ -29,6 +32,140 @@ typedef struct {
 } firmware_context_t;
 
 static firmware_context_t s_context;
+
+static esp_err_t initialize_default_nvs(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES ||
+        err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGW(TAG, "default NVS requires erase: %s", esp_err_to_name(err));
+        err = nvs_flash_erase();
+        if (err != ESP_OK) {
+            return err;
+        }
+        err = nvs_flash_init();
+    }
+    return err;
+}
+
+static void wifi_event_sink(
+    const wifi_service_event_t *event,
+    void *context)
+{
+    (void)context;
+    if (event == NULL) {
+        return;
+    }
+    ESP_LOGI(
+        "wifi_service",
+        "event=%d state=%d error=%s",
+        (int)event->type,
+        (int)event->current_state,
+        esp_err_to_name(event->error));
+}
+
+static void cleanup_wifi_service(firmware_context_t *firmware)
+{
+    if (firmware->wifi == NULL) {
+        return;
+    }
+
+    esp_err_t err = wifi_service_stop(firmware->wifi);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "Wi-Fi stop cleanup failed: %s", esp_err_to_name(err));
+        return;
+    }
+    err = wifi_service_deinitialize(firmware->wifi);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(
+            TAG,
+            "Wi-Fi deinitialize cleanup failed: %s",
+            esp_err_to_name(err));
+        return;
+    }
+    err = wifi_service_destroy(firmware->wifi);
+    if (err == ESP_OK) {
+        firmware->wifi = NULL;
+    } else {
+        ESP_LOGW(TAG, "Wi-Fi destroy cleanup failed: %s", esp_err_to_name(err));
+    }
+}
+
+#if CONFIG_WIFI_SERVICE_RUN_LIFECYCLE_SELF_TEST
+static esp_err_t run_wifi_service_lifecycle_self_test(void)
+{
+    wifi_service_config_t config;
+    wifi_service_config_default(&config);
+    wifi_service_t *service = NULL;
+
+    esp_err_t err = wifi_service_create(&service, &config);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = wifi_service_destroy(service);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    service = NULL;
+    err = wifi_service_create(&service, &config);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = wifi_service_initialize(service);
+    if (err != ESP_OK) {
+        (void)wifi_service_destroy(service);
+        return err;
+    }
+    err = wifi_service_initialize(service);
+    if (err != ESP_ERR_INVALID_STATE) {
+        (void)wifi_service_deinitialize(service);
+        (void)wifi_service_destroy(service);
+        return ESP_FAIL;
+    }
+    err = wifi_service_start(service);
+    if (err != ESP_OK) {
+        (void)wifi_service_deinitialize(service);
+        (void)wifi_service_destroy(service);
+        return err;
+    }
+    err = wifi_service_start(service);
+    if (err != ESP_ERR_INVALID_STATE) {
+        (void)wifi_service_stop(service);
+        (void)wifi_service_deinitialize(service);
+        (void)wifi_service_destroy(service);
+        return ESP_FAIL;
+    }
+    err = wifi_service_stop(service);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = wifi_service_stop(service);
+    if (err != ESP_OK) {
+        (void)wifi_service_deinitialize(service);
+        (void)wifi_service_destroy(service);
+        return err;
+    }
+    err = wifi_service_start(service);
+    if (err != ESP_OK) {
+        (void)wifi_service_deinitialize(service);
+        (void)wifi_service_destroy(service);
+        return err;
+    }
+    err = wifi_service_stop(service);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = wifi_service_deinitialize(service);
+    if (err != ESP_OK) {
+        (void)wifi_service_destroy(service);
+        return err;
+    }
+    err = wifi_service_destroy(service);
+    ESP_LOGI(TAG, "WiFiService lifecycle self-test: %s", esp_err_to_name(err));
+    return err;
+}
+#endif
 
 static esp_err_t ui_diagnostic_provider(
     ui_diagnostic_state_t *ui_state,
@@ -114,6 +251,7 @@ static esp_err_t transition_to_main_ui(void *context)
 
 static esp_err_t stop_application_stack(firmware_context_t *firmware)
 {
+    cleanup_wifi_service(firmware);
     if (firmware->input != NULL) {
         esp_err_t err = input_service_destroy(firmware->input);
         if (err != ESP_OK) {
@@ -136,6 +274,31 @@ static esp_err_t stop_application_stack(firmware_context_t *firmware)
         firmware->application = NULL;
     }
 
+    return ESP_OK;
+}
+
+static esp_err_t start_wifi_service(firmware_context_t *firmware)
+{
+    wifi_service_config_t wifi_config;
+    wifi_service_config_default(&wifi_config);
+    wifi_config.event_sink = wifi_event_sink;
+
+    esp_err_t err = wifi_service_create(
+        &firmware->wifi,
+        &wifi_config);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = wifi_service_initialize(firmware->wifi);
+    if (err != ESP_OK) {
+        cleanup_wifi_service(firmware);
+        return err;
+    }
+    err = wifi_service_start(firmware->wifi);
+    if (err != ESP_OK) {
+        cleanup_wifi_service(firmware);
+        return err;
+    }
     return ESP_OK;
 }
 
@@ -202,7 +365,14 @@ void app_main(void)
         firmware_version_source_commit_get(),
         firmware_version_build_utc_get());
 
-    esp_err_t err;
+    esp_err_t err = initialize_default_nvs();
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "default NVS unavailable; Wi-Fi driver may not start: %s",
+            esp_err_to_name(err));
+    }
+
     err = config_manager_init();
     if (err != ESP_OK) {
         /*
@@ -213,6 +383,24 @@ void app_main(void)
         ESP_LOGW(
             TAG,
             "config manager unavailable; continuing without persistence: %s",
+            esp_err_to_name(err));
+    }
+
+#if CONFIG_WIFI_SERVICE_RUN_LIFECYCLE_SELF_TEST
+    err = run_wifi_service_lifecycle_self_test();
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "Wi-Fi lifecycle self-test failed; continuing: %s",
+            esp_err_to_name(err));
+    }
+#endif
+
+    err = start_wifi_service(&s_context);
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "Wi-Fi service unavailable; continuing with local UI: %s",
             esp_err_to_name(err));
     }
 

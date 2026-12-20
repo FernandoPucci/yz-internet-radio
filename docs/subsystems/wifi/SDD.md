@@ -8,16 +8,17 @@
 | Componente | `components/wifi_service` |
 | MCU | ESP32-S3-WROOM-1 N16R8 |
 | Framework | ESP-IDF 5.5.7 |
-| Estado | Contratos públicos definidos; implementação funcional pendente |
-| Validação física | Pendente |
+| Estado | Fundação de lifecycle implementada; conectividade funcional pendente |
+| Validação física | Boot, driver e self-test de lifecycle validados em ESP32-S3 |
 
-Este documento materializa o contrato aprovado para o WiFiService. A criação
-deste componente nesta etapa não implementa o driver, conexão, reconexão ou
-SoftAP.
+Este documento materializa o contrato aprovado para o WiFiService. A fundação
+atual implementa ownership, infraestrutura, filas, tarefa, lifecycle,
+diagnóstico e snapshots. Conexão Station, reconexão e SoftAP funcional
+continuam fora deste gate.
 
 ## 2. Escopo
 
-### Incluído no contrato
+### Incluído no Gate 2
 
 - lifecycle do serviço e do driver;
 - abstração de Station e SoftAP;
@@ -27,10 +28,13 @@ SoftAP.
 - callback/event sink desacoplado;
 - leitura de perfis através do ConfigManager;
 - regras para futuras reconexões e provisionamento.
+- criação transacional de interfaces e handlers;
+- tarefa cooperativa e filas independentes;
+- fallback reservado para eventos críticos e diagnóstico de overflow;
+- integração não bloqueante no firmware integrado.
 
 ### Fora desta etapa
 
-- inicialização funcional de `esp_wifi`;
 - conexão ou desconexão;
 - reconexão automática;
 - scan real;
@@ -40,6 +44,10 @@ SoftAP.
 - alteração do schema do ConfigManager;
 - integração funcional com AudioEngine.
 
+Os comandos públicos de conectividade continuam aceitos de forma assíncrona,
+mas não iniciam operações reais neste gate. O worker reporta
+`ESP_ERR_NOT_SUPPORTED` por evento de erro, sem simular sucesso.
+
 ## 3. Fronteiras arquiteturais
 
 O WiFiService é proprietário do lifecycle de:
@@ -48,6 +56,18 @@ O WiFiService é proprietário do lifecycle de:
 - interfaces `esp_netif` Station e SoftAP;
 - handlers registrados no event loop;
 - tarefa, filas e estado interno de conectividade.
+
+No firmware integrado atual, `esp_event_loop_create_default()` e
+`esp_netif_init()` não eram chamados por outro componente antes do WiFiService.
+O serviço registra ownership do event loop somente quando sua criação retorna
+`ESP_OK`; `ESP_ERR_INVALID_STATE` significa recurso preexistente e não
+destruível pelo serviço. A infraestrutura global `esp_netif` é mantida pelo
+processo: no ESP-IDF 5.5.7 `esp_netif_deinit()` ainda retorna
+`ESP_ERR_NOT_SUPPORTED`.
+
+As interfaces STA/AP, handlers associados, driver Wi-Fi, tarefa, filas e
+primitivas de sincronização são recursos do serviço. O driver só é destruído
+quando `esp_wifi_init()` foi concluído pelo próprio serviço.
 
 O serviço não acessa NVS diretamente e não depende do Application Controller.
 A integração futura ocorrerá por um event sink fornecido pela composição da
@@ -327,6 +347,12 @@ Regras:
   sucedidos;
 - nenhum recurso é destruído enquanto a tarefa proprietária estiver viva.
 
+`initialize()` cria as interfaces e registra handlers, mas não inicializa nem
+inicia o driver Wi-Fi. `start()` inicializa o driver, cria a tarefa e chama
+`esp_wifi_start()` sem carregar credenciais ou solicitar conexão. `stop()`
+interrompe o driver e aguarda a tarefa cooperativamente; após timeout o handle
+permanece válido e uma nova chamada pode concluir a parada.
+
 Credenciais Station e SoftAP são copiadas somente para armazenamento
 temporário do serviço, nunca são colocadas em eventos ou logs e são limpas
 em troca de perfil, cancelamento, parada, desinicialização e destruição.
@@ -397,8 +423,19 @@ Ainda não são possíveis nesta etapa:
 - AP indisponível;
 - reconexão;
 - SoftAP;
-- validação física;
 - recuperação durante reprodução.
 
-O build desta etapa valida somente a integração do componente contratual e a
-consistência de dependências e documentação.
+O build desta etapa valida a integração do componente funcional, símbolos
+públicos e consistência de dependências e documentação.
+
+Em validação física no ESP32-S3, a variante normal inicializou o driver,
+emitiu os eventos `INITIALIZED`/`STARTED` e manteve a UI/encoder operacionais
+sem associação a um AP. A variante com
+`CONFIG_WIFI_SERVICE_RUN_LIFECYCLE_SELF_TEST=y` confirmou
+`create → destroy`, rejeição de inicialização/início duplicados,
+`stop()` idempotente, restart, deinitialize e destroy. A variante normal foi
+gravada novamente ao final.
+
+Como o driver Wi-Fi passou a ser linkado pelo firmware integrado, a partição
+`factory` foi ampliada de 1 MiB para 2 MiB. O binário atual ocupa
+`0x14ad60`, deixando aproximadamente 35% livres na partição de aplicação.
