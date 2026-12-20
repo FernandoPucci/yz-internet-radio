@@ -180,8 +180,10 @@ Cada evento possui tipo e timestamp em microssegundos. A comunicação entre a
 tarefa do driver e a aplicação é feita por fila FreeRTOS. Fila cheia é
 registrada no log e não bloqueia a tarefa de polling.
 
-Esta interface é adequada como candidata à integração futura, mas ainda não
-é um contrato definitivo do firmware principal.
+A interface do hardware test permanece encapsulada no driver. Na integração,
+o Input Service consumirá os eventos desta fila privada e os publicará como
+eventos tipados na fila central de propriedade do Application Controller,
+conforme o SDD geral. O driver não recebe nem cria a fila central da aplicação.
 
 ## 8. Bibliotecas e justificativas
 
