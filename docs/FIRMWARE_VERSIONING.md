@@ -60,6 +60,6 @@ de origem identificado pelo firmware; isso é esperado.
 ## Boot Splash
 
 A Boot Splash continua usando `boot_splash_rgb565.bin` como fundo. O texto
-`Versão.: <identificador>` é desenhado sobre a imagem pelo caminho `esp_lcd`,
+`Versão: <identificador>` é desenhado sobre a imagem pelo caminho `esp_lcd`,
 antes da inicialização da Main UI LVGL. Não há dependência de Git ou Internet
 durante a execução do dispositivo.
