@@ -325,7 +325,7 @@ SensorManager publica leituras/eventos tipados; não atualiza UI diretamente. Ap
 
 ### 7.9 ConfigManager / Storage
 
-- **Estado:** VALIDATED para persistência e capacidade; proteção criptográfica de produção pendente.
+- **Estado:** VALIDATED para persistência, capacidade e recuperação; proteção criptográfica de produção pendente.
 - **SDD específico:** [subsystems/config-manager/SDD.md](../subsystems/config-manager/SDD.md).
 
 Gerencia configuração persistente, valores padrão, validação, migração e recuperação. Serviços autorizados solicitam operações por interfaces definidas; UI e WebAdmin não acessam diretamente o storage. A implementação inicial utiliza uma partição NVS dedicada de 64 KiB, dois snapshots com CRC/generation e até oito perfis Wi-Fi. A partição nunca é apagada automaticamente diante de erro; reset é uma operação explícita de manutenção. A proteção criptográfica contra leitura física permanece pendente de provisionamento de produção.
@@ -436,9 +436,19 @@ Métricas candidatas: heap interno, maior bloco livre, PSRAM, ocupação dos buf
 
 ## 12. Persistência e segurança
 
-A persistência poderá contemplar configurações de rede, estações, favoritos, volume e preferências de UI. Formato, tecnologia, partições e migrações permanecem pendentes.
+A persistência de configuração é responsabilidade do ConfigManager. A
+implementação validada da Issue #2 utiliza a partição NVS dedicada `config` de
+64 KiB, dois snapshots completos (`slot_a`/`slot_b`), CRC-32, geração
+monotônica, schema versionado e até oito perfis Wi-Fi. A NVS padrão permanece
+separada para usos do ESP-IDF e dados futuros do Wi-Fi. Configurações de
+estações, favoritos, volume e preferências de UI ainda não fazem parte do
+schema v1.
 
-WebAdmin exige autenticação administrativa. Senhas não podem ser armazenadas em texto puro nem registradas em logs. Algoritmo de password hashing, salt, sessão e proteção contra acesso indevido serão definidos antes da implementação. Credenciais e tokens nunca devem ser versionados.
+WebAdmin exige autenticação administrativa. Senhas não podem ser registradas em
+logs; as credenciais Wi-Fi do ConfigManager permanecem sem proteção
+criptográfica contra leitura física da Flash nesta etapa de bancada. Flash
+Encryption, Secure Boot e provisionamento de eFuses continuam deliberadamente
+fora do escopo atual e deverão ser definidos para produção.
 
 ## 13. Decisões arquiteturais registradas
 
@@ -472,7 +482,7 @@ WebAdmin exige autenticação administrativa. Senhas não podem ser armazenadas 
 | P-04 | Decoder, codecs e transporte de stream | PENDING | Pesquisa, PoC e SDD de áudio |
 | P-05 | BME280, interface, endereço e GPIOs | PENDING | Hardware test/SDD BME280 |
 | P-06 | Tarefas, prioridades, buffers e memória | PENDING | Medição por subsistema integrado |
-| P-07 | Persistência e partições | PENDING | SDD ConfigManager/Storage |
+| P-07 | Persistência e partições da Issue #2 | CONCLUÍDA | Manter testes de capacidade e recuperação |
 | P-08 | WebAdmin, API e autenticação | PENDING | SDD WebAdmin |
 | P-09 | Versionamento automático e exibição | PENDING | Issue #24 |
 | P-10 | Bateria e medição | PENDING | Definir se permanece no escopo e validar circuito |
@@ -486,7 +496,7 @@ Os SDDs específicos futuros devem seguir este contrato e detalhar APIs, estados
 3. **Wi-Fi:** SDD e validação de conectividade no hardware integrado.
 4. **BME280:** SDD, interface/pinagem e validação isolada.
 5. **Áudio:** SDD, validação elétrica do PCM5102A, PoC I²S, transporte, decoder e pipeline.
-6. **ConfigManager:** implementação inicial, testes host e validação física pendente.
+6. **ConfigManager:** Issue #2 concluída; persistência após reboot, capacidade e recuperação validadas no hardware de bancada.
 7. **StationManager e WebAdmin:** conforme contratos e dependências definidos.
 
 A ordem detalhada pode ser ajustada por Issues, mas nenhuma etapa pode violar os contratos deste SDD. Áudio, Wi-Fi e BME280 fazem parte da arquitetura do produto e não estão descartados pela delimitação da #22.
@@ -510,3 +520,5 @@ A ordem detalhada pode ser ajustada por Issues, mas nenhuma etapa pode violar os
 | 20/12/2026 | Firmware integrado compilado com Display Platform, UI, Encoder Driver, Input Service e Application Controller; registro anterior à validação física integrada. |
 | 20/12/2026 | Issue #22 validada no hardware: firmware gravado, Boot Splash/UI observada e encoder integrado calibrado com duas transições por detent. |
 | 20/12/2026 | Issue #2 validada no hardware: recuperação de oito perfis após reabertura, 1000 atualizações, `generation=1034→2034`, e NVS com `used=61/free=1955/available=1829/total=2016`. |
+| 20/12/2026 | Revisão intermediária da Issue #2: capacidade validada; reboot físico e fault injection do harness ainda pendentes naquele momento. |
+| 20/12/2026 | Issue #2 concluída no hardware: power cycle com recuperação de oito perfis, fault recovery da geração 9 e 1000 atualizações até a geração 1009; NVS `used=61/free=1955/available=1829/total=2016`. |
