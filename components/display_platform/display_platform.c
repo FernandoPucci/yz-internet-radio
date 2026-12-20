@@ -125,14 +125,14 @@ static esp_err_t draw_text_glyphs_on_line(
     int width,
     int line_y,
     int text_top,
-    int32_t text_x_fixed,
+    int text_x,
     const char *text,
     const lv_font_t *font,
     uint16_t text_color,
     uint16_t shadow_color)
 {
     const char *cursor = text;
-    int32_t glyph_x_fixed = text_x_fixed;
+    int glyph_x = text_x;
     while (*cursor != '\0') {
         uint32_t codepoint;
         if (!utf8_next(&cursor, &codepoint)) {
@@ -165,7 +165,7 @@ static esp_err_t draw_text_glyphs_on_line(
                 return ESP_ERR_INVALID_STATE;
             }
 
-            const int glyph_x = (glyph_x_fixed >> 4) + glyph.ofs_x;
+            const int glyph_origin_x = glyph_x + glyph.ofs_x;
             const int glyph_y =
                 text_top +
                 lv_font_get_line_height(font) -
@@ -192,7 +192,7 @@ static esp_err_t draw_text_glyphs_on_line(
                         continue;
                     }
 
-                    const int target_x = glyph_x + glyph_x_offset;
+                    const int target_x = glyph_origin_x + glyph_x_offset;
                     if (target_x >= 0 && target_x < width) {
                         if (target_x + 1 < width) {
                             line[target_x + 1] = blend_rgb565(
@@ -210,7 +210,7 @@ static esp_err_t draw_text_glyphs_on_line(
             lv_font_glyph_release_draw_data(&glyph);
         }
 
-        glyph_x_fixed += glyph.adv_w;
+        glyph_x += glyph.adv_w;
     }
 
     return ESP_OK;
@@ -435,7 +435,7 @@ esp_err_t display_platform_draw_rgb565_text_overlay(
         (unsigned)expected_size);
 
     const char *cursor = text;
-    int32_t text_width_fixed = 0;
+    int text_width = 0;
     while (*cursor != '\0') {
         uint32_t codepoint;
         if (!utf8_next(&cursor, &codepoint)) {
@@ -457,10 +457,9 @@ esp_err_t display_platform_draw_rgb565_text_overlay(
             ESP_LOGE(TAG, "font has no glyph for U+%04X", (unsigned)codepoint);
             return ESP_ERR_NOT_FOUND;
         }
-        text_width_fixed += glyph.adv_w;
+        text_width += glyph.adv_w;
     }
 
-    const int32_t text_width = (text_width_fixed + 15) >> 4;
     const int32_t text_top =
         height - bottom_margin - lv_font_get_line_height(font);
     ESP_RETURN_ON_FALSE(
@@ -481,8 +480,7 @@ esp_err_t display_platform_draw_rgb565_text_overlay(
         TAG,
         "RGB565 text overlay line allocation failed");
 
-    const int32_t text_x_fixed =
-        ((int32_t)width * 16 - text_width_fixed) / 2;
+    const int text_x = (width - text_width) / 2;
     esp_err_t err = ESP_OK;
     for (int y = text_top;
          y < text_top + lv_font_get_line_height(font);
@@ -496,7 +494,7 @@ esp_err_t display_platform_draw_rgb565_text_overlay(
             width,
             y,
             text_top,
-            text_x_fixed,
+            text_x,
             text,
             font,
             text_color,
