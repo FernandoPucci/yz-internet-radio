@@ -25,19 +25,24 @@ UTC por meio das funções declaradas em
 
 ### GitHub Actions
 
-O workflow fornece `GITHUB_SHA` ao gerador e o valor é comparado com
-`git rev-parse HEAD`. Uma divergência interrompe o build.
+O workflow fornece ao container de build o SHA imutável do merge em
+`YZ_FIRMWARE_VERSION_COMMIT_SHA` e o instante `merged_at` do evento de Pull
+Request em `YZ_FIRMWARE_VERSION_MERGED_AT`. O SHA é comparado com
+`git rev-parse HEAD`; uma divergência interrompe o build.
 
-Builds oficiais da branch `master` usam o modo
-`github-actions-official`. Builds de Pull Request usam
-`github-actions-validation`; eles compilam o firmware, mas não atualizam o
-README.
+Builds oficiais usam o modo `github-actions-official`. O timestamp do
+identificador é derivado exclusivamente de `merged_at`, convertido para UTC e
+truncado para milissegundos. Portanto, repetir o build do mesmo merge produz
+o mesmo identificador, independentemente do relógio ou do runner.
+
+Builds de Pull Request usam `github-actions-validation`; eles compilam o
+firmware, mas não atualizam a versão oficial.
 
 ### Desenvolvimento local
 
 Quando o build não está no GitHub Actions, o modo é
 `local-development`. O hash vem do repositório local e o timestamp é gerado
-em UTC no momento do build.
+em UTC no momento do build. O modo local não consome `merged_at`.
 
 Builds locais não alteram o README oficial. O modo aparece nos logs e no
 manifesto gerado.

@@ -39,7 +39,7 @@ def run_git_head(repo_root: Path) -> str:
     except (OSError, subprocess.CalledProcessError) as exc:
         raise RuntimeError(
             "Could not determine the source commit. Run the build from a Git "
-            "checkout or provide YZ_FIRMWARE_SOURCE_COMMIT in GitHub Actions."
+            "checkout or provide the GitHub Actions version metadata."
         ) from exc
 
     return result.stdout.strip()
@@ -55,26 +55,59 @@ def get_mode() -> str:
             )
         return requested
 
+    if (
+        os.environ.get("YZ_FIRMWARE_VERSION_COMMIT_SHA", "").strip()
+        or os.environ.get("YZ_FIRMWARE_VERSION_MERGED_AT", "").strip()
+    ):
+        return "github-actions-official"
+
     if os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
-        raise RuntimeError(
-            "GitHub Actions metadata mode was not selected. Set "
-            "YZ_FIRMWARE_VERSION_MODE explicitly."
-        )
+        return "github-actions-validation"
 
     return "local-development"
 
 
 def get_commit(repo_root: Path, mode: str) -> str:
     detected = run_git_head(repo_root)
-    supplied = os.environ.get("YZ_FIRMWARE_SOURCE_COMMIT")
+    official_commit = os.environ.get("YZ_FIRMWARE_VERSION_COMMIT_SHA", "").strip()
+    legacy_commit = os.environ.get("YZ_FIRMWARE_SOURCE_COMMIT", "").strip()
+    merged_at = os.environ.get("YZ_FIRMWARE_VERSION_MERGED_AT", "").strip()
+    has_official_metadata = bool(official_commit or merged_at)
 
-    if mode != "local-development" and not supplied:
+    if has_official_metadata:
+        if mode != "github-actions-official":
+            raise RuntimeError(
+                "Official GitHub Actions version metadata cannot be used in "
+                f"{mode} mode."
+            )
+        if not official_commit:
+            raise RuntimeError(
+                "YZ_FIRMWARE_VERSION_MERGED_AT was provided without "
+                "YZ_FIRMWARE_VERSION_COMMIT_SHA."
+            )
+        if not merged_at:
+            raise RuntimeError(
+                "YZ_FIRMWARE_VERSION_COMMIT_SHA was provided without "
+                "YZ_FIRMWARE_VERSION_MERGED_AT."
+            )
+        supplied = official_commit
+    elif mode == "github-actions-official":
         raise RuntimeError(
-            "GitHub Actions builds must provide YZ_FIRMWARE_SOURCE_COMMIT "
-            "(normally GITHUB_SHA)."
+            "Official GitHub Actions builds require "
+            "YZ_FIRMWARE_VERSION_COMMIT_SHA and "
+            "YZ_FIRMWARE_VERSION_MERGED_AT."
+        )
+    elif mode == "local-development":
+        supplied = legacy_commit or detected
+    else:
+        supplied = legacy_commit or detected
+
+    if not supplied:
+        raise RuntimeError(
+            "Could not determine the source commit for the firmware build."
         )
 
-    commit = supplied or detected
+    commit = supplied
     if not COMMIT_RE.fullmatch(commit):
         raise RuntimeError(
             f"Invalid source commit {commit!r}; expected a 40-character SHA-1."
@@ -88,6 +121,32 @@ def get_commit(repo_root: Path, mode: str) -> str:
         )
 
     return commit
+
+
+def parse_merged_at(value: str) -> int:
+    normalized = value.strip()
+    if normalized.endswith("Z"):
+        normalized = normalized[:-1] + "+00:00"
+
+    try:
+        merged_at = dt.datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise RuntimeError(
+            "Invalid YZ_FIRMWARE_VERSION_MERGED_AT; expected an ISO-8601 "
+            "timestamp supplied by GitHub, for example "
+            "2026-12-20T17:00:01.123Z."
+        ) from exc
+
+    if merged_at.tzinfo is None:
+        raise RuntimeError(
+            "YZ_FIRMWARE_VERSION_MERGED_AT must include a timezone."
+        )
+
+    merged_at_utc = merged_at.astimezone(dt.timezone.utc)
+    return (
+        int(merged_at_utc.timestamp()) * 1000
+        + merged_at_utc.microsecond // 1000
+    )
 
 
 def now_utc_ms() -> int:
@@ -132,10 +191,21 @@ def main() -> int:
     mode = get_mode()
     commit = get_commit(repo_root, mode)
 
-    epoch_ms = now_utc_ms()
-    previous = previous_epoch_ms(args.output_manifest)
-    if previous is not None and epoch_ms <= previous:
-        epoch_ms = previous + 1
+    merged_at = os.environ.get("YZ_FIRMWARE_VERSION_MERGED_AT", "").strip()
+    if mode == "github-actions-official":
+        if not merged_at:
+            raise RuntimeError(
+                "Official GitHub Actions builds require "
+                "YZ_FIRMWARE_VERSION_MERGED_AT."
+            )
+        epoch_ms = parse_merged_at(merged_at)
+        timestamp_source = "github.pull_request.merged_at"
+    else:
+        epoch_ms = now_utc_ms()
+        previous = previous_epoch_ms(args.output_manifest)
+        if previous is not None and epoch_ms <= previous:
+            epoch_ms = previous + 1
+        timestamp_source = "build-clock.utc"
 
     identifier_timestamp, display_timestamp = format_utc(epoch_ms)
     identifier = f"{commit[:7]}-{identifier_timestamp}"
@@ -166,6 +236,8 @@ def main() -> int:
         "source_commit_short": commit[:7],
         "timestamp_epoch_ms": epoch_ms,
         "build_utc": display_timestamp,
+        "merged_at": merged_at,
+        "timestamp_source": timestamp_source,
         "mode": mode,
         "official": official,
         "github": {
