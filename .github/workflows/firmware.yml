@@ -100,7 +100,7 @@ jobs:
           PY
 
       - name: Upload firmware and version manifest
-        if: always() && steps.identity.outcome != 'failure'
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: firmware-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
@@ -109,17 +109,3 @@ jobs:
           path: |
             firmware/build/yz_internet_radio.bin
             firmware/build/esp-idf/firmware_version/generated/firmware_version.manifest.json
-
-  publish-readme:
-    name: Publish official firmware version in README
-    needs: build
-    # Deliberately disabled for now: the current generator still uses build
-    # time, not the merge event's merged_at. Enable only after that contract
-    # is implemented and verified by the manifest.
-    if: false
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Reserved for deterministic official-version publication
-        run: echo "Enable after firmware_version consumes merged_at and passes manifest validation."
