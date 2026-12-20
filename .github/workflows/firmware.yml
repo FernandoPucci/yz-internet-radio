@@ -1,14 +1,16 @@
 name: Firmware CI
 
 on:
-  # Firmware builds run only after code reaches master.
-  push:
+  # Build the official firmware exactly once, after a PR is merged into master.
+  pull_request:
     branches:
       - master
+    types:
+      - closed
   workflow_dispatch:
 
 concurrency:
-  group: firmware-ci-${{ github.ref }}
+  group: firmware-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -17,16 +19,22 @@ permissions:
 jobs:
   build:
     name: ESP-IDF 5.5.7 / ESP32-S3
+    # A closed PR is built only if GitHub confirms it was merged.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.merged == true)
     runs-on: ubuntu-latest
     env:
-      YZ_FIRMWARE_SOURCE_COMMIT: ${{ github.sha }}
-      YZ_FIRMWARE_VERSION_MODE: github-actions-validation
+      YZ_FIRMWARE_SOURCE_COMMIT: ${{ github.event_name == 'pull_request' && github.event.pull_request.merged == true && github.event.pull_request.merge_commit_sha || github.sha }}
+      YZ_FIRMWARE_VERSION_MODE: ${{ github.event_name == 'pull_request' && github.event.pull_request.merged == true && 'github-actions-official' || 'github-actions-validation' }}
+      YZ_FIRMWARE_VERSION_COMMIT_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.merged == true && github.event.pull_request.merge_commit_sha || '' }}
+      YZ_FIRMWARE_VERSION_MERGED_AT: ${{ github.event_name == 'pull_request' && github.event.pull_request.merged == true && github.event.pull_request.merged_at || '' }}
     steps:
-      - name: Checkout exact master commit
+      - name: Checkout exact source commit
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.sha }}
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.merged == true && github.event.pull_request.merge_commit_sha || github.sha }}
 
       - name: Validate checkout identity
         shell: bash
@@ -39,13 +47,12 @@ jobs:
           echo "Expected source commit: $YZ_FIRMWARE_SOURCE_COMMIT"
           test "$CHECKED_OUT_SHA" = "$YZ_FIRMWARE_SOURCE_COMMIT"
 
-          # Only a push to master is an official firmware build.
-          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/master" ]]; then
-            YZ_FIRMWARE_VERSION_MODE=github-actions-official
-            echo "YZ_FIRMWARE_VERSION_MODE=$YZ_FIRMWARE_VERSION_MODE" >> "$GITHUB_ENV"
-            echo "YZ_FIRMWARE_VERSION_COMMIT_SHA=$CHECKED_OUT_SHA" >> "$GITHUB_ENV"
-            COMMIT_TIMESTAMP="$(git show -s --format=%cI "$CHECKED_OUT_SHA")"
-            echo "YZ_FIRMWARE_VERSION_MERGED_AT=$COMMIT_TIMESTAMP" >> "$GITHUB_ENV"
+          if [[ "$YZ_FIRMWARE_VERSION_MODE" == "github-actions-official" ]]; then
+            test -n "$YZ_FIRMWARE_VERSION_COMMIT_SHA"
+            test -n "$YZ_FIRMWARE_VERSION_MERGED_AT"
+            test "$CHECKED_OUT_SHA" = "$YZ_FIRMWARE_VERSION_COMMIT_SHA"
+            echo "Official merge SHA: $YZ_FIRMWARE_VERSION_COMMIT_SHA"
+            echo "Official merged_at: $YZ_FIRMWARE_VERSION_MERGED_AT"
           fi
 
       - name: Build firmware
@@ -55,16 +62,23 @@ jobs:
           target: esp32s3
           path: firmware
           command: idf.py build
+          # The build action runs ESP-IDF inside Docker. Explicitly forward
+          # version metadata so CMake's Python generator sees the same values.
+          extra_docker_args: >-
+            -e YZ_FIRMWARE_SOURCE_COMMIT=${{ env.YZ_FIRMWARE_SOURCE_COMMIT }}
+            -e YZ_FIRMWARE_VERSION_MODE=${{ env.YZ_FIRMWARE_VERSION_MODE }}
+            -e YZ_FIRMWARE_VERSION_COMMIT_SHA=${{ env.YZ_FIRMWARE_VERSION_COMMIT_SHA }}
+            -e YZ_FIRMWARE_VERSION_MERGED_AT=${{ env.YZ_FIRMWARE_VERSION_MERGED_AT }}
 
       - name: Validate and display generated manifest
         shell: bash
         env:
-          EXPECTED_MODE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'github-actions-official' || 'github-actions-validation' }}
+          EXPECTED_MODE: ${{ env.YZ_FIRMWARE_VERSION_MODE }}
         run: |
           set -euo pipefail
           MANIFEST="firmware/build/esp-idf/firmware_version/generated/firmware_version.manifest.json"
           test -s "$MANIFEST"
-          python3 - "$MANIFEST" "$YZ_FIRMWARE_SOURCE_COMMIT" "$EXPECTED_MODE" <<'PY'
+          python3 - "$MANIFEST" "$YZ_FIRMWARE_SOURCE_COMMIT" "$EXPECTED_MODE" "$YZ_FIRMWARE_VERSION_MERGED_AT" <<'PY'
           import json
           import re
           import sys
@@ -73,6 +87,7 @@ jobs:
           manifest = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
           expected_commit = sys.argv[2].lower()
           expected_mode = sys.argv[3]
+          expected_merged_at = sys.argv[4]
           identifier = manifest.get("identifier", "")
           source_commit = manifest.get("source_commit", "").lower()
 
@@ -90,6 +105,11 @@ jobs:
           expected_official = expected_mode == "github-actions-official"
           if manifest.get("official") is not expected_official:
               raise SystemExit("Manifest official flag does not match build event")
+          if expected_official:
+              if manifest.get("merged_at") != expected_merged_at:
+                  raise SystemExit("Manifest merged_at does not match GitHub PR merged_at")
+              if manifest.get("timestamp_source") != "github.pull_request.merged_at":
+                  raise SystemExit("Official timestamp source is not GitHub PR merged_at")
           print(json.dumps(manifest, indent=2, ensure_ascii=False))
           PY
 
