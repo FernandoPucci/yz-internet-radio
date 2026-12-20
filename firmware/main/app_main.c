@@ -1,6 +1,7 @@
 #include "application_controller.h"
 #include "board_config.h"
 #include "boot_splash.h"
+#include "config_manager/config_manager.h"
 #include "display_platform.h"
 #include "encoder_driver.h"
 #include "firmware_version.h"
@@ -201,7 +202,21 @@ void app_main(void)
         firmware_version_source_commit_get(),
         firmware_version_build_utc_get());
 
-    esp_err_t err = display_platform_init(&s_context.display);
+    esp_err_t err;
+    err = config_manager_init();
+    if (err != ESP_OK) {
+        /*
+         * Configuration persistence is intentionally non-fatal for the local
+         * display/input foundation. The ConfigManager retains its diagnostic
+         * status and does not erase the dedicated partition automatically.
+         */
+        ESP_LOGW(
+            TAG,
+            "config manager unavailable; continuing without persistence: %s",
+            esp_err_to_name(err));
+    }
+
+    err = display_platform_init(&s_context.display);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "display initialization failed: %s", esp_err_to_name(err));
         return;

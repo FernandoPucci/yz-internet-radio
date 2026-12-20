@@ -144,7 +144,8 @@ A estrutura adotada é baseada em componentes compartilhados em `components/`, p
 - **Wi-Fi:** WiFiService — conexão, reconexão e abstração de conectividade; pendente de validação.
 - **Áudio:** AudioEngine, StreamTransport, AudioDecoder e AudioOutput/I²S; PCM5102A e pipeline pendentes de validação.
 - **BME280:** driver e SensorManager para temperatura, umidade e pressão; interface/pinagem e validação pendentes.
-- **StationManager, ConfigManager e WebAdmin:** serviços futuros que seguem as mesmas fronteiras e não acessam diretamente a UI.
+- **ConfigManager:** Issue #2 validada em hardware, com persistência NVS dedicada, snapshots versionados, recuperação após reabertura, oito perfis e teste de capacidade; proteção criptográfica de produção pendente.
+- **StationManager e WebAdmin:** serviços futuros que seguem as mesmas fronteiras e não acessam diretamente a UI.
 
 ### Plataforma de firmware
 
@@ -271,6 +272,7 @@ A arquitetura geral do produto está consolidada no **[SDD — Arquitetura geral
 
 - [SDD — Display TFT](docs/subsystems/display/SDD.md): ILI9341, SPI, Boot Splash, LVGL e interface validada.
 - [SDD — Encoder HW-040](docs/subsystems/encoder/SDD.md): quadratura, detents, botão, debounce e eventos.
+- [SDD — ConfigManager](docs/subsystems/config-manager/SDD.md): modelo, persistência NVS, snapshots, migração e segurança.
 - [Mapa centralizado de GPIOs](docs/GPIO_MAP.md).
 
 ### Plataforma de firmware
@@ -307,7 +309,7 @@ O projeto diferencia hardware e software validados, decisões aprovadas e itens 
 - Validar DAC, saída analógica e pipeline de áudio.
 - Selecionar decoder, codecs, buffers e estratégia de streaming.
 - Definir interface/GPIOs e validar BME280.
-- Definir persistência, particionamento, painel Web e autenticação.
+- Definir proteção criptográfica de credenciais para produção, painel Web e autenticação.
 - Validar circuito de bateria e método de medição, se mantido no escopo do produto.
 
 Nenhuma pinagem ou circuito ainda não validado deve ser tratado como definitivo. O segundo encoder permanece fora do escopo atual e sem GPIO reservado.
