@@ -114,7 +114,7 @@ static esp_err_t create_main_screen(void)
         state,
         &yz_font_liberation_sans_bold_italic_18,
         lv_color_hex(0x00D9FF));
-    lv_obj_align(state, LV_ALIGN_BOTTOM_MID, 0, -2);
+    lv_obj_align(state, LV_ALIGN_BOTTOM_MID, 0, -20);
 
     lv_obj_t *status_panel = lv_obj_create(screen);
     lv_obj_set_size(status_panel, 304, 72);
