@@ -1,11 +1,19 @@
 flowchart LR
-    A[StationManager URL] --> B[Wi-Fi]
-    B --> C[HTTP / HTTPS Client]
-    C --> D[Headers, redirects and ICY parser]
-    D --> E[Network Input Buffer]
-    E --> F[Audio Decoder]
-    F --> G[PCM Buffer / Format]
-    G --> H[I²S TX + DMA]
-    H --> I[PCM5102A]
-    I --> J[Analog Output]
-    J --> K[External Bluetooth Transmitter / Amplifier]
+    STATION["StationManager\nnormalized station"] --> APP["Application Controller"]
+    APP --> ENGINE["AudioEngine\nplayback lifecycle / volume"]
+    WIFI["WiFiService"] --> NET["Connectivity abstraction"]
+    ENGINE --> STREAM["StreamTransport\nHTTP(S), redirects, chunked, ICY"]
+    NET --> STREAM
+    STREAM --> BYTEBUF["Bounded byte ring buffer"]
+    BYTEBUF --> DECODER["AudioDecoder"]
+    DECODER -->|"PCM blocks + format metadata"| PCMBUF["Bounded PCM buffer"]
+    PCMBUF --> ENGINE
+    ENGINE --> OUTPUT["AudioOutput\nI2S configuration / DMA"]
+    OUTPUT --> DAC["PCM5102A"]
+    DAC --> ANALOG["Analog output"]
+    ANALOG --> EXTERNAL["External Bluetooth transmitter / amplifier"]
+
+    STREAM -. "stream / metadata / errors" .-> APP
+    DECODER -. "codec / PCM format / errors" .-> APP
+    OUTPUT -. "readiness / underrun / faults" .-> APP
+    ENGINE -. "playback state events" .-> APP
