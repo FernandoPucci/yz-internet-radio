@@ -171,6 +171,20 @@ idf.py build
 idf.py -p <PORTA> flash monitor
 ```
 
+Para atualizações rotineiras, com o ambiente ESP-IDF já carregado, o target
+`esp32s3` configurado e a placa conectada, também é possível executar tudo
+em uma única linha:
+
+```bash
+idf.py -p /dev/ttyACM0 build flash monitor
+```
+
+Execute o comando a partir da pasta `firmware/`. Ajuste a porta serial
+conforme necessário. A etapa `build` compila o código local atualizado; não
+baixa automaticamente alterações do GitHub. Para obter a versão mais recente
+da branch principal, atualize primeiro o repositório com
+`git pull --ff-only origin master`.
+
 Em um `fullclean` ou na primeira configuração após mudar dependências, o
 ESP-IDF pode exibir os avisos de reexecução do Component Manager/Kconfig
 (`build.cmake:631` e `Missing kconfig option`). Eles são esperados quando os
