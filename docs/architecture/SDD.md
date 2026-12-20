@@ -522,3 +522,4 @@ A ordem detalhada pode ser ajustada por Issues, mas nenhuma etapa pode violar os
 | 20/12/2026 | Issue #2 validada no hardware: recuperação de oito perfis após reabertura, 1000 atualizações, `generation=1034→2034`, e NVS com `used=61/free=1955/available=1829/total=2016`. |
 | 20/12/2026 | Revisão intermediária da Issue #2: capacidade validada; reboot físico e fault injection do harness ainda pendentes naquele momento. |
 | 20/12/2026 | Issue #2 concluída no hardware: power cycle com recuperação de oito perfis, fault recovery da geração 9 e 1000 atualizações até a geração 1009; NVS `used=61/free=1955/available=1829/total=2016`. |
+| 20/12/2026 | Issue #2: cobertura CRUD explícita validada no harness, incluindo defaults, inclusão, consulta, atualização, remoção após reabertura e reinclusão; ciclo final `generation=1012→2012`. |
