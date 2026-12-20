@@ -290,7 +290,22 @@ O projeto é autônomo, fácil de remover ou promover depois. O `build/`,
 10. **Diagnóstico:** `ESP_LOGI/W/E` para etapas, versão, parâmetros, memória e
     erros.
 
-### 9.3 Ciclo de inicialização proposto
+### 9.3 Ownership de LVGL na arquitetura integrada
+
+Na integração ao firmware principal, o componente UI será o único proprietário
+lógico do acesso a objetos e APIs LVGL. O Application Controller, drivers,
+Input Service e serviços de domínio não podem chamar LVGL nem atualizar widgets
+diretamente. Atualizações externas devem chegar à UI por mensagens/eventos ou
+snapshots de estado publicados pela aplicação. O mecanismo de sincronização do
+esp_lvgl_port continua obrigatório para o contexto autorizado de UI e para as
+operações de flush; o mutex do port não autoriza que qualquer componente passe
+a manipular widgets fora do contrato da UI.
+
+O hardware test atual permanece uma aplicação isolada e pode ter sua própria
+organização de tarefas. A regra de ownership acima é o contrato para a
+arquitetura integrada descrita no [SDD geral](../../architecture/SDD.md).
+
+### 9.4 Ciclo de inicialização proposto
 
 1. Imprimir versão do firmware, alvo, versão do IDF e pinagem.
 2. Validar que a configuração foi compilada para ESP32-S3.
