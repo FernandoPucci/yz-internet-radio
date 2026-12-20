@@ -212,17 +212,15 @@ hardware-tests/esp32s3-encoder/
 └── main/
     ├── CMakeLists.txt
     ├── app_main.c
-    ├── encoder_driver.c
-    ├── encoder_driver.h
     ├── encoder_test_ui.c
     ├── encoder_test_ui.h
-    └── idf_component.yml
+    └── (shared components consumed from ../../components)
 ```
 
-A inicialização validada de display e as fontes são reutilizadas
-explicitamente no CMake a partir de `hardware-tests/esp32s3-tft/main/`.
-Isso evita uma segunda cópia divergente da infraestrutura da TFT. O driver
-do encoder permanece independente desses arquivos.
+O driver do encoder, a configuração de placa, o display e a UI são componentes
+compartilhados em `components/`. O hardware test os consome por
+`EXTRA_COMPONENT_DIRS`, evitando cópias divergentes. O teste mantém somente o
+`app_main` e a UI/adaptação específica de diagnóstico.
 
 Fluxo de execução:
 

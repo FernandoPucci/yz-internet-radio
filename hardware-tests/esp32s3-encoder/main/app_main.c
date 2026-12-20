@@ -1,3 +1,4 @@
+#include "board_config.h"
 #include "display_platform.h"
 #include "encoder_driver.h"
 #include "encoder_test_ui.h"
@@ -23,9 +24,9 @@ void app_main(void)
 
     encoder_driver_config_t encoder_config;
     encoder_driver_config_default(&encoder_config);
-    encoder_config.clk_gpio = GPIO_NUM_4;
-    encoder_config.dt_gpio = GPIO_NUM_5;
-    encoder_config.sw_gpio = GPIO_NUM_6;
+    encoder_config.clk_gpio = YZ_BOARD_ENCODER1_CLK_GPIO;
+    encoder_config.dt_gpio = YZ_BOARD_ENCODER1_DT_GPIO;
+    encoder_config.sw_gpio = YZ_BOARD_ENCODER1_SW_GPIO;
     /*
      * Bench validation showed that the module's electrical positive
      * quadrature sequence is physically counter-clockwise. Keep the

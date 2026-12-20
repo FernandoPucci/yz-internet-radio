@@ -139,6 +139,35 @@ A decisão está formalizada no [ADR 0001 — ESP-IDF como framework principal](
 
 A integração híbrida com Arduino-ESP32 como componente do ESP-IDF poderá ser avaliada quando houver necessidade técnica concreta; não é requisito nem baseline.
 
+#### Firmware integrado
+
+O projeto ESP-IDF integrado fica em `firmware/`. A raiz do repositório não é
+uma raiz ESP-IDF e os componentes compartilhados ficam em `components/`.
+
+### Comandos físicos — firmware integrado
+
+Com a placa conectada, substitua `<PORTA>` pela porta serial detectada
+(por exemplo, `/dev/ttyACM0`). Estes comandos compilam, gravam e abrem o
+monitor serial:
+
+```bash
+source /home/fernando/.espressif/v5.5.7/esp-idf/export.sh
+cd firmware
+idf.py --version
+idf.py set-target esp32s3
+idf.py build
+idf.py -p <PORTA> flash monitor
+```
+
+A compilação não substitui a validação física. Registre no monitor o boot,
+a transição única da Boot Splash para a UI e os eventos do encoder.
+
+O VS Code deve abrir a pasta `firmware/` como projeto ESP-IDF quando a extensão
+precisar de uma raiz de projeto específica. Os diretórios `build/`,
+`managed_components/` e o arquivo `sdkconfig` são locais/gerados; os arquivos
+`sdkconfig.defaults` e `dependencies.lock`, quando existirem, são mantidos
+para reprodutibilidade.
+
 Documentos de pesquisa que permanecem como referência:
 - [Avaliação documental Arduino-ESP32 × ESP-IDF](docs/FRAMEWORK_EVALUATION.md)
 - [Matriz comparativa](docs/FRAMEWORK_COMPARISON_MATRIX.md)
@@ -209,8 +238,7 @@ O projeto diferencia hardware e software validados, decisões aprovadas e itens 
 
 ### Pendências técnicas
 
-- Integrar display e primeiro encoder ao firmware principal na Issue #22, usando ESP-IDF 5.5.7.
-- Integrar display e primeiro encoder ao firmware principal.
+- Firmware integrado display + primeiro encoder compilando; validação física integrada pendente na Issue #22.
 - Validar Wi-Fi e conectividade no hardware integrado.
 - Definir e validar GPIOs e sinais I²S do PCM5102A.
 - Validar DAC, saída analógica e pipeline de áudio.
@@ -230,7 +258,7 @@ A sequência atual da Etapa 1 prioriza a arquitetura e a integração incrementa
 | Concluída | Validação isolada do primeiro encoder | [#9](https://github.com/FernandoPucci/yz-internet-radio/issues/9) |
 | Concluída | SDD geral e consolidação dos SDDs dos subsistemas | [#26](https://github.com/FernandoPucci/yz-internet-radio/issues/26) |
 | Decisão concluída | ESP-IDF como framework principal; híbrido condicional | [#1](https://github.com/FernandoPucci/yz-internet-radio/issues/1) |
-| Próxima | Fundação do firmware integrado: display + encoder | [#22](https://github.com/FernandoPucci/yz-internet-radio/issues/22) |
+| Em validação | Firmware integrado: display + encoder | [#22](https://github.com/FernandoPucci/yz-internet-radio/issues/22) |
 | Após #22 | Versionamento automático e exibição na Boot Splash | [#24](https://github.com/FernandoPucci/yz-internet-radio/issues/24) |
 
 **Acompanhe o trabalho:** [Issues abertas](https://github.com/FernandoPucci/yz-internet-radio/issues) · [Quadro do projeto](https://github.com/users/FernandoPucci/projects/5)

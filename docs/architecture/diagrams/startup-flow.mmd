@@ -1,32 +1,32 @@
 flowchart TD
     A["Reset / Boot ESP32-S3"] --> B["ESP-IDF runtime"]
-    B --> C["Load build identity and local configuration"]
-    C --> D["Initialize Display Platform"]
-    D --> E["Show Boot Splash"]
-    E --> F["Initialize UI owner / LVGL"]
-    F --> G["Create Application Controller and central event queue"]
-    G --> H["Start Encoder Driver and Input Service"]
-    H --> I["Start independent platform/domain services"]
+    B --> C["Initialize Display Platform"]
+    C --> D["Set validated landscape orientation"]
+    D --> E["Create Application Controller\ncentral event queue"]
+    E --> F["Start Encoder Driver and Input Service"]
+    F --> G["Draw Boot Splash"]
+    G --> H["Run minimum splash deadline\nwithout blocking application input"]
+    H --> I{"Minimum time elapsed?"}
+    I -- "No" --> H
+    I -- "Yes" --> J["Initialize UI owner / LVGL once"]
+    J --> K["Publish application snapshot\nto diagnostic UI"]
+    K --> L["Start independent platform/domain services"]
 
-    I --> WIFI["WiFiService"]
-    I --> SENSOR["SensorManager / BME280"]
-    I --> CONFIG["ConfigManager"]
-    I --> AUDIO["Audio services when configured"]
-    I --> WEB["WebAdmin when configured"]
+    L --> WIFI["WiFiService"]
+    L --> SENSOR["SensorManager / BME280"]
+    L --> CONFIG["ConfigManager"]
+    L --> AUDIO["Audio services when configured"]
+    L --> WEB["WebAdmin when configured"]
 
     WIFI --> EVENTS["Publish readiness / fault events"]
     SENSOR --> EVENTS
     CONFIG --> EVENTS
     AUDIO --> EVENTS
     WEB --> EVENTS
-    H --> EVENTS
+    F --> EVENTS
     EVENTS --> APP["Application Controller updates app state"]
 
-    APP --> J{"Minimum Splash time elapsed and UI ready?"}
-    J -- "No" --> APP
-    J -- "Yes" --> K["Transition to main UI"]
-
-    WIFI -. "Unavailable does not block local UI" .-> K
-    SENSOR -. "Unavailable does not block local UI" .-> K
-    AUDIO -. "Unavailable does not block local UI" .-> K
-    WEB -. "Unavailable does not block local UI" .-> K
+    WIFI -. "Unavailable does not block local UI" .-> J
+    SENSOR -. "Unavailable does not block local UI" .-> J
+    AUDIO -. "Unavailable does not block local UI" .-> J
+    WEB -. "Unavailable does not block local UI" .-> J

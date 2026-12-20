@@ -1,5 +1,6 @@
 #pragma once
 
+#include "board_config.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_err.h"
@@ -11,11 +12,11 @@
 #define DISPLAY_PIXEL_CLOCK_HZ       (10 * 1000 * 1000)
 #define DISPLAY_DRAW_BUFFER_LINES    24
 
-#define DISPLAY_PIN_SCLK             12
-#define DISPLAY_PIN_MOSI             11
-#define DISPLAY_PIN_CS               10
-#define DISPLAY_PIN_DC               9
-#define DISPLAY_PIN_RST              8
+#define DISPLAY_PIN_SCLK             YZ_BOARD_TFT_SCLK_GPIO
+#define DISPLAY_PIN_MOSI             YZ_BOARD_TFT_MOSI_GPIO
+#define DISPLAY_PIN_CS               YZ_BOARD_TFT_CS_GPIO
+#define DISPLAY_PIN_DC               YZ_BOARD_TFT_DC_GPIO
+#define DISPLAY_PIN_RST              YZ_BOARD_TFT_RST_GPIO
 
 typedef struct {
     esp_lcd_panel_io_handle_t io;
