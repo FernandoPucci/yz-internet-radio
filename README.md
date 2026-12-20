@@ -139,6 +139,34 @@ A decisão está formalizada no [ADR 0001 — ESP-IDF como framework principal](
 
 A integração híbrida com Arduino-ESP32 como componente do ESP-IDF poderá ser avaliada quando houver necessidade técnica concreta; não é requisito nem baseline.
 
+#### Firmware integrado
+
+O projeto ESP-IDF integrado fica em `firmware/`. A raiz do repositório não é
+uma raiz ESP-IDF e os componentes compartilhados ficam em `components/`.
+
+Em um shell com ESP-IDF 5.5.7 ativado:
+
+```bash
+source "$IDF_PATH/export.sh"
+cd firmware
+idf.py --version
+idf.py set-target esp32s3
+idf.py build
+```
+
+Para gravar e acompanhar o boot, descubra a porta serial conectada e substitua
+`<PORTA>`:
+
+```bash
+idf.py -p <PORTA> flash monitor
+```
+
+O VS Code deve abrir a pasta `firmware/` como projeto ESP-IDF quando a extensão
+precisar de uma raiz de projeto específica. Os diretórios `build/`,
+`managed_components/` e o arquivo `sdkconfig` são locais/gerados; os arquivos
+`sdkconfig.defaults` e `dependencies.lock`, quando existirem, são mantidos
+para reprodutibilidade.
+
 Documentos de pesquisa que permanecem como referência:
 - [Avaliação documental Arduino-ESP32 × ESP-IDF](docs/FRAMEWORK_EVALUATION.md)
 - [Matriz comparativa](docs/FRAMEWORK_COMPARISON_MATRIX.md)
