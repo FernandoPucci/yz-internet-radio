@@ -33,14 +33,14 @@ flowchart TB
     APP -->|"authorized state / events"| WEB
     ENC -->|"private driver queue"| INPUT
     INPUT -->|"typed input events"| APP
-    WIFI --> NET
+    WIFI -->|"contract"| NET
     NET -->|"network capability / link state"| STREAM
     WEB -.->|"HTTP server uses network stack"| NET
     APP --> STATION
     APP --> AUDIO
     APP --> SENSOR
     APP --> CONFIG
-    APP --> WIFI
+    APP -->|"service commands via composition"| WIFI
     STATION -->|"station descriptor"| APP
     AUDIO --> STREAM
     STREAM -->|"clean audio bytes"| DECODER
@@ -49,7 +49,7 @@ flowchart TB
     OUTPUT -->|"I2S / DMA"| DAC["PCM5102A"]
     SENSOR --> BME
     SENSOR -->|"sensor events"| APP
-    WIFI -->|"connectivity events"| APP
+    WIFI -.->|"non-blocking event sink"| APP
     AUDIO -->|"playback events"| APP
     CONFIG --> STORAGE
     UI --> DISPLAY

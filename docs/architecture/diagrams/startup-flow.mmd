@@ -12,13 +12,13 @@ flowchart TD
     J --> K["Publish application snapshot\nto diagnostic UI"]
     K --> L["Start independent platform/domain services"]
 
-    L --> WIFI["WiFiService"]
+    L --> WIFI["WiFiService\ncontract-defined; non-blocking start"]
     L --> SENSOR["SensorManager / BME280"]
     L --> CONFIG["ConfigManager"]
     L --> AUDIO["Audio services when configured"]
     L --> WEB["WebAdmin when configured"]
 
-    WIFI --> EVENTS["Publish readiness / fault events"]
+    WIFI --> EVENTS["Publish readiness / fault events\nthrough event sink"]
     SENSOR --> EVENTS
     CONFIG --> EVENTS
     AUDIO --> EVENTS
