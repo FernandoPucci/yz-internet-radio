@@ -1,4 +1,4 @@
-name: Firmware
+name: Firmware CI
 
 on:
   push:
@@ -7,42 +7,64 @@ on:
   pull_request:
     branches:
       - master
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - closed
   workflow_dispatch:
 
 concurrency:
-  group: firmware-${{ github.ref }}
-  cancel-in-progress: false
+  group: firmware-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
 
 permissions:
   contents: read
 
 jobs:
   build:
+    name: ESP-IDF 5.5.7 / ESP32-S3
+    # A closed PR is built only when it was effectively merged.
     if: >-
-      github.event_name != 'push' ||
-      !contains(github.event.head_commit.message, '[skip firmware-version]')
+      github.event_name != 'pull_request' ||
+      github.event.action != 'closed' ||
+      github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     env:
-      YZ_FIRMWARE_SOURCE_COMMIT: ${{ github.sha }}
+      YZ_FIRMWARE_SOURCE_COMMIT: ${{ github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.event.pull_request.merge_commit_sha || github.sha }}
+      # Until the generator consumes and validates merged_at deterministically,
+      # every CI build is explicitly validation-only. No CI run may publish
+      # an official README version using a build-time clock.
+      YZ_FIRMWARE_VERSION_MODE: github-actions-validation
     steps:
-      - name: Checkout source commit
+      - name: Checkout exact source commit
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.event.pull_request.merge_commit_sha || github.sha }}
 
-      - name: Select version metadata mode
+      - name: Validate checkout identity and report event metadata
         shell: bash
+        env:
+          PR_MERGED: ${{ github.event.pull_request.merged }}
+          PR_MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          PR_MERGED_AT: ${{ github.event.pull_request.merged_at }}
         run: |
-          if [[ "$GITHUB_REF" == "refs/heads/master" ]] &&
-             [[ "$GITHUB_EVENT_NAME" == "push" ||
-                "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
-            echo "YZ_FIRMWARE_VERSION_MODE=github-actions-official" >> "$GITHUB_ENV"
-          else
-            echo "YZ_FIRMWARE_VERSION_MODE=github-actions-validation" >> "$GITHUB_ENV"
+          set -euo pipefail
+          CHECKED_OUT_SHA="$(git rev-parse HEAD)"
+          echo "Event: $GITHUB_EVENT_NAME"
+          echo "Ref: $GITHUB_REF"
+          echo "Checked out commit: $CHECKED_OUT_SHA"
+          echo "Expected source commit: $YZ_FIRMWARE_SOURCE_COMMIT"
+          test "$CHECKED_OUT_SHA" = "$YZ_FIRMWARE_SOURCE_COMMIT"
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" && "$GITHUB_EVENT_ACTION" == "closed" && "$PR_MERGED" == "true" ]]; then
+            test -n "$PR_MERGE_SHA"
+            test -n "$PR_MERGED_AT"
+            test "$CHECKED_OUT_SHA" = "$PR_MERGE_SHA"
+            echo "Merged PR timestamp (UTC source): $PR_MERGED_AT"
           fi
-          echo "Checked out commit: $(git rev-parse HEAD)"
 
-      - name: Build ESP32-S3 firmware
+      - name: Build firmware
         uses: espressif/esp-idf-ci-action@v1
         with:
           esp_idf_version: v5.5.7
@@ -50,59 +72,54 @@ jobs:
           path: firmware
           command: idf.py build
 
-      - name: Show generated firmware metadata
+      - name: Validate and display generated manifest
         shell: bash
         run: |
-          cat firmware/build/esp-idf/firmware_version/generated/firmware_version.manifest.json
+          set -euo pipefail
+          MANIFEST="firmware/build/esp-idf/firmware_version/generated/firmware_version.manifest.json"
+          test -s "$MANIFEST"
+          python3 - "$MANIFEST" "$YZ_FIRMWARE_SOURCE_COMMIT" <<'PY'
+          import json
+          import re
+          import sys
+          from pathlib import Path
 
-      - name: Upload firmware and metadata
+          manifest = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          expected_commit = sys.argv[2].lower()
+          identifier = manifest.get("identifier", "")
+          source_commit = manifest.get("source_commit", "").lower()
+
+          if source_commit != expected_commit:
+              raise SystemExit(
+                  f"Manifest source_commit {source_commit!r} does not match "
+                  f"checked-out commit {expected_commit!r}"
+              )
+          if not re.fullmatch(r"[0-9a-f]{7}-[0-9]{8}-[0-9]{9}", identifier):
+              raise SystemExit(f"Invalid firmware identifier: {identifier!r}")
+          print(json.dumps(manifest, indent=2, ensure_ascii=False))
+          PY
+
+      - name: Upload firmware and version manifest
+        if: always() && steps.identity.outcome != 'failure'
         uses: actions/upload-artifact@v4
         with:
-          name: firmware-${{ github.run_id }}-${{ github.run_attempt }}
+          name: firmware-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
           if-no-files-found: error
+          retention-days: 30
           path: |
             firmware/build/yz_internet_radio.bin
             firmware/build/esp-idf/firmware_version/generated/firmware_version.manifest.json
 
   publish-readme:
+    name: Publish official firmware version in README
     needs: build
-    if: >-
-      needs.build.result == 'success' &&
-      github.ref == 'refs/heads/master' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    # Deliberately disabled for now: the current generator still uses build
+    # time, not the merge event's merged_at. Enable only after that contract
+    # is implemented and verified by the manifest.
+    if: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Checkout master
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Download build metadata
-        uses: actions/download-artifact@v4
-        with:
-          name: firmware-${{ github.run_id }}-${{ github.run_attempt }}
-          path: version-artifact
-
-      - name: Update README version section
-        shell: bash
-        run: |
-          manifest="$(find version-artifact -name firmware_version.manifest.json -print -quit)"
-          test -n "$manifest"
-          python3 tools/update_readme_version.py \
-            --readme README.md \
-            --manifest "$manifest"
-
-      - name: Commit official version metadata
-        shell: bash
-        run: |
-          if git diff --quiet -- README.md; then
-            echo "README already contains this official firmware version"
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add README.md
-          git commit -m "chore(release): update firmware version [skip firmware-version]"
-          git push origin HEAD:master
+      - name: Reserved for deterministic official-version publication
+        run: echo "Enable after firmware_version consumes merged_at and passes manifest validation."
