@@ -89,7 +89,11 @@ struct wifi_service {
     bool event_loop_owned;
     bool station_handlers_owned;
     bool softap_handlers_owned;
+    bool wifi_handler_registered;
+    bool ip_handler_registered;
     bool service_handlers_registered;
+    bool initialization_cleanup_pending;
+    bool deinitialization_cleanup_pending;
     esp_event_handler_instance_t wifi_handler_instance;
     esp_event_handler_instance_t ip_handler_instance;
     bool driver_initialized;
@@ -320,26 +324,43 @@ esp_err_t wifi_service_create(
     return ESP_OK;
 }
 
-static void destroy_interfaces(wifi_service_t *service)
+static esp_err_t destroy_interfaces(wifi_service_t *service)
 {
+    esp_err_t first_error = ESP_OK;
+
     if (service->station_netif != NULL) {
         if (service->station_handlers_owned) {
-            (void)esp_wifi_clear_default_wifi_driver_and_handlers(
+            esp_err_t err = esp_wifi_clear_default_wifi_driver_and_handlers(
                 service->station_netif);
-            service->station_handlers_owned = false;
+            if (err != ESP_OK) {
+                first_error = err;
+            } else {
+                service->station_handlers_owned = false;
+            }
         }
-        esp_netif_destroy(service->station_netif);
-        service->station_netif = NULL;
+        if (!service->station_handlers_owned) {
+            esp_netif_destroy(service->station_netif);
+            service->station_netif = NULL;
+        }
     }
     if (service->softap_netif != NULL) {
         if (service->softap_handlers_owned) {
-            (void)esp_wifi_clear_default_wifi_driver_and_handlers(
+            esp_err_t err = esp_wifi_clear_default_wifi_driver_and_handlers(
                 service->softap_netif);
-            service->softap_handlers_owned = false;
+            if (err != ESP_OK) {
+                if (first_error == ESP_OK) {
+                    first_error = err;
+                }
+            } else {
+                service->softap_handlers_owned = false;
+            }
         }
-        esp_netif_destroy(service->softap_netif);
-        service->softap_netif = NULL;
+        if (!service->softap_handlers_owned) {
+            esp_netif_destroy(service->softap_netif);
+            service->softap_netif = NULL;
+        }
     }
+    return first_error;
 }
 
 static esp_err_t create_interfaces(wifi_service_t *service)
@@ -421,6 +442,7 @@ static esp_err_t register_service_handlers(wifi_service_t *service)
     if (err != ESP_OK) {
         return err;
     }
+    service->wifi_handler_registered = true;
     err = esp_event_handler_instance_register(
         IP_EVENT,
         ESP_EVENT_ANY_ID,
@@ -428,33 +450,68 @@ static esp_err_t register_service_handlers(wifi_service_t *service)
         service,
         &service->ip_handler_instance);
     if (err != ESP_OK) {
-        (void)esp_event_handler_instance_unregister(
-            WIFI_EVENT,
-            ESP_EVENT_ANY_ID,
-            service->wifi_handler_instance);
-        service->wifi_handler_instance = NULL;
         return err;
     }
+    service->ip_handler_registered = true;
     service->service_handlers_registered = true;
     return ESP_OK;
 }
 
-static void unregister_service_handlers(wifi_service_t *service)
+static esp_err_t unregister_service_handlers(wifi_service_t *service)
 {
-    if (!service->service_handlers_registered) {
-        return;
+    esp_err_t first_error = ESP_OK;
+
+    if (service->wifi_handler_registered) {
+        esp_err_t err = esp_event_handler_instance_unregister(
+            WIFI_EVENT,
+            ESP_EVENT_ANY_ID,
+            service->wifi_handler_instance);
+        if (err == ESP_OK) {
+            service->wifi_handler_registered = false;
+            service->wifi_handler_instance = NULL;
+        } else {
+            first_error = err;
+        }
     }
-    (void)esp_event_handler_instance_unregister(
-        WIFI_EVENT,
-        ESP_EVENT_ANY_ID,
-        service->wifi_handler_instance);
-    (void)esp_event_handler_instance_unregister(
-        IP_EVENT,
-        ESP_EVENT_ANY_ID,
-        service->ip_handler_instance);
-    service->wifi_handler_instance = NULL;
-    service->ip_handler_instance = NULL;
-    service->service_handlers_registered = false;
+
+    if (service->ip_handler_registered) {
+        esp_err_t err = esp_event_handler_instance_unregister(
+            IP_EVENT,
+            ESP_EVENT_ANY_ID,
+            service->ip_handler_instance);
+        if (err == ESP_OK) {
+            service->ip_handler_registered = false;
+            service->ip_handler_instance = NULL;
+        } else if (first_error == ESP_OK) {
+            first_error = err;
+        }
+    }
+
+    service->service_handlers_registered =
+        service->wifi_handler_registered || service->ip_handler_registered;
+    return first_error;
+}
+
+static esp_err_t cleanup_initialization_resources(wifi_service_t *service)
+{
+    esp_err_t err = unregister_service_handlers(service);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    err = destroy_interfaces(service);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    if (service->event_loop_owned) {
+        err = esp_event_loop_delete_default();
+        if (err != ESP_OK) {
+            return err;
+        }
+        service->event_loop_owned = false;
+    }
+    return ESP_OK;
 }
 
 esp_err_t wifi_service_initialize(wifi_service_t *service)
@@ -469,6 +526,32 @@ esp_err_t wifi_service_initialize(wifi_service_t *service)
     if (service->lifecycle != WIFI_SERVICE_LIFECYCLE_CREATED) {
         xSemaphoreGive(service->state_mutex);
         return ESP_ERR_INVALID_STATE;
+    }
+    const bool retry_initialization_cleanup =
+        service->initialization_cleanup_pending;
+    if (retry_initialization_cleanup) {
+        service->lifecycle = WIFI_SERVICE_LIFECYCLE_INITIALIZING;
+        service->status.state = WIFI_SERVICE_STATE_INITIALIZING;
+        service->status.interface_state =
+            WIFI_SERVICE_INTERFACE_INITIALIZING;
+        xSemaphoreGive(service->state_mutex);
+
+        esp_err_t cleanup_err = cleanup_initialization_resources(service);
+        if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) != pdTRUE) {
+            return ESP_ERR_TIMEOUT;
+        }
+        if (cleanup_err != ESP_OK) {
+            service->lifecycle = WIFI_SERVICE_LIFECYCLE_CREATED;
+            service->status.last_error = cleanup_err;
+            service->initialization_cleanup_pending = true;
+            xSemaphoreGive(service->state_mutex);
+            ESP_LOGE(
+                TAG,
+                "initialization cleanup retry failed: %s",
+                esp_err_to_name(cleanup_err));
+            return cleanup_err;
+        }
+        service->initialization_cleanup_pending = false;
     }
     service->lifecycle = WIFI_SERVICE_LIFECYCLE_INITIALIZING;
     service->status.state = WIFI_SERVICE_STATE_INITIALIZING;
@@ -532,22 +615,25 @@ esp_err_t wifi_service_initialize(wifi_service_t *service)
     return ESP_OK;
 
 rollback:
-    unregister_service_handlers(service);
-    destroy_interfaces(service);
-    if (service->event_loop_owned) {
-        (void)esp_event_loop_delete_default();
-        service->event_loop_owned = false;
-    }
+    const esp_err_t initialization_error = err;
+    const esp_err_t cleanup_error =
+        cleanup_initialization_resources(service);
+    const esp_err_t rollback_error =
+        cleanup_error != ESP_OK ? cleanup_error : initialization_error;
     if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) == pdTRUE) {
         service->lifecycle = WIFI_SERVICE_LIFECYCLE_CREATED;
         service->status.state = WIFI_SERVICE_STATE_UNINITIALIZED;
         service->status.interface_state =
             WIFI_SERVICE_INTERFACE_UNINITIALIZED;
-        service->status.last_error = err;
+        service->initialization_cleanup_pending = cleanup_error != ESP_OK;
+        service->status.last_error = rollback_error;
         xSemaphoreGive(service->state_mutex);
     }
-    ESP_LOGE(TAG, "infrastructure initialization failed: %s", esp_err_to_name(err));
-    return err;
+    ESP_LOGE(
+        TAG,
+        "infrastructure initialization failed: %s",
+        esp_err_to_name(rollback_error));
+    return rollback_error;
 }
 
 static void clear_softap_requests(wifi_service_t *service)
@@ -588,10 +674,15 @@ esp_err_t wifi_service_deinitialize(wifi_service_t *service)
         return ESP_ERR_INVALID_STATE;
     }
     service->lifecycle = WIFI_SERVICE_LIFECYCLE_DEINITIALIZING;
+    service->deinitialization_cleanup_pending = true;
+    service->callback_enabled = false;
     xSemaphoreGive(service->state_mutex);
 
     esp_err_t err = ESP_OK;
-    unregister_service_handlers(service);
+    err = unregister_service_handlers(service);
+    if (err != ESP_OK) {
+        goto cleanup_failed;
+    }
     if (service->driver_initialized) {
         err = esp_wifi_deinit();
         if (err == ESP_OK || err == ESP_ERR_WIFI_NOT_INIT) {
@@ -600,35 +691,43 @@ esp_err_t wifi_service_deinitialize(wifi_service_t *service)
             err = ESP_OK;
         }
     }
-    if (err == ESP_OK) {
-        destroy_interfaces(service);
-        if (service->event_loop_owned) {
-            err = esp_event_loop_delete_default();
-            if (err == ESP_OK) {
-                service->event_loop_owned = false;
-            }
+    if (err != ESP_OK) {
+        goto cleanup_failed;
+    }
+    err = destroy_interfaces(service);
+    if (err != ESP_OK) {
+        goto cleanup_failed;
+    }
+    if (service->event_loop_owned) {
+        err = esp_event_loop_delete_default();
+        if (err == ESP_OK) {
+            service->event_loop_owned = false;
         }
     }
     if (err != ESP_OK) {
-        if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) == pdTRUE) {
-            service->lifecycle = WIFI_SERVICE_LIFECYCLE_STOPPED;
-            service->status.last_error = err;
-            xSemaphoreGive(service->state_mutex);
-        }
-        ESP_LOGE(TAG, "deinitialize failed: %s", esp_err_to_name(err));
-        return err;
+        goto cleanup_failed;
     }
 
     if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
     service->lifecycle = WIFI_SERVICE_LIFECYCLE_DEINITIALIZED;
+    service->deinitialization_cleanup_pending = false;
     reset_status(service);
     service->status.last_error = ESP_OK;
     xSemaphoreGive(service->state_mutex);
     ESP_LOGI(TAG, "infrastructure deinitialized");
     log_memory("deinitialize");
     return ESP_OK;
+
+cleanup_failed:
+    if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) == pdTRUE) {
+        service->lifecycle = WIFI_SERVICE_LIFECYCLE_STOPPED;
+        service->status.last_error = err;
+        xSemaphoreGive(service->state_mutex);
+    }
+    ESP_LOGE(TAG, "deinitialize failed: %s", esp_err_to_name(err));
+    return err;
 }
 
 esp_err_t wifi_service_destroy(wifi_service_t *service)
@@ -653,6 +752,20 @@ esp_err_t wifi_service_destroy(wifi_service_t *service)
         return ESP_ERR_INVALID_STATE;
     }
     if (lifecycle == WIFI_SERVICE_LIFECYCLE_CREATED) {
+        if (service->initialization_cleanup_pending ||
+            service->wifi_handler_registered ||
+            service->ip_handler_registered ||
+            service->service_handlers_registered ||
+            service->station_netif != NULL ||
+            service->softap_netif != NULL ||
+            service->event_loop_owned) {
+            esp_err_t cleanup_err =
+                cleanup_initialization_resources(service);
+            if (cleanup_err != ESP_OK) {
+                return cleanup_err;
+            }
+            service->initialization_cleanup_pending = false;
+        }
         ESP_LOGI(TAG, "destroy");
         delete_internal_resources(service);
         free(service);
@@ -749,6 +862,9 @@ static void record_internal_event(
     }
 
     const bool critical = internal_event_is_critical(&queued);
+    if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) != pdTRUE) {
+        return;
+    }
     portENTER_CRITICAL(&service->event_mux);
     ++service->status.internal_event_overflow_count;
     if (critical) {
@@ -779,6 +895,7 @@ static void record_internal_event(
         }
     }
     portEXIT_CRITICAL(&service->event_mux);
+    xSemaphoreGive(service->state_mutex);
     notify_service_task(service);
 }
 
@@ -1112,6 +1229,7 @@ static void process_command(
         emit_unsupported_command(service, command->profile_id);
         break;
     case WIFI_SERVICE_COMMAND_STOP_SOFTAP:
+        emit_unsupported_command(service, command->profile_id);
         break;
     default:
         break;
@@ -1122,6 +1240,11 @@ static void copy_status_diagnostics(
     wifi_service_t *service,
     wifi_service_status_t *status)
 {
+    /*
+     * Callers hold state_mutex while copying the complete status snapshot.
+     * Writers of the counters below acquire state_mutex before event_mux, so
+     * the diagnostic fields and the rest of status describe one snapshot.
+     */
     portENTER_CRITICAL(&service->event_mux);
     status->command_queue_overflow_count =
         service->status.command_queue_overflow_count;
@@ -1381,7 +1504,8 @@ esp_err_t wifi_service_start(wifi_service_t *service)
         xSemaphoreGive(service->state_mutex);
         return ESP_ERR_INVALID_STATE;
     }
-    if (service->critical_event_fallback_overflow) {
+    if (service->deinitialization_cleanup_pending ||
+        critical_overflow_is_set(service)) {
         xSemaphoreGive(service->state_mutex);
         return ESP_ERR_INVALID_STATE;
     }

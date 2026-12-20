@@ -151,6 +151,12 @@ Na configuração recebida por `wifi_service_create()`:
 Os getters não usam filas e retornam snapshots protegidos pelo lock de estado.
 Falhas de fila não impedem a consulta do status latched do serviço.
 
+Todo snapshot de status é copiado sob `state_mutex`. Os diagnósticos do
+fallback são lidos em seguida sob `event_mux`, sempre na ordem
+`state_mutex -> event_mux`; os escritores usam a mesma ordem. Isso evita que
+os contadores de overflow e o estado latched sejam observados em combinação
+incoerente com o restante do status.
+
 ## 5.2 Limites de configuração SoftAP
 
 - SSID: entre 1 e 32 bytes, sem NUL obrigatório;
@@ -259,7 +265,8 @@ Recebe solicitações de conexão, desconexão, troca de perfil e SoftAP.
 
 Recebe eventos do ESP-IDF.
 
-- handlers não bloqueiam;
+- handlers não bloqueiam em filas; quando necessário, usam a sincronização
+  curta do estado antes de atualizar o diagnóstico de overflow;
 - eventos críticos possuem um fallback reservado, sem alocação dinâmica;
 - eventos coalescíveis podem ser substituídos pelo valor mais recente;
 - eventos críticos não são descartados silenciosamente;
@@ -346,12 +353,21 @@ Regras:
 - `destroy()` só libera o handle depois de `stop()` e `deinitialize()` bem
   sucedidos;
 - nenhum recurso é destruído enquanto a tarefa proprietária estiver viva.
+- falhas ao remover handlers ou limpar interfaces preservam os handles e o
+  contexto; `deinitialize()` permanece em `STOPPED` para nova tentativa;
+- falhas durante o rollback de `initialize()` deixam o serviço em `CREATED`
+  com cleanup pendente, permitindo retry de `initialize()` ou `destroy()`;
+- `start()` é rejeitado enquanto houver cleanup de deinitialize pendente.
 
 `initialize()` cria as interfaces e registra handlers, mas não inicializa nem
 inicia o driver Wi-Fi. `start()` inicializa o driver, cria a tarefa e chama
 `esp_wifi_start()` sem carregar credenciais ou solicitar conexão. `stop()`
 interrompe o driver e aguarda a tarefa cooperativamente; após timeout o handle
 permanece válido e uma nova chamada pode concluir a parada.
+
+Como SoftAP funcional está fora deste gate, um `STOP_SOFTAP` aceito pela
+Command Queue não altera o driver: a tarefa publica um evento de erro com
+`ESP_ERR_NOT_SUPPORTED`. A semântica pública assíncrona permanece inalterada.
 
 Credenciais Station e SoftAP são copiadas somente para armazenamento
 temporário do serviço, nunca são colocadas em eventos ou logs e são limpas
