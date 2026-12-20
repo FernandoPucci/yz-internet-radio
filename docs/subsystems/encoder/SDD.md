@@ -281,21 +281,29 @@ velocidade ainda não foram arquivados no repositório.
 - Não foram definidos long-press, double-click ou aceleração de rotação.
 - O segundo encoder permanece fora do escopo e não possui GPIO reservado.
 
-## 12. Proposta para integração ao firmware principal
+## 12. Contrato de integração com o firmware principal
 
-Quando o firmware principal for implementado, a proposta é:
+A integração segue o contrato definido no SDD geral:
 
-1. manter o driver sem dependências de UI, áudio ou domínio;
-2. instanciar o driver com uma configuração de placa;
-3. consumir a fila de eventos em uma tarefa de entrada;
-4. traduzir eventos para comandos de domínio em uma camada separada;
-5. deixar volume, estações, favoritos e navegação fora do driver;
-6. proteger qualquer acesso LVGL com o mecanismo oficial do port;
-7. revisar o contrato de eventos antes de congelar a API pública.
+1. O Encoder Driver permanece independente de UI, LVGL, áudio e domínio.
+2. O driver mantém sua fila privada de eventos, atualmente com 16 posições,
+   e sua tarefa de polling. Essa fila pertence ao driver e não é a fila da
+   aplicação.
+3. O Input Service/adapter consome a fila privada por meio de
+   encoder_driver_get_event(), converte o evento de hardware para o tipo
+   correspondente de evento de aplicação e publica na fila central.
+4. A fila central é criada, mantida e consumida sob ownership do Application
+   Controller. O encoder não cria, destrói nem controla essa fila.
+5. O Application Controller interpreta os eventos e decide a ação de produto
+   (volume, navegação, seleção etc.). O driver não contém essas regras.
+6. A UI recebe a atualização por estado/evento de aplicação. O driver e o
+   Input Service nunca chamam LVGL nem atualizam widgets.
+7. O acesso LVGL permanece restrito ao contexto autorizado da UI, usando o
+   mecanismo de sincronização do port.
 
-O firmware principal deverá decidir se manterá uma fila por encoder, uma fila
-de entrada consolidada ou outro mecanismo thread-safe. Essa decisão ainda
-não foi tomada.
+O contrato preserva a implementação validada do driver e elimina a decisão
+pendente sobre fila de aplicação: existe uma fila central pertencente ao
+Application Controller, além da fila privada já existente no driver.
 
 Nenhuma decisão de GPIO para o segundo encoder ou para I²S é antecipada por
 este SDD.
