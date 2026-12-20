@@ -473,6 +473,11 @@ Splash → UI foi confirmado no monitor serial; a estabilidade visual
 prolongada desta versão também foi confirmada sem artefatos, travamento ou
 reset.
 
+Na Issue #22, os mesmos componentes promovidos foram gravados no firmware
+integrado. O usuário confirmou o boot integrado, a apresentação da Splash/UI
+e o ajuste de posicionamento de `Aguardando configuração`. Os logs completos
+dessa execução não estão versionados.
+
 ### Observação sobre a configuração local
 
 O `sdkconfig.defaults` do teste foi configurado para ESP-IDF 5.5.7, alvo

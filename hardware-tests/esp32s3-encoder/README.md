@@ -45,7 +45,7 @@ source /home/fernando/.espressif/v5.5.7/esp-idf/export.sh
 cd hardware-tests/esp32s3-encoder
 idf.py set-target esp32s3
 idf.py build
-idf.py -p /dev/ttyUSB0 flash monitor
+idf.py -p <PORTA> flash monitor
 ```
 
 ## Resultado funcional
@@ -62,5 +62,5 @@ O reset após soltar o botão é esperado: o pressionamento mostra
 `BOTÃO: PRESSIONADO`, e o reset ocorre no `BUTTON_CLICK`, após a liberação
 debounced. Pressionamento prolongado não produz resets repetidos.
 
-Ainda não considerar a Issue #9 encerrada sem revisar os logs e completar
-os testes prolongados de estabilidade em bancada.
+A validação funcional inicial da Issue #9 foi registrada. Testes prolongados
+de estabilidade e captura formal de logs permanecem como melhoria futura.

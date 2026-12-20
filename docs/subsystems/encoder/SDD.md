@@ -303,6 +303,12 @@ O contrato preserva a implementação validada do driver e elimina a decisão
 pendente sobre fila de aplicação: existe uma fila central pertencente ao
 Application Controller, além da fila privada já existente no driver.
 
+Na Issue #22, o firmware integrado foi gravado e testado pelo usuário. A
+rotação nos dois sentidos foi confirmada com `transitions_per_detent=2`;
+`1` foi testado e ficou sensível demais, portanto o valor validado permanece
+`2`. O botão e a quadratura continuam também cobertos pela validação isolada
+do hardware test.
+
 Nenhuma decisão de GPIO para o segundo encoder ou para I²S é antecipada por
 este SDD.
 

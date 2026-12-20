@@ -12,8 +12,10 @@ struct input_service {
     encoder_driver_t *encoder;
     application_controller_t *controller;
     input_service_config_t config;
+    SemaphoreHandle_t stopped;
     TaskHandle_t task;
     volatile bool running;
+    bool task_started;
 };
 
 static bool translate_event(
@@ -79,6 +81,7 @@ static void input_task(void *context)
     }
 
     service->task = NULL;
+    xSemaphoreGive(service->stopped);
     vTaskDelete(NULL);
 }
 
@@ -124,6 +127,11 @@ esp_err_t input_service_create(
     created->encoder = encoder;
     created->controller = controller;
     created->config = *config;
+    created->stopped = xSemaphoreCreateBinary();
+    if (created->stopped == NULL) {
+        free(created);
+        return ESP_ERR_NO_MEM;
+    }
     *service = created;
     return ESP_OK;
 }
@@ -142,6 +150,7 @@ esp_err_t input_service_start(input_service_t *service)
         TAG,
         "input service already running");
 
+    xSemaphoreTake(service->stopped, 0);
     service->running = true;
     if (xTaskCreate(
             input_task,
@@ -153,6 +162,7 @@ esp_err_t input_service_start(input_service_t *service)
         service->running = false;
         return ESP_ERR_NO_MEM;
     }
+    service->task_started = true;
     return ESP_OK;
 }
 
@@ -164,11 +174,19 @@ esp_err_t input_service_stop(input_service_t *service)
         TAG,
         "input service is null");
 
+    if (!service->task_started) {
+        return ESP_OK;
+    }
+
     service->running = false;
     if (service->task != NULL) {
-        vTaskDelete(service->task);
-        service->task = NULL;
+        xTaskAbortDelay(service->task);
     }
+    if (xSemaphoreTake(service->stopped, pdMS_TO_TICKS(250)) != pdTRUE) {
+        ESP_LOGE(TAG, "input service task did not stop in time");
+        return ESP_ERR_TIMEOUT;
+    }
+    service->task_started = false;
     return ESP_OK;
 }
 
@@ -184,6 +202,7 @@ esp_err_t input_service_destroy(input_service_t *service)
         input_service_stop(service),
         TAG,
         "input service stop failed");
+    vSemaphoreDelete(service->stopped);
     free(service);
     return ESP_OK;
 }

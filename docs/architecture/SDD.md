@@ -66,8 +66,8 @@ Uma implementação isolada VALIDATED não significa que o subsistema esteja int
 |---|---|---|
 | FR-01 | Reproduzir streams de rádio pela Internet | PROPOSED |
 | FR-02 | Entregar áudio estéreo digital ao PCM5102A por I²S | PROPOSED; DAC pendente de validação |
-| FR-03 | Apresentar estado do sistema e reprodução no TFT | PROVISIONAL; UI integrada em build, hardware integrado pendente |
-| FR-04 | Permitir interação pelo primeiro encoder HW-040 | VALIDATED isoladamente; caminho integrado em build, hardware pendente |
+| FR-03 | Apresentar estado do sistema e reprodução no TFT | VALIDATED; integração física da Issue #22 confirmada |
+| FR-04 | Permitir interação pelo primeiro encoder HW-040 | VALIDATED isoladamente e no firmware integrado |
 | FR-05 | Gerenciar estações e favoritos | PROPOSED |
 | FR-06 | Disponibilizar painel Web administrativo | PROPOSED |
 | FR-07 | Ler temperatura, umidade e pressão via BME280 | PENDING |
@@ -230,7 +230,7 @@ Centraliza identificação da placa, GPIOs confirmados e parâmetros específico
 
 ### 7.2 Display Platform e UI
 
-- **Estado:** TFT validada isoladamente; integração de software compilada, validação física integrada pendente.
+- **Estado:** TFT validada isoladamente e no firmware integrado da Issue #22.
 - **SDD:** [subsystems/display/SDD.md](../subsystems/display/SDD.md).
 - **Hardware test:** [esp32s3-tft](../../hardware-tests/esp32s3-tft/).
 
@@ -242,7 +242,7 @@ A Splash deve manter o contrato validado: exibição mínima aproximada de cinco
 
 ### 7.3 Encoder / Input Service
 
-- **Estado:** primeiro HW-040 VALIDATED isoladamente; Input Service e Application Controller compilados, validação física integrada pendente.
+- **Estado:** primeiro HW-040 VALIDATED isoladamente e no firmware integrado; Input Service e Application Controller validados por build e teste físico.
 - **SDD:** [subsystems/encoder/SDD.md](../subsystems/encoder/SDD.md).
 - **Hardware test:** [esp32s3-encoder](../../hardware-tests/esp32s3-encoder/).
 - **Issue #9:** concluída.
@@ -425,6 +425,13 @@ Ownership mínimo:
 - SensorManager: agenda/estado de aquisição do BME280.
 - ConfigManager: acesso e integridade da persistência.
 
+As tarefas do Application Controller, Input Service e Encoder Driver possuem
+parada cooperativa: o proprietário sinaliza `running=false`, aborta uma espera
+FreeRTOS bloqueada quando necessário e aguarda a confirmação de término com
+timeout finito antes de destruir filas, semáforos ou contexto. A Boot Splash é
+uma tarefa one-shot que se auto-encerra após a transição; a tarefa diagnóstica
+da UI permanece ativa durante o runtime do firmware.
+
 Métricas candidatas: heap interno, maior bloco livre, PSRAM, ocupação dos buffers, underruns/overruns, erros de Wi-Fi/DNS/HTTP/TLS, decoder/I²S, tempo até primeiro áudio, resets, watchdogs e brownouts. Logging não pode bloquear tarefas de áudio ou aquisição.
 
 ## 12. Persistência e segurança
@@ -459,7 +466,7 @@ WebAdmin exige autenticação administrativa. Senhas não podem ser armazenadas 
 
 | ID | Item | Estado | Próxima ação |
 |---|---|---|---|
-| P-01 | Validação física do firmware integrado display + encoder | PENDING | Flash/monitor e teste de bancada da Issue #22 |
+| P-01 | Validação física do firmware integrado display + encoder | CONCLUÍDA | Evidência registrada no README e nesta revisão |
 | P-02 | Wi-Fi e provisionamento | PENDING | Hardware test/SDD Wi-Fi |
 | P-03 | PCM5102A, pinagem e saída I²S | PENDING | Hardware test de áudio |
 | P-04 | Decoder, codecs e transporte de stream | PENDING | Pesquisa, PoC e SDD de áudio |
@@ -474,7 +481,7 @@ Os SDDs específicos futuros devem seguir este contrato e detalhar APIs, estados
 
 ## 15. Sequência de implementação
 
-1. **Issue #22:** validação física do firmware integrado display + encoder.
+1. **Issue #22:** concluída; firmware integrado display + encoder validado.
 2. **Issue #24:** versionamento automático e exibição na Boot Splash.
 3. **Wi-Fi:** SDD e validação de conectividade no hardware integrado.
 4. **BME280:** SDD, interface/pinagem e validação isolada.
@@ -499,4 +506,5 @@ A ordem detalhada pode ser ajustada por Issues, mas nenhuma etapa pode violar os
 |---|---|
 | 20/12/2026 | Primeira versão do SDD geral, com visão do produto, camadas e diagramas. |
 | 20/12/2026 | Revisão arquitetural: contratos de dependência, Application Controller, fila central, ownership LVGL, separação do pipeline de áudio, WiFiService, BME280, estrutura de componentes compartilhados e baseline ESP-IDF 5.5.7 formalizados. |
-| 20/12/2026 | Firmware integrado compilado com Display Platform, UI, Encoder Driver, Input Service e Application Controller; validação física integrada permanece pendente. |
+| 20/12/2026 | Firmware integrado compilado com Display Platform, UI, Encoder Driver, Input Service e Application Controller; registro anterior à validação física integrada. |
+| 20/12/2026 | Issue #22 validada no hardware: firmware gravado, Boot Splash/UI observada e encoder integrado calibrado com duas transições por detent. |

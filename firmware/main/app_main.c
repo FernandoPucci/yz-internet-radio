@@ -110,20 +110,31 @@ static esp_err_t transition_to_main_ui(void *context)
     return ESP_OK;
 }
 
-static void stop_application_stack(firmware_context_t *firmware)
+static esp_err_t stop_application_stack(firmware_context_t *firmware)
 {
     if (firmware->input != NULL) {
-        input_service_destroy(firmware->input);
+        esp_err_t err = input_service_destroy(firmware->input);
+        if (err != ESP_OK) {
+            return err;
+        }
         firmware->input = NULL;
     }
     if (firmware->encoder_initialized) {
-        encoder_driver_deinit(&firmware->encoder);
+        esp_err_t err = encoder_driver_deinit(&firmware->encoder);
+        if (err != ESP_OK) {
+            return err;
+        }
         firmware->encoder_initialized = false;
     }
     if (firmware->application != NULL) {
-        application_controller_destroy(firmware->application);
+        esp_err_t err = application_controller_destroy(firmware->application);
+        if (err != ESP_OK) {
+            return err;
+        }
         firmware->application = NULL;
     }
+
+    return ESP_OK;
 }
 
 static esp_err_t start_application_stack(firmware_context_t *firmware)
@@ -197,7 +208,10 @@ void app_main(void)
     err = start_application_stack(&s_context);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "application stack initialization failed: %s", esp_err_to_name(err));
-        stop_application_stack(&s_context);
+        esp_err_t cleanup_err = stop_application_stack(&s_context);
+        if (cleanup_err != ESP_OK) {
+            ESP_LOGE(TAG, "application stack cleanup failed: %s", esp_err_to_name(cleanup_err));
+        }
         return;
     }
 
@@ -208,7 +222,10 @@ void app_main(void)
         &s_context);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "boot splash initialization failed: %s", esp_err_to_name(err));
-        stop_application_stack(&s_context);
+        esp_err_t cleanup_err = stop_application_stack(&s_context);
+        if (cleanup_err != ESP_OK) {
+            ESP_LOGE(TAG, "application stack cleanup failed: %s", esp_err_to_name(cleanup_err));
+        }
         return;
     }
 

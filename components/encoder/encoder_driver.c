@@ -156,6 +156,7 @@ static void encoder_task(void *context)
     }
 
     driver->task = NULL;
+    xSemaphoreGive(driver->stopped);
     vTaskDelete(NULL);
 }
 
@@ -265,6 +266,12 @@ esp_err_t encoder_driver_init(
         ESP_ERR_NO_MEM,
         TAG,
         "event queue allocation failed");
+    driver->stopped = xSemaphoreCreateBinary();
+    if (driver->stopped == NULL) {
+        vQueueDelete(driver->event_queue);
+        driver->event_queue = NULL;
+        return ESP_ERR_NO_MEM;
+    }
 
     ESP_LOGI(
         TAG,
@@ -302,6 +309,7 @@ esp_err_t encoder_driver_start(encoder_driver_t *driver)
         TAG,
         "driver already running");
 
+    xSemaphoreTake(driver->stopped, 0);
     driver->running = true;
     if (xTaskCreate(
             encoder_task,
@@ -314,6 +322,7 @@ esp_err_t encoder_driver_start(encoder_driver_t *driver)
         ESP_LOGE(TAG, "failed to create encoder polling task");
         return ESP_ERR_NO_MEM;
     }
+    driver->task_started = true;
     return ESP_OK;
 }
 
@@ -325,11 +334,19 @@ esp_err_t encoder_driver_stop(encoder_driver_t *driver)
         TAG,
         "driver is null");
 
+    if (!driver->task_started) {
+        return ESP_OK;
+    }
+
     driver->running = false;
     if (driver->task != NULL) {
-        vTaskDelete(driver->task);
-        driver->task = NULL;
+        xTaskAbortDelay(driver->task);
     }
+    if (xSemaphoreTake(driver->stopped, pdMS_TO_TICKS(250)) != pdTRUE) {
+        ESP_LOGE(TAG, "encoder task did not stop in time");
+        return ESP_ERR_TIMEOUT;
+    }
+    driver->task_started = false;
     return ESP_OK;
 }
 
@@ -345,6 +362,10 @@ esp_err_t encoder_driver_deinit(encoder_driver_t *driver)
     if (driver->event_queue != NULL) {
         vQueueDelete(driver->event_queue);
         driver->event_queue = NULL;
+    }
+    if (driver->stopped != NULL) {
+        vSemaphoreDelete(driver->stopped);
+        driver->stopped = NULL;
     }
     return ESP_OK;
 }

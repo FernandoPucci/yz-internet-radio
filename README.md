@@ -159,6 +159,12 @@ idf.py build
 idf.py -p <PORTA> flash monitor
 ```
 
+Em um `fullclean` ou na primeira configuração após mudar dependências, o
+ESP-IDF pode exibir os avisos de reexecução do Component Manager/Kconfig
+(`build.cmake:631` e `Missing kconfig option`). Eles são esperados quando os
+componentes gerenciados atualizam a configuração; o critério de sucesso é a
+mensagem final `Project build complete.`.
+
 A compilação não substitui a validação física. Registre no monitor o boot,
 a transição única da Boot Splash para a UI e os eventos do encoder.
 
@@ -167,6 +173,37 @@ precisar de uma raiz de projeto específica. Os diretórios `build/`,
 `managed_components/` e o arquivo `sdkconfig` são locais/gerados; os arquivos
 `sdkconfig.defaults` e `dependencies.lock`, quando existirem, são mantidos
 para reprodutibilidade.
+
+### Validação física registrada — Issue #22
+
+O firmware integrado foi gravado e executado pelo usuário no hardware. Foram
+confirmados:
+
+- boot do firmware integrado e apresentação da Boot Splash/UI;
+- ajuste visual da linha `Aguardando configuração`;
+- rotação integrada do encoder nos dois sentidos com
+  `transitions_per_detent=2`;
+- comportamento final do contador após a calibração: `1` ficou sensível
+  demais e o valor validado foi restaurado para `2`.
+
+Essa evidência foi confirmada no equipamento pelo usuário; os logs completos
+do monitor não estão versionados. Wi-Fi, áudio, BME280 e WebAdmin continuam
+fora da Issue #22.
+
+### Auditoria de reprodutibilidade — Issue #22
+
+Em 20/12/2026, os três projetos foram executados com ESP-IDF 5.5.7 após
+`fullclean`, `set-target esp32s3` e `build`, todos concluindo com
+`Project build complete.`:
+
+| Projeto | Binário | Espaço livre |
+|---|---:|---:|
+| `firmware/` | `0xc0d00` | 25% |
+| `hardware-tests/esp32s3-tft/` | `0xbe7d0` | 26% |
+| `hardware-tests/esp32s3-encoder/` | `0x991e0` | 40% |
+
+Os avisos de regeneração do Component Manager/Kconfig descritos acima
+apareceram durante a primeira configuração e não impediram os builds.
 
 Documentos de pesquisa que permanecem como referência:
 - [Avaliação documental Arduino-ESP32 × ESP-IDF](docs/FRAMEWORK_EVALUATION.md)
@@ -238,7 +275,6 @@ O projeto diferencia hardware e software validados, decisões aprovadas e itens 
 
 ### Pendências técnicas
 
-- Firmware integrado display + primeiro encoder compilando; validação física integrada pendente na Issue #22.
 - Validar Wi-Fi e conectividade no hardware integrado.
 - Definir e validar GPIOs e sinais I²S do PCM5102A.
 - Validar DAC, saída analógica e pipeline de áudio.
@@ -258,7 +294,7 @@ A sequência atual da Etapa 1 prioriza a arquitetura e a integração incrementa
 | Concluída | Validação isolada do primeiro encoder | [#9](https://github.com/FernandoPucci/yz-internet-radio/issues/9) |
 | Concluída | SDD geral e consolidação dos SDDs dos subsistemas | [#26](https://github.com/FernandoPucci/yz-internet-radio/issues/26) |
 | Decisão concluída | ESP-IDF como framework principal; híbrido condicional | [#1](https://github.com/FernandoPucci/yz-internet-radio/issues/1) |
-| Em validação | Firmware integrado: display + encoder | [#22](https://github.com/FernandoPucci/yz-internet-radio/issues/22) |
+| Concluída | Firmware integrado: display + encoder | [#22](https://github.com/FernandoPucci/yz-internet-radio/issues/22) |
 | Após #22 | Versionamento automático e exibição na Boot Splash | [#24](https://github.com/FernandoPucci/yz-internet-radio/issues/24) |
 
 **Acompanhe o trabalho:** [Issues abertas](https://github.com/FernandoPucci/yz-internet-radio/issues) · [Quadro do projeto](https://github.com/users/FernandoPucci/projects/5)
