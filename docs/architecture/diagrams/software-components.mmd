@@ -32,7 +32,7 @@ flowchart TB
     ENC -->|"private driver queue"| INPUT
     INPUT -->|"typed input events"| APP
     WIFI --> NET
-    STREAM -->|"network capability"| NET
+    NET -->|"network capability / link state"| STREAM
     WEB -.->|"HTTP server uses network stack"| NET
     APP --> STATION
     APP --> AUDIO
