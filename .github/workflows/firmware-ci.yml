@@ -80,6 +80,9 @@ jobs:
           target: esp32s3
           path: firmware
           command: idf.py build
+          extra_docker_args: >-
+            -e YZ_FIRMWARE_VERSION_COMMIT_SHA=${{ steps.identity.outputs.version_sha }}
+            -e YZ_FIRMWARE_VERSION_MERGED_AT=${{ steps.identity.outputs.merged_at }}
 
       - name: Publish firmware binary artifact
         if: success()
