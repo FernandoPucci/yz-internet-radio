@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -123,3 +123,31 @@ jobs:
           path: |
             firmware/build/yz_internet_radio.bin
             firmware/build/esp-idf/firmware_version/generated/firmware_version.manifest.json
+
+      - name: Publish official firmware version to README
+        if: success() && env.YZ_FIRMWARE_VERSION_MODE == 'github-actions-official'
+        shell: bash
+        run: |
+          set -euo pipefail
+          MANIFEST="firmware/build/esp-idf/firmware_version/generated/firmware_version.manifest.json"
+          test -s "$MANIFEST"
+
+          # Update the latest master, not the possibly older merge checkout.
+          git fetch origin master
+          git checkout -B readme-version-publication origin/master
+
+          python3 tools/update_readme_version.py \
+            --readme README.md \
+            --manifest "$MANIFEST"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md
+
+          if git diff --cached --quiet; then
+            echo "README already advertises this official firmware version."
+            exit 0
+          fi
+
+          git commit -m "docs: publish official firmware version"
+          git push origin HEAD:master

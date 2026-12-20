@@ -38,14 +38,13 @@ def main() -> int:
     if not build_utc.endswith(" UTC"):
         raise SystemExit("Manifest build timestamp is not explicitly UTC")
 
-    section = f"""\
-{START}
+    section = f"""{START}
 ## Versão atual do firmware
 
 `{identifier}`
 
-Commit: `{source_commit[:7]}`
-Build: `{build_utc}`
+- **Commit:** `{source_commit[:7]}`
+- **Build:** `{build_utc}`
 
 Última versão oficial gerada para a branch principal. O identificador
 corresponde ao commit de origem usado para compilar o firmware; uma atualização
