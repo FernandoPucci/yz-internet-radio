@@ -43,6 +43,7 @@ jobs:
       - name: Validate checkout identity and expose merge metadata
         shell: bash
         env:
+          PR_ACTION: ${{ github.event.action }}
           PR_MERGED: ${{ github.event.pull_request.merged }}
           PR_MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
           PR_MERGED_AT: ${{ github.event.pull_request.merged_at }}
@@ -59,7 +60,7 @@ jobs:
           # Merge metadata is authoritative only for a closed PR that GitHub
           # confirms was merged. Open/synchronize/reopen events use validation
           # mode and must not require merge_commit_sha or merged_at.
-          if [[ "$GITHUB_EVENT_NAME" == "pull_request" && "$GITHUB_EVENT_ACTION" == "closed" && "$PR_MERGED" == "true" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" && "$PR_ACTION" == "closed" && "$PR_MERGED" == "true" ]]; then
             test -n "$PR_MERGE_SHA"
             test -n "$PR_MERGED_AT"
             test "$CHECKED_OUT_SHA" = "$PR_MERGE_SHA"
@@ -83,7 +84,7 @@ jobs:
           set -euo pipefail
           MANIFEST="firmware/build/esp-idf/firmware_version/generated/firmware_version.manifest.json"
           test -s "$MANIFEST"
-          python3 - "$MANIFEST" "$YZ_FIRMWARE_SOURCE_COMMIT" "$GITHUB_EVENT_NAME" "$GITHUB_EVENT_ACTION" <<'PY'
+          python3 - "$MANIFEST" "$YZ_FIRMWARE_SOURCE_COMMIT" "$GITHUB_EVENT_NAME" "$PR_ACTION" <<'PY'
           import json
           import re
           import sys
