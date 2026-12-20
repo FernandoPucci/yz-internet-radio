@@ -305,3 +305,8 @@ este SDD.
 - [Especificação da Issue #9](../../OPENCODE_ISSUE_9_ENCODER_IMPLEMENTATION.md)
 - [Hardware test do encoder](../../../hardware-tests/esp32s3-encoder/)
 - [Projeto TFT reutilizado](../../../hardware-tests/esp32s3-tft/)
+
+
+## 14. Relação com a arquitetura geral
+
+Este documento especifica o subsistema Encoder e registra a validação isolada do primeiro HW-040. A visão integrada do produto, os contratos com a aplicação e a relação com os demais subsistemas são definidos no [SDD geral](../../architecture/SDD.md). A evidência experimental permanece no projeto [hardware-tests/esp32s3-encoder](../../../hardware-tests/esp32s3-encoder/).
