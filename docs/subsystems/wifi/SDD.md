@@ -148,14 +148,16 @@ Na configuração recebida por `wifi_service_create()`:
 - `event_sink_context` é ignorado quando `event_sink` é `NULL`;
 - qualquer violação retorna `ESP_ERR_INVALID_ARG`.
 
-Os getters não usam filas e retornam snapshots protegidos pelo lock de estado.
-Falhas de fila não impedem a consulta do status latched do serviço.
+Os getters não usam filas e retornam snapshots com estado operacional protegido
+por `state_mutex` e diagnóstico protegido por `event_mux`. Falhas de fila não
+impedem a consulta do status latched do serviço.
 
-Todo snapshot de status é copiado sob `state_mutex`. Os diagnósticos do
-fallback são lidos em seguida sob `event_mux`, sempre na ordem
-`state_mutex -> event_mux`; os escritores usam a mesma ordem. Isso evita que
-os contadores de overflow e o estado latched sejam observados em combinação
-incoerente com o restante do status.
+O estado operacional do snapshot é copiado sob `state_mutex`. Os contadores de
+overflow, a coalescência e os metadados do fallback são um domínio separado,
+copiado sob `event_mux`. O event handler atualiza somente esse domínio quando a
+fila satura e nunca espera por `state_mutex`. A composição do snapshot ocorre
+em duas seções curtas e protegidas, sem manter `event_mux` enquanto se espera
+`state_mutex`; assim não há inversão de locks nem data race.
 
 ## 5.2 Limites de configuração SoftAP
 
@@ -265,8 +267,8 @@ Recebe solicitações de conexão, desconexão, troca de perfil e SoftAP.
 
 Recebe eventos do ESP-IDF.
 
-- handlers não bloqueiam em filas; quando necessário, usam a sincronização
-  curta do estado antes de atualizar o diagnóstico de overflow;
+- handlers não bloqueiam em filas nem esperam `state_mutex`; atualizações do
+  diagnóstico usam somente a seção crítica curta de `event_mux`;
 - eventos críticos possuem um fallback reservado, sem alocação dinâmica;
 - eventos coalescíveis podem ser substituídos pelo valor mais recente;
 - eventos críticos não são descartados silenciosamente;

@@ -310,8 +310,9 @@ esp_err_t wifi_service_stop_softap(wifi_service_t *service);
  * ESP_ERR_INVALID_ARG; an uninitialized/deinitialized service returns
  * ESP_ERR_INVALID_STATE.
  *
- * Getters are thread-safe and return value snapshots copied while holding
- * the service state lock. Each individual snapshot is internally consistent.
+ * Getters are thread-safe. Operational fields are copied while holding the
+ * service state lock; diagnostic counters and fallback metadata are copied
+ * under the diagnostic lock. Each protected domain is internally consistent.
  * A status snapshot and a network-info snapshot obtained by two separate
  * calls are not an atomic pair; use status.network when both values must
  * describe the same instant.

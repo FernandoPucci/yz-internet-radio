@@ -68,6 +68,17 @@ typedef struct {
     wifi_service_softap_config_t config;
 } wifi_service_softap_request_t;
 
+typedef struct {
+    uint32_t command_queue_overflow_count;
+    uint32_t internal_event_overflow_count;
+    uint32_t coalesced_event_count;
+    bool critical_event_fallback_overflow;
+    uint32_t critical_event_fallback_overflow_count;
+    wifi_service_event_type_t critical_event_last_type;
+    uint64_t critical_event_last_sequence;
+    uint16_t critical_event_last_driver_reason;
+} wifi_service_diagnostics_t;
+
 struct wifi_service {
     wifi_service_config_t config;
     wifi_service_lifecycle_t lifecycle;
@@ -112,11 +123,7 @@ struct wifi_service {
     bool coalesced_event_valid;
     uint64_t next_event_sequence;
 
-    volatile bool critical_event_fallback_overflow;
-    volatile uint32_t critical_event_fallback_overflow_count;
-    volatile wifi_service_event_type_t critical_event_last_type;
-    volatile uint64_t critical_event_last_sequence;
-    volatile uint16_t critical_event_last_driver_reason;
+    wifi_service_diagnostics_t diagnostics;
     bool critical_overflow_reported;
     bool driver_stop_requested;
 };
@@ -154,7 +161,7 @@ static bool critical_overflow_is_set(wifi_service_t *service)
 {
     bool overflow;
     portENTER_CRITICAL(&service->event_mux);
-    overflow = service->critical_event_fallback_overflow;
+    overflow = service->diagnostics.critical_event_fallback_overflow;
     portEXIT_CRITICAL(&service->event_mux);
     return overflow;
 }
@@ -862,11 +869,8 @@ static void record_internal_event(
     }
 
     const bool critical = internal_event_is_critical(&queued);
-    if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) != pdTRUE) {
-        return;
-    }
     portENTER_CRITICAL(&service->event_mux);
-    ++service->status.internal_event_overflow_count;
+    ++service->diagnostics.internal_event_overflow_count;
     if (critical) {
         if (service->critical_fallback_count <
             WIFI_SERVICE_CRITICAL_FALLBACK_CAPACITY) {
@@ -877,25 +881,24 @@ static void record_internal_event(
                 WIFI_SERVICE_CRITICAL_FALLBACK_CAPACITY;
             ++service->critical_fallback_count;
         } else {
-            service->critical_event_fallback_overflow = true;
-            ++service->critical_event_fallback_overflow_count;
-            service->critical_event_last_type =
+            service->diagnostics.critical_event_fallback_overflow = true;
+            ++service->diagnostics.critical_event_fallback_overflow_count;
+            service->diagnostics.critical_event_last_type =
                 event_type_for_internal(&queued);
-            service->critical_event_last_sequence = queued.sequence;
-            service->critical_event_last_driver_reason =
+            service->diagnostics.critical_event_last_sequence = queued.sequence;
+            service->diagnostics.critical_event_last_driver_reason =
                 queued.driver_reason;
         }
     } else {
         service->coalesced_event = queued;
         if (service->coalesced_event_valid) {
-            ++service->status.coalesced_event_count;
+            ++service->diagnostics.coalesced_event_count;
         } else {
             service->coalesced_event_valid = true;
-            ++service->status.coalesced_event_count;
+            ++service->diagnostics.coalesced_event_count;
         }
     }
     portEXIT_CRITICAL(&service->event_mux);
-    xSemaphoreGive(service->state_mutex);
     notify_service_task(service);
 }
 
@@ -1010,12 +1013,12 @@ static void process_critical_overflow(wifi_service_t *service)
     uint16_t reason;
 
     portENTER_CRITICAL(&service->event_mux);
-    if (service->critical_event_fallback_overflow &&
+    if (service->diagnostics.critical_event_fallback_overflow &&
         !service->critical_overflow_reported) {
         service->critical_overflow_reported = true;
-        type = service->critical_event_last_type;
-        sequence = service->critical_event_last_sequence;
-        reason = service->critical_event_last_driver_reason;
+        type = service->diagnostics.critical_event_last_type;
+        sequence = service->diagnostics.critical_event_last_sequence;
+        reason = service->diagnostics.critical_event_last_driver_reason;
         should_report = true;
     }
     portEXIT_CRITICAL(&service->event_mux);
@@ -1241,27 +1244,27 @@ static void copy_status_diagnostics(
     wifi_service_status_t *status)
 {
     /*
-     * Callers hold state_mutex while copying the complete status snapshot.
-     * Writers of the counters below acquire state_mutex before event_mux, so
-     * the diagnostic fields and the rest of status describe one snapshot.
+     * Operational fields are copied by the caller under state_mutex. The
+     * diagnostic domain is independent and is copied under event_mux only.
+     * The event-loop handler therefore never waits for state_mutex.
      */
     portENTER_CRITICAL(&service->event_mux);
     status->command_queue_overflow_count =
-        service->status.command_queue_overflow_count;
+        service->diagnostics.command_queue_overflow_count;
     status->internal_event_overflow_count =
-        service->status.internal_event_overflow_count;
+        service->diagnostics.internal_event_overflow_count;
     status->coalesced_event_count =
-        service->status.coalesced_event_count;
+        service->diagnostics.coalesced_event_count;
     status->critical_event_fallback_overflow =
-        service->critical_event_fallback_overflow;
+        service->diagnostics.critical_event_fallback_overflow;
     status->critical_event_fallback_overflow_count =
-        service->critical_event_fallback_overflow_count;
+        service->diagnostics.critical_event_fallback_overflow_count;
     status->critical_event_last_type =
-        service->critical_event_last_type;
+        service->diagnostics.critical_event_last_type;
     status->critical_event_last_sequence =
-        service->critical_event_last_sequence;
+        service->diagnostics.critical_event_last_sequence;
     status->critical_event_last_driver_reason =
-        service->critical_event_last_driver_reason;
+        service->diagnostics.critical_event_last_driver_reason;
     if (status->critical_event_fallback_overflow) {
         status->state = WIFI_SERVICE_STATE_ERROR;
         status->interface_operational = false;
@@ -1683,7 +1686,7 @@ static esp_err_t enqueue_command(
 
     if (xQueueSend(service->command_queue, command, 0) != pdPASS) {
         portENTER_CRITICAL(&service->event_mux);
-        ++service->status.command_queue_overflow_count;
+        ++service->diagnostics.command_queue_overflow_count;
         portEXIT_CRITICAL(&service->event_mux);
         xSemaphoreGive(service->state_mutex);
         ESP_LOGW(TAG, "command queue overflow");
@@ -1821,7 +1824,7 @@ esp_err_t wifi_service_start_softap(
             sizeof(service->softap_requests[command.softap_slot].config));
         service->softap_requests[command.softap_slot].in_use = false;
         portENTER_CRITICAL(&service->event_mux);
-        ++service->status.command_queue_overflow_count;
+        ++service->diagnostics.command_queue_overflow_count;
         portEXIT_CRITICAL(&service->event_mux);
         xSemaphoreGive(service->state_mutex);
         return ESP_ERR_TIMEOUT;
