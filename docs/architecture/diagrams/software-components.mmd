@@ -1,0 +1,28 @@
+flowchart TB
+    UI[Application / LVGL UI]
+    INPUT[Input Service]
+    DISPLAY[Display Driver]
+    STATION[StationManager]
+    AUDIO[AudioEngine]
+    WIFI[Wi-Fi Service]
+    STREAM[HTTP/HTTPS/ICY Stream Client]
+    BUFFER[Network Buffer]
+    DECODER[Audio Decoder]
+    I2S[I²S Output / DMA]
+    CONFIG[ConfigManager / Storage]
+    SENSOR[SensorManager]
+    WEB[WebAdmin]
+    INPUT --> UI
+    UI --> STATION
+    UI --> AUDIO
+    UI --> DISPLAY
+    STATION --> AUDIO
+    WIFI --> STREAM
+    AUDIO --> STREAM
+    STREAM --> BUFFER --> DECODER --> I2S
+    CONFIG <--> STATION
+    CONFIG <--> WIFI
+    SENSOR --> UI
+    WEB <--> CONFIG
+    WEB <--> STATION
+    WEB --> AUDIO
