@@ -1,22 +1,15 @@
 name: Firmware CI
 
 on:
+  # Firmware builds run only after code reaches master.
   push:
     branches:
       - master
-  pull_request:
-    branches:
-      - master
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - closed
   workflow_dispatch:
 
 concurrency:
-  group: firmware-ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
+  group: firmware-ci-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -24,50 +17,35 @@ permissions:
 jobs:
   build:
     name: ESP-IDF 5.5.7 / ESP32-S3
-    # Closed PRs are built only after an actual merge.
-    if: >-
-      github.event_name != 'pull_request' ||
-      github.event.action != 'closed' ||
-      github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     env:
-      YZ_FIRMWARE_SOURCE_COMMIT: ${{ github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.event.pull_request.merge_commit_sha || github.sha }}
+      YZ_FIRMWARE_SOURCE_COMMIT: ${{ github.sha }}
       YZ_FIRMWARE_VERSION_MODE: github-actions-validation
     steps:
-      - name: Checkout exact source commit
+      - name: Checkout exact master commit
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.event.pull_request.merge_commit_sha || github.sha }}
+          ref: ${{ github.sha }}
 
-      - name: Validate checkout identity and expose merge metadata
+      - name: Validate checkout identity
         shell: bash
-        env:
-          PR_ACTION: ${{ github.event.action }}
-          PR_MERGED: ${{ github.event.pull_request.merged }}
-          PR_MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
-          PR_MERGED_AT: ${{ github.event.pull_request.merged_at }}
         run: |
           set -euo pipefail
           CHECKED_OUT_SHA="$(git rev-parse HEAD)"
           echo "Event: $GITHUB_EVENT_NAME"
-          echo "Action: $GITHUB_EVENT_ACTION"
           echo "Ref: $GITHUB_REF"
           echo "Checked out commit: $CHECKED_OUT_SHA"
           echo "Expected source commit: $YZ_FIRMWARE_SOURCE_COMMIT"
           test "$CHECKED_OUT_SHA" = "$YZ_FIRMWARE_SOURCE_COMMIT"
 
-          # Merge metadata is authoritative only for a closed PR that GitHub
-          # confirms was merged. Open/synchronize/reopen events use validation
-          # mode and must not require merge_commit_sha or merged_at.
-          if [[ "$GITHUB_EVENT_NAME" == "pull_request" && "$PR_ACTION" == "closed" && "$PR_MERGED" == "true" ]]; then
-            test -n "$PR_MERGE_SHA"
-            test -n "$PR_MERGED_AT"
-            test "$CHECKED_OUT_SHA" = "$PR_MERGE_SHA"
-            echo "YZ_FIRMWARE_VERSION_MODE=github-actions-official" >> "$GITHUB_ENV"
-            echo "YZ_FIRMWARE_VERSION_COMMIT_SHA=$PR_MERGE_SHA" >> "$GITHUB_ENV"
-            echo "YZ_FIRMWARE_VERSION_MERGED_AT=$PR_MERGED_AT" >> "$GITHUB_ENV"
-            echo "Merged PR timestamp (UTC source): $PR_MERGED_AT"
+          # Only a push to master is an official firmware build.
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/master" ]]; then
+            YZ_FIRMWARE_VERSION_MODE=github-actions-official
+            echo "YZ_FIRMWARE_VERSION_MODE=$YZ_FIRMWARE_VERSION_MODE" >> "$GITHUB_ENV"
+            echo "YZ_FIRMWARE_VERSION_COMMIT_SHA=$CHECKED_OUT_SHA" >> "$GITHUB_ENV"
+            COMMIT_TIMESTAMP="$(git show -s --format=%cI "$CHECKED_OUT_SHA")"
+            echo "YZ_FIRMWARE_VERSION_MERGED_AT=$COMMIT_TIMESTAMP" >> "$GITHUB_ENV"
           fi
 
       - name: Build firmware
@@ -80,11 +58,13 @@ jobs:
 
       - name: Validate and display generated manifest
         shell: bash
+        env:
+          EXPECTED_MODE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'github-actions-official' || 'github-actions-validation' }}
         run: |
           set -euo pipefail
           MANIFEST="firmware/build/esp-idf/firmware_version/generated/firmware_version.manifest.json"
           test -s "$MANIFEST"
-          python3 - "$MANIFEST" "$YZ_FIRMWARE_SOURCE_COMMIT" "$GITHUB_EVENT_NAME" "$PR_ACTION" <<'PY'
+          python3 - "$MANIFEST" "$YZ_FIRMWARE_SOURCE_COMMIT" "$EXPECTED_MODE" <<'PY'
           import json
           import re
           import sys
@@ -92,7 +72,7 @@ jobs:
 
           manifest = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
           expected_commit = sys.argv[2].lower()
-          event_name, event_action = sys.argv[3:5]
+          expected_mode = sys.argv[3]
           identifier = manifest.get("identifier", "")
           source_commit = manifest.get("source_commit", "").lower()
 
@@ -103,17 +83,13 @@ jobs:
               )
           if not re.fullmatch(r"[0-9a-f]{7}-[0-9]{8}-[0-9]{9}", identifier):
               raise SystemExit(f"Invalid firmware identifier: {identifier!r}")
-
-          is_merged_pr = event_name == "pull_request" and event_action == "closed" and bool(manifest.get("merged_at"))
-          if is_merged_pr:
-              if manifest.get("mode") != "github-actions-official" or manifest.get("official") is not True:
-                  raise SystemExit("Merged PR build did not produce an official version manifest")
-              if manifest.get("timestamp_source") != "github.pull_request.merged_at":
-                  raise SystemExit("Official timestamp source is not pull_request.merged_at")
-          else:
-              if manifest.get("mode") != "github-actions-validation" or manifest.get("official") is not False:
-                  raise SystemExit("Non-merge CI build must remain validation-only")
-
+          if manifest.get("mode") != expected_mode:
+              raise SystemExit(
+                  f"Expected mode {expected_mode!r}, got {manifest.get('mode')!r}"
+              )
+          expected_official = expected_mode == "github-actions-official"
+          if manifest.get("official") is not expected_official:
+              raise SystemExit("Manifest official flag does not match build event")
           print(json.dumps(manifest, indent=2, ensure_ascii=False))
           PY
 
