@@ -288,7 +288,7 @@ O áudio é dividido em componentes com fronteiras explícitas:
 | AudioEngine | Ownership do estado de reprodução; start/stop/pause, seleção da origem, coordenação de transporte, decoder e saída; recuperação e eventos de playback | Implementar HTTP, parser ICY ou driver I²S diretamente |
 | StreamTransport | Consumir URL e abstração de conectividade; HTTP/HTTPS, redirects, timeouts, chunked transfer, parsing ICY/metadados e reconexão do stream | Decodificar codecs, controlar UI ou depender da implementação concreta WiFiService |
 | AudioDecoder | Converter bytes de áudio limpos em blocos PCM; reportar codec e formato PCM detectado | Abrir sockets, gerenciar estações ou configurar diretamente periférico I²S |
-| AudioOutput / I2S | Receber PCM, configurar e controlar I²S/DMA e entregar dados ao PCM5102A; tratar readiness, erro e reconfiguração do periférico | Conhecer URL, HTTP, ICY ou UI |
+| AudioOutput / I2S | Receber PCM, aplicar ganho digital conforme o volume solicitado pelo AudioEngine, configurar/controlar I²S/DMA e entregar dados ao PCM5102A; tratar readiness, erro e reconfiguração do periférico | Conhecer URL, HTTP, ICY ou UI |
 | PCM buffers | Desacoplar produtores/consumidores e absorver jitter de rede e variação de processamento | Ser transportados pela fila central de eventos |
 
 Fluxo: StationManager fornece uma descrição normalizada da estação ao Application Controller; o caso de uso solicita reprodução ao AudioEngine; AudioEngine coordena StreamTransport → buffer de bytes → AudioDecoder → buffer PCM → AudioOutput/I²S → PCM5102A.
@@ -300,7 +300,7 @@ Fluxo: StationManager fornece uma descrição normalizada da estação ao Applic
 - Existe buffering limitado obrigatório entre transporte e decoder e entre decoder e saída I²S. Os buffers são recursos internos do subsistema de áudio; tamanhos, alocação RAM/PSRAM e políticas de backpressure permanecem pendentes de medição.
 - AudioDecoder informa formato PCM (sample rate, canais e representação de amostra) junto aos blocos produzidos.
 - AudioEngine coordena mudanças de formato; AudioOutput é proprietário da configuração/reconfiguração segura de I²S/DMA. A reconfiguração deve evitar corrupção de buffer e transições audíveis indevidas, conforme limites medidos.
-- AudioEngine é proprietário do valor lógico de volume. Como o PCM5102A não oferece controle de volume digital por software via I²S, o volume será aplicado por ganho digital no caminho PCM antes da saída I²S; headroom, clipping e qualidade devem ser validados na implementação.
+- AudioEngine é proprietário do valor lógico de volume e envia o nível solicitado ao AudioOutput. AudioOutput aplica o ganho digital no caminho PCM antes da saída I²S; o PCM5102A não recebe comandos de volume por I²S. Headroom, clipping e qualidade devem ser validados na implementação.
 - UI e WebAdmin não chamam AudioEngine diretamente; enviam comandos ao Application Controller, que valida e encaminha a operação.
 - Eventos de playback/erro/formato/underflow retornam pelo canal de eventos da aplicação. Dados PCM nunca trafegam nesse canal.
 
