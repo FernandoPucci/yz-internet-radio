@@ -1,0 +1,12 @@
+flowchart TD
+    A[Reset / Boot ESP32-S3] --> B[ESP-IDF runtime]
+    B --> C[Load build identity and configuration]
+    C --> D[Initialize display]
+    D --> E[Show Boot Splash]
+    E --> F[Initialize encoder and platform services]
+    F --> G[Start Wi-Fi / sensors / domain services]
+    G --> H[Collect subsystem readiness states]
+    H --> I{Minimum Splash time elapsed and UI ready?}
+    I -- No --> H
+    I -- Yes --> J[Transition to main UI]
+    G --> K[Audio / Web services may become ready independently]
