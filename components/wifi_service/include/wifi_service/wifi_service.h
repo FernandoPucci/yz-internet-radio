@@ -216,7 +216,8 @@ typedef struct {
  *
  * The event pointer and all data reachable from it are valid only while this
  * callback is executing. The callback must be short, non-blocking and must
- * not call blocking or lifecycle APIs on the same service.
+ * not call any wifi_service_* API on the same service, including getters,
+ * command requests and lifecycle functions. The callback is not reentrant.
  */
 typedef void (*wifi_service_event_sink_t)(
     const wifi_service_event_t *event,
@@ -244,7 +245,8 @@ typedef struct {
  *
  * create() requires service and config to be non-NULL. *service must be NULL;
  * otherwise it returns ESP_ERR_INVALID_STATE. It returns ESP_ERR_INVALID_ARG
- * for invalid configuration values and ESP_ERR_NO_MEM on allocation failure.
+ * for invalid configuration values, including task_priority outside
+ * `0 .. (configMAX_PRIORITIES - 1)`, and ESP_ERR_NO_MEM on allocation failure.
  * On success it writes the new handle and does not initialize or start the
  * ESP-IDF Wi-Fi driver.
  */

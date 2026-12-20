@@ -108,6 +108,7 @@ As APIs não aceitam ponteiros obrigatórios nulos:
 | `get_status()` / `get_network_info()` | serviço ou saída nulos: `ESP_ERR_INVALID_ARG` | serviço não inicializado: `ESP_ERR_INVALID_STATE` |
 | `get_profiles()` | serviço/count nulos: `ESP_ERR_INVALID_ARG`; `capacity > 0` com `profiles == NULL`: `ESP_ERR_INVALID_ARG` | capacidade insuficiente: `ESP_ERR_INVALID_SIZE`; serviço não inicializado: `ESP_ERR_INVALID_STATE` |
 | `start_softap()` | serviço/config nulos: `ESP_ERR_INVALID_ARG` | validação abaixo, estado inválido ou fila cheia |
+| `stop_softap()` | serviço nulo: `ESP_ERR_INVALID_ARG` | serviço não iniciado ou em parada: `ESP_ERR_INVALID_STATE`; SoftAP já parado: `ESP_OK`; fila cheia ao solicitar parada: `ESP_ERR_TIMEOUT` |
 
 Para `get_profiles()`, `capacity == 0` é uma consulta de tamanho. Nesse caso
 `profiles` pode ser `NULL` ou não; o ponteiro é ignorado. `count` continua
@@ -121,6 +122,8 @@ Na configuração recebida por `wifi_service_create()`:
   `profile_attempt_timeout_ms` devem ser maiores que zero;
 - `maximum_backoff_ms` deve ser maior ou igual a `initial_backoff_ms`;
 - `maximum_attempts_per_profile` deve ser maior que zero;
+- `task_priority` deve estar entre `0` e `configMAX_PRIORITIES - 1`, conforme
+  os limites do FreeRTOS incluídos em `FreeRTOS.h`;
 - `event_sink` pode ser `NULL`; nesse caso nenhum evento é entregue;
 - `event_sink_context` é ignorado quando `event_sink` é `NULL`;
 - qualquer violação retorna `ESP_ERR_INVALID_ARG`.
@@ -210,7 +213,9 @@ O callback:
 
 - é executado em contexto controlado do serviço;
 - deve ser curto e não bloqueante;
-- não deve executar operações de lifecycle no mesmo serviço;
+- não pode chamar nenhuma API `wifi_service_*` no mesmo serviço, incluindo
+  getters, comandos e operações de lifecycle;
+- não é reentrante;
 - não pode reter o ponteiro recebido;
 - deve copiar os dados se precisar armazená-los.
 
