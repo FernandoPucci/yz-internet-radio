@@ -22,8 +22,8 @@ Um projeto DIY de áudio conectado, com reprodução de streams pela Internet, i
 
 `Aguardando a primeira geração oficial`
 
-Commit: `não disponível`
-Build: `não disponível`
+- **Commit:** `não disponível`
+- **Build:** `não disponível`
 
 A versão será atualizada automaticamente após um build oficial bem-sucedido
 na branch principal.
