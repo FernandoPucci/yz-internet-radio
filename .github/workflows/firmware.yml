@@ -1,0 +1,107 @@
+name: Firmware CI
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - closed
+  workflow_dispatch:
+
+concurrency:
+  group: firmware-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ESP-IDF 5.5.7 / ESP32-S3
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.action != 'closed' ||
+      github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    env:
+      YZ_FIRMWARE_SOURCE_COMMIT: ${{ github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.event.pull_request.merge_commit_sha || github.sha }}
+      YZ_FIRMWARE_VERSION_MODE: github-actions-validation
+    steps:
+      - name: Checkout exact source commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.event.pull_request.merge_commit_sha || github.sha }}
+
+      - name: Validate checkout identity and report merge metadata
+        shell: bash
+        env:
+          PR_MERGED: ${{ github.event.pull_request.merged }}
+          PR_MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          PR_MERGED_AT: ${{ github.event.pull_request.merged_at }}
+        run: |
+          set -euo pipefail
+          CHECKED_OUT_SHA="$(git rev-parse HEAD)"
+          echo "Event: $GITHUB_EVENT_NAME"
+          echo "Ref: $GITHUB_REF"
+          echo "Checked out commit: $CHECKED_OUT_SHA"
+          echo "Expected source commit: $YZ_FIRMWARE_SOURCE_COMMIT"
+          test "$CHECKED_OUT_SHA" = "$YZ_FIRMWARE_SOURCE_COMMIT"
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" && "$GITHUB_EVENT_ACTION" == "closed" && "$PR_MERGED" == "true" ]]; then
+            test -n "$PR_MERGE_SHA"
+            test -n "$PR_MERGED_AT"
+            test "$CHECKED_OUT_SHA" = "$PR_MERGE_SHA"
+            echo "Merged PR timestamp (UTC source): $PR_MERGED_AT"
+          fi
+
+      - name: Build firmware
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5.7
+          target: esp32s3
+          path: firmware
+          command: idf.py build
+
+      - name: Validate and display generated manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          MANIFEST="firmware/build/esp-idf/firmware_version/generated/firmware_version.manifest.json"
+          test -s "$MANIFEST"
+          python3 - "$MANIFEST" "$YZ_FIRMWARE_SOURCE_COMMIT" <<'PY'
+          import json
+          import re
+          import sys
+          from pathlib import Path
+
+          manifest = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          expected_commit = sys.argv[2].lower()
+          identifier = manifest.get("identifier", "")
+          source_commit = manifest.get("source_commit", "").lower()
+
+          if source_commit != expected_commit:
+              raise SystemExit(
+                  f"Manifest source_commit {source_commit!r} does not match "
+                  f"checked-out commit {expected_commit!r}"
+              )
+          if not re.fullmatch(r"[0-9a-f]{7}-[0-9]{8}-[0-9]{9}", identifier):
+              raise SystemExit(f"Invalid firmware identifier: {identifier!r}")
+          print(json.dumps(manifest, indent=2, ensure_ascii=False))
+          PY
+
+      - name: Upload firmware and version manifest
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            firmware/build/yz_internet_radio.bin
+            firmware/build/esp-idf/firmware_version/generated/firmware_version.manifest.json
