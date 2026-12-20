@@ -1,23 +1,28 @@
 flowchart TB
-    User[Usuário]
-    Internet((Internet))
-    Admin[Administrador]
+    User["Usuário"]
+    Admin["Administrador"]
+    Internet(("Internet"))
+    Network(("Rede local"))
+
     subgraph YZ["YZ INTERNET RÁDIO"]
-      ESP[ESP32-S3 Firmware]
-      TFT[TFT + LVGL]
-      ENC[Encoder HW-040]
-      DAC[PCM5102A]
-      SENSOR[BME280]
-      WEB[Web Admin]
+      ESP["ESP32-S3 / Firmware"]
+      TFT["TFT ILI9341 + LVGL"]
+      ENC["Encoder HW-040 #1"]
+      DAC["PCM5102A"]
+      BME["BME280"]
+      WIFI["Wi-Fi"]
+      WEB["WebAdmin"]
     end
+
     User --> ENC
     TFT --> User
     Admin --> WEB
-    Internet <--> ESP
-    ESP <--> TFT
+    WEB <--> Network
+    Network <--> WIFI
+    WIFI <--> Internet
     ENC --> ESP
-    ESP <--> SENSOR
+    ESP <--> TFT
+    ESP <--> BME
     ESP --> DAC
-    WEB <--> ESP
-    DAC --> Analog[Saída analógica]
-    Analog --> BT[Transmissor Bluetooth externo]
+    DAC --> Analog["Saída analógica"]
+    Analog --> External["Transmissor Bluetooth externo / amplificador"]
