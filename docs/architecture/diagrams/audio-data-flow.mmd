@@ -7,8 +7,8 @@ flowchart LR
     STREAM --> BYTEBUF["Bounded byte ring buffer"]
     BYTEBUF --> DECODER["AudioDecoder"]
     DECODER -->|"PCM blocks + format metadata"| PCMBUF["Bounded PCM buffer"]
-    PCMBUF --> ENGINE
-    ENGINE --> OUTPUT["AudioOutput\nI2S configuration / DMA"]
+    PCMBUF --> OUTPUT["AudioOutput\nI2S configuration / DMA"]
+    ENGINE -. "coordinates format / lifecycle" .-> OUTPUT
     OUTPUT --> DAC["PCM5102A"]
     DAC --> ANALOG["Analog output"]
     ANALOG --> EXTERNAL["External Bluetooth transmitter / amplifier"]
