@@ -3,10 +3,17 @@
 #include "esp_lvgl_port.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "freertos/task.h"
 #include "lvgl.h"
+
+#include <inttypes.h>
+#include <stdio.h>
 
 static const char *TAG = "main_ui";
 static lv_display_t *s_display;
+static lv_obj_t *s_diagnostic_data;
+static main_ui_diagnostic_provider_t s_diagnostic_provider;
+static void *s_diagnostic_provider_context;
 
 extern const lv_font_t yz_font_liberation_sans_regular_16;
 extern const lv_font_t yz_font_liberation_sans_bold_20;
@@ -21,6 +28,43 @@ static void set_label_style(
     lv_obj_set_style_text_font(label, font, LV_PART_MAIN);
     lv_obj_set_style_text_color(label, color, LV_PART_MAIN);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+}
+
+static const char *last_event_name(ui_last_input_event_t event)
+{
+    switch (event) {
+    case UI_LAST_INPUT_EVENT_ROTATE_CW:
+        return "rotação direita";
+    case UI_LAST_INPUT_EVENT_ROTATE_CCW:
+        return "rotação esquerda";
+    case UI_LAST_INPUT_EVENT_BUTTON_PRESSED:
+        return "botão pressionado";
+    case UI_LAST_INPUT_EVENT_BUTTON_RELEASED:
+        return "botão liberado";
+    case UI_LAST_INPUT_EVENT_BUTTON_CLICK:
+        return "clique";
+    case UI_LAST_INPUT_EVENT_NONE:
+    default:
+        return "aguardando entrada";
+    }
+}
+
+static void update_diagnostic_data(const ui_diagnostic_state_t *state)
+{
+    char text[192];
+    snprintf(
+        text,
+        sizeof(text),
+        "Wi-Fi: não configurado\n"
+        "Reprodução: parada\n"
+        "Entrada: %s\n"
+        "CW:%" PRIu32 " CCW:%" PRIu32 " clique:%" PRIu32 " ovf:%" PRIu32,
+        last_event_name(state->last_event),
+        state->rotate_cw_count,
+        state->rotate_ccw_count,
+        state->button_click_count,
+        state->central_queue_overflow_count);
+    lv_label_set_text(s_diagnostic_data, text);
 }
 
 static esp_err_t create_main_screen(void)
@@ -73,7 +117,7 @@ static esp_err_t create_main_screen(void)
     lv_obj_align(state, LV_ALIGN_BOTTOM_MID, 0, -2);
 
     lv_obj_t *status_panel = lv_obj_create(screen);
-    lv_obj_set_size(status_panel, 304, 56);
+    lv_obj_set_size(status_panel, 304, 72);
     lv_obj_set_style_bg_color(status_panel, lv_color_hex(0x0B2436), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(status_panel, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_border_width(status_panel, 1, LV_PART_MAIN);
@@ -86,20 +130,48 @@ static esp_err_t create_main_screen(void)
     lv_label_set_text(
         status_data,
         "Wi-Fi: não configurado\n"
-        "Reprodução: parada");
+        "Reprodução: parada\n"
+        "Entrada: aguardando entrada\n"
+        "CW:0 CCW:0 clique:0 ovf:0");
     lv_obj_set_width(status_data, 288);
-    lv_obj_set_height(status_data, 54);
+    lv_obj_set_height(status_data, 70);
     set_label_style(
         status_data,
         &yz_font_dejavu_sans_bold_14,
         lv_color_hex(0xF4F8FC));
     lv_obj_set_style_text_line_space(status_data, 0, LV_PART_MAIN);
     lv_obj_align(status_data, LV_ALIGN_CENTER, 0, 0);
+    s_diagnostic_data = status_data;
 
     return ESP_OK;
 }
 
+static void diagnostic_task(void *context)
+{
+    (void)context;
+
+    while (true) {
+        ui_diagnostic_state_t state;
+        if (s_diagnostic_provider(
+                &state,
+                s_diagnostic_provider_context) == ESP_OK &&
+            lvgl_port_lock(100)) {
+            update_diagnostic_data(&state);
+            lvgl_port_unlock();
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
+
 esp_err_t main_ui_start(void *context)
+{
+    return main_ui_start_with_provider(context, NULL, NULL);
+}
+
+esp_err_t main_ui_start_with_provider(
+    void *context,
+    main_ui_diagnostic_provider_t provider,
+    void *provider_context)
 {
     display_platform_t *display = (display_platform_t *)context;
     if (display == NULL || display->io == NULL || display->panel == NULL) {
@@ -149,6 +221,19 @@ esp_err_t main_ui_start(void *context)
     esp_err_t err = create_main_screen();
     lvgl_port_unlock();
     if (err == ESP_OK) {
+        s_diagnostic_provider = provider;
+        s_diagnostic_provider_context = provider_context;
+        if (provider != NULL &&
+            xTaskCreate(
+                diagnostic_task,
+                "ui_diagnostic",
+                3072,
+                NULL,
+                4,
+                NULL) != pdPASS) {
+            ESP_LOGE(TAG, "diagnostic UI task creation failed");
+            return ESP_ERR_NO_MEM;
+        }
         ESP_LOGI(
             TAG,
             "main UI ready: %dx%d, partial DMA buffers=%d lines, RGB565 swap_bytes=true",

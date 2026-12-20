@@ -248,7 +248,7 @@ J1 ou LED para tentar corrigir uma falha de comunicação.
 
 ### 9.1 Organização
 
-Organização do projeto de bring-up e da prova de UI:
+Organização do hardware test de bring-up/prova e dos componentes promovidos:
 
 ```text
 hardware-tests/esp32s3-tft/
@@ -257,17 +257,18 @@ hardware-tests/esp32s3-tft/
 ├── main/
 │   ├── CMakeLists.txt
 │   ├── main.c
-│   ├── display_platform.c/.h
-│   ├── boot_splash.c/.h
-│   ├── main_ui.c/.h
-│   └── fonts/*.c
-└── idf_component.yml
+│   └── (consome components/)
+components/
+├── board_config/
+├── display_platform/
+└── ui/
 ```
 
 O projeto é autônomo, fácil de remover ou promover depois. O `build/`,
 `sdkconfig` e `managed_components/` são artefatos gerados e ignorados; o
 `dependencies.lock` é mantido para reprodutibilidade. O `build/` existente do
-`esp32s3-hello` não foi tratado como fonte.
+`esp32s3-hello` não foi tratado como fonte. A promoção para `components/` foi
+feita para que o firmware integrado e o hardware test usem os mesmos drivers.
 
 ### 9.2 Camadas
 
@@ -292,7 +293,7 @@ O projeto é autônomo, fácil de remover ou promover depois. O `build/`,
 
 ### 9.3 Ownership de LVGL na arquitetura integrada
 
-Na integração ao firmware principal, o componente UI será o único proprietário
+Na integração ao firmware principal, o componente UI é o único proprietário
 lógico do acesso a objetos e APIs LVGL. O Application Controller, drivers,
 Input Service e serviços de domínio não podem chamar LVGL nem atualizar widgets
 diretamente. Atualizações externas devem chegar à UI por mensagens/eventos ou
@@ -443,8 +444,8 @@ corrupção.
 
 ### Implementação da UI LVGL
 
-A branch `feature/issue-7-main-ui` mantém a inicialização do painel em
-`display_platform.c` e separa as responsabilidades:
+A implementação compartilhada mantém a inicialização do painel em
+`components/display_platform/display_platform.c` e separa as responsabilidades:
 
 - `boot_splash.c`: desenha o asset RGB565 validado e inicia a contagem de cinco
   segundos sem bloquear a tarefa principal durante a espera; a espera usa um
@@ -457,7 +458,7 @@ A branch `feature/issue-7-main-ui` mantém a inicialização do painel em
 - `main_ui.c`: usa dois buffers LVGL DMA parciais de 24 linhas, com
   `swap_bytes=true`. O `esp_lvgl_port` é o único proprietário do callback de
   flush depois da transição;
-- `main/fonts/`: contém subconjuntos 4 bpp de Liberation Sans Regular 16 px,
+- `components/ui/fonts/`: contém subconjuntos 4 bpp de Liberation Sans Regular 16 px,
   Bold 20 px, Bold Italic 18 px e DejaVu Sans Bold 14 px. Os subconjuntos
   incluem ASCII e os caracteres portugueses definidos no padrão.
 

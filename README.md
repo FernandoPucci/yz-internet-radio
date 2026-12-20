@@ -237,8 +237,7 @@ O projeto diferencia hardware e software validados, decisões aprovadas e itens 
 
 ### Pendências técnicas
 
-- Integrar display e primeiro encoder ao firmware principal na Issue #22, usando ESP-IDF 5.5.7.
-- Integrar display e primeiro encoder ao firmware principal.
+- Firmware integrado display + primeiro encoder compilando; validação física integrada pendente na Issue #22.
 - Validar Wi-Fi e conectividade no hardware integrado.
 - Definir e validar GPIOs e sinais I²S do PCM5102A.
 - Validar DAC, saída analógica e pipeline de áudio.
@@ -258,7 +257,7 @@ A sequência atual da Etapa 1 prioriza a arquitetura e a integração incrementa
 | Concluída | Validação isolada do primeiro encoder | [#9](https://github.com/FernandoPucci/yz-internet-radio/issues/9) |
 | Concluída | SDD geral e consolidação dos SDDs dos subsistemas | [#26](https://github.com/FernandoPucci/yz-internet-radio/issues/26) |
 | Decisão concluída | ESP-IDF como framework principal; híbrido condicional | [#1](https://github.com/FernandoPucci/yz-internet-radio/issues/1) |
-| Próxima | Fundação do firmware integrado: display + encoder | [#22](https://github.com/FernandoPucci/yz-internet-radio/issues/22) |
+| Em validação | Firmware integrado: display + encoder | [#22](https://github.com/FernandoPucci/yz-internet-radio/issues/22) |
 | Após #22 | Versionamento automático e exibição na Boot Splash | [#24](https://github.com/FernandoPucci/yz-internet-radio/issues/24) |
 
 **Acompanhe o trabalho:** [Issues abertas](https://github.com/FernandoPucci/yz-internet-radio/issues) · [Quadro do projeto](https://github.com/users/FernandoPucci/projects/5)

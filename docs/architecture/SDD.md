@@ -66,8 +66,8 @@ Uma implementação isolada VALIDATED não significa que o subsistema esteja int
 |---|---|---|
 | FR-01 | Reproduzir streams de rádio pela Internet | PROPOSED |
 | FR-02 | Entregar áudio estéreo digital ao PCM5102A por I²S | PROPOSED; DAC pendente de validação |
-| FR-03 | Apresentar estado do sistema e reprodução no TFT | PROPOSED; hardware TFT validado isoladamente |
-| FR-04 | Permitir interação pelo primeiro encoder HW-040 | VALIDATED isoladamente; integração pendente |
+| FR-03 | Apresentar estado do sistema e reprodução no TFT | PROVISIONAL; UI integrada em build, hardware integrado pendente |
+| FR-04 | Permitir interação pelo primeiro encoder HW-040 | VALIDATED isoladamente; caminho integrado em build, hardware pendente |
 | FR-05 | Gerenciar estações e favoritos | PROPOSED |
 | FR-06 | Disponibilizar painel Web administrativo | PROPOSED |
 | FR-07 | Ler temperatura, umidade e pressão via BME280 | PENDING |
@@ -230,7 +230,7 @@ Centraliza identificação da placa, GPIOs confirmados e parâmetros específico
 
 ### 7.2 Display Platform e UI
 
-- **Estado:** TFT validada isoladamente; integração pendente.
+- **Estado:** TFT validada isoladamente; integração de software compilada, validação física integrada pendente.
 - **SDD:** [subsystems/display/SDD.md](../subsystems/display/SDD.md).
 - **Hardware test:** [esp32s3-tft](../../hardware-tests/esp32s3-tft/).
 
@@ -242,7 +242,7 @@ A Splash deve manter o contrato validado: exibição mínima aproximada de cinco
 
 ### 7.3 Encoder / Input Service
 
-- **Estado:** primeiro HW-040 VALIDATED isoladamente; integração pendente.
+- **Estado:** primeiro HW-040 VALIDATED isoladamente; Input Service e Application Controller compilados, validação física integrada pendente.
 - **SDD:** [subsystems/encoder/SDD.md](../subsystems/encoder/SDD.md).
 - **Hardware test:** [esp32s3-encoder](../../hardware-tests/esp32s3-encoder/).
 - **Issue #9:** concluída.
@@ -262,6 +262,7 @@ O Application Controller é o único ponto de entrada para comandos originados n
 - A fila central é criada e destruída pelo Application Controller; consumidores não a recriam nem mantêm filas concorrentes de aplicação.
 - O Input Service traduz eventos do driver para eventos de aplicação. A fila privada de 16 posições já existente no driver do encoder permanece interna ao driver/adaptador e não substitui a fila central.
 - Application Controller consome eventos, executa casos de uso e atualiza o estado agregado da aplicação.
+- A implementação atual usa uma fila central de 32 eventos, publicação sem bloqueio indefinido e contador explícito de overflow; eventos excedentes são registrados e retornam erro ao produtor.
 - UI e WebAdmin recebem projeções/snapshots de estado e notificações por interfaces de apresentação; não leem diretamente estruturas internas de serviços.
 - Produtores não devem bloquear indefinidamente ao publicar. Política de capacidade, prioridade, descarte/coalescência e métricas de overflow deve ser definida na implementação da fila e documentada. Eventos de controle não podem ser silenciosamente perdidos.
 - A fila central não é um canal para transportar blocos PCM ou payloads de stream. Dados volumosos usam buffers/ring buffers próprios do subsistema responsável.
@@ -379,15 +380,14 @@ O identificador de produção deriva dos sete primeiros caracteres do SHA do com
 ## 9. Inicialização, readiness e falhas
 
 1. Boot ESP32-S3 e runtime ESP-IDF.
-2. Disponibilizar identidade de build e carregar configuração local.
-3. Inicializar Display Platform e iniciar Boot Splash.
-4. Inicializar UI e o mecanismo de ownership LVGL.
-5. Criar Application Controller e sua fila central.
-6. Inicializar Encoder Driver/Input Service e encaminhar eventos.
-7. Iniciar WiFiService, SensorManager, ConfigManager e demais serviços de forma independente quando disponíveis.
-8. Inicializar serviços de estação, áudio e WebAdmin conforme dependências e configuração.
+2. Inicializar Display Platform e configurar a orientação validada.
+3. Criar Application Controller e sua fila central.
+4. Inicializar Encoder Driver/Input Service e encaminhar eventos.
+5. Desenhar a Boot Splash e iniciar sua tarefa de duração mínima.
+6. Durante a Splash, manter o caminho de entrada e o estado da aplicação ativos.
+7. Após o tempo mínimo, criar a UI LVGL uma única vez e iniciar o diagnóstico por snapshots da aplicação.
+8. Iniciar WiFiService, SensorManager, ConfigManager e demais serviços de forma independente quando disponíveis.
 9. Cada subsistema publica readiness e falhas por contrato.
-10. Application Controller atualiza o estado agregado; UI transita da Splash para a interface principal após o tempo mínimo e readiness visual.
 
 Wi-Fi, BME280, áudio e WebAdmin não são pré-requisitos para a UI local estar disponível. Falhas devem ser representadas como estados degradados/indisponíveis e permitir recuperação sem reinicialização global quando tecnicamente possível.
 
@@ -459,7 +459,7 @@ WebAdmin exige autenticação administrativa. Senhas não podem ser armazenadas 
 
 | ID | Item | Estado | Próxima ação |
 |---|---|---|---|
-| P-01 | Firmware integrado display + encoder | PENDING | Issue #22 |
+| P-01 | Validação física do firmware integrado display + encoder | PENDING | Flash/monitor e teste de bancada da Issue #22 |
 | P-02 | Wi-Fi e provisionamento | PENDING | Hardware test/SDD Wi-Fi |
 | P-03 | PCM5102A, pinagem e saída I²S | PENDING | Hardware test de áudio |
 | P-04 | Decoder, codecs e transporte de stream | PENDING | Pesquisa, PoC e SDD de áudio |
@@ -474,7 +474,7 @@ Os SDDs específicos futuros devem seguir este contrato e detalhar APIs, estados
 
 ## 15. Sequência de implementação
 
-1. **Issue #22:** fundação do firmware integrado e integração display + encoder.
+1. **Issue #22:** validação física do firmware integrado display + encoder.
 2. **Issue #24:** versionamento automático e exibição na Boot Splash.
 3. **Wi-Fi:** SDD e validação de conectividade no hardware integrado.
 4. **BME280:** SDD, interface/pinagem e validação isolada.
@@ -499,3 +499,4 @@ A ordem detalhada pode ser ajustada por Issues, mas nenhuma etapa pode violar os
 |---|---|
 | 20/12/2026 | Primeira versão do SDD geral, com visão do produto, camadas e diagramas. |
 | 20/12/2026 | Revisão arquitetural: contratos de dependência, Application Controller, fila central, ownership LVGL, separação do pipeline de áudio, WiFiService, BME280, estrutura de componentes compartilhados e baseline ESP-IDF 5.5.7 formalizados. |
+| 20/12/2026 | Firmware integrado compilado com Display Platform, UI, Encoder Driver, Input Service e Application Controller; validação física integrada permanece pendente. |

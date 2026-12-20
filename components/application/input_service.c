@@ -1,0 +1,190 @@
+#include "input_service.h"
+
+#include "esp_check.h"
+#include "esp_log.h"
+#include "freertos/task.h"
+
+#include <stdlib.h>
+
+static const char *TAG = "input_service";
+
+struct input_service {
+    encoder_driver_t *encoder;
+    application_controller_t *controller;
+    input_service_config_t config;
+    TaskHandle_t task;
+    volatile bool running;
+};
+
+static bool translate_event(
+    const encoder_event_t *source,
+    application_event_t *target)
+{
+    target->origin = APPLICATION_EVENT_ORIGIN_ENCODER_1;
+    target->payload.value = 0;
+    target->timestamp_us = source->timestamp_us;
+
+    switch (source->type) {
+    case ENCODER_EVENT_ROTATE_CW:
+        target->type = APPLICATION_EVENT_INPUT_ROTATE_CW;
+        target->payload.value = 1;
+        return true;
+    case ENCODER_EVENT_ROTATE_CCW:
+        target->type = APPLICATION_EVENT_INPUT_ROTATE_CCW;
+        target->payload.value = -1;
+        return true;
+    case ENCODER_EVENT_BUTTON_PRESSED:
+        target->type = APPLICATION_EVENT_INPUT_BUTTON_PRESSED;
+        return true;
+    case ENCODER_EVENT_BUTTON_RELEASED:
+        target->type = APPLICATION_EVENT_INPUT_BUTTON_RELEASED;
+        return true;
+    case ENCODER_EVENT_BUTTON_CLICK:
+        target->type = APPLICATION_EVENT_INPUT_BUTTON_CLICK;
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void input_task(void *context)
+{
+    input_service_t *service = (input_service_t *)context;
+    encoder_event_t encoder_event;
+    application_event_t application_event;
+
+    ESP_LOGI(TAG, "input service task started");
+
+    while (service->running) {
+        if (encoder_driver_get_event(
+                service->encoder,
+                &encoder_event,
+                service->config.receive_timeout_ticks) != ESP_OK) {
+            continue;
+        }
+
+        if (!translate_event(&encoder_event, &application_event)) {
+            ESP_LOGW(TAG, "unknown encoder event ignored");
+            continue;
+        }
+
+        /*
+         * The controller owns the central queue. A full queue is reported by
+         * application_controller_publish() and never causes an indefinite
+         * block in the encoder acquisition path.
+         */
+        application_controller_publish(
+            service->controller,
+            &application_event);
+    }
+
+    service->task = NULL;
+    vTaskDelete(NULL);
+}
+
+void input_service_config_default(input_service_config_t *config)
+{
+    if (config == NULL) {
+        return;
+    }
+
+    *config = (input_service_config_t) {
+        .task_stack_size = INPUT_SERVICE_DEFAULT_TASK_STACK_SIZE,
+        .task_priority = INPUT_SERVICE_DEFAULT_TASK_PRIORITY,
+        .receive_timeout_ticks =
+            INPUT_SERVICE_DEFAULT_RECEIVE_TIMEOUT_TICKS,
+    };
+}
+
+esp_err_t input_service_create(
+    input_service_t **service,
+    encoder_driver_t *encoder,
+    application_controller_t *controller,
+    const input_service_config_t *config)
+{
+    ESP_RETURN_ON_FALSE(
+        service != NULL && encoder != NULL &&
+            controller != NULL && config != NULL,
+        ESP_ERR_INVALID_ARG,
+        TAG,
+        "invalid input service arguments");
+    ESP_RETURN_ON_FALSE(
+        config->task_stack_size > 0,
+        ESP_ERR_INVALID_ARG,
+        TAG,
+        "invalid input service stack size");
+
+    input_service_t *created = calloc(1, sizeof(*created));
+    ESP_RETURN_ON_FALSE(
+        created != NULL,
+        ESP_ERR_NO_MEM,
+        TAG,
+        "input service allocation failed");
+
+    created->encoder = encoder;
+    created->controller = controller;
+    created->config = *config;
+    *service = created;
+    return ESP_OK;
+}
+
+esp_err_t input_service_start(input_service_t *service)
+{
+    ESP_RETURN_ON_FALSE(
+        service != NULL && service->encoder != NULL &&
+            service->controller != NULL,
+        ESP_ERR_INVALID_STATE,
+        TAG,
+        "input service is not initialized");
+    ESP_RETURN_ON_FALSE(
+        !service->running && service->task == NULL,
+        ESP_ERR_INVALID_STATE,
+        TAG,
+        "input service already running");
+
+    service->running = true;
+    if (xTaskCreate(
+            input_task,
+            "input_service",
+            service->config.task_stack_size,
+            service,
+            service->config.task_priority,
+            &service->task) != pdPASS) {
+        service->running = false;
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+esp_err_t input_service_stop(input_service_t *service)
+{
+    ESP_RETURN_ON_FALSE(
+        service != NULL,
+        ESP_ERR_INVALID_ARG,
+        TAG,
+        "input service is null");
+
+    service->running = false;
+    if (service->task != NULL) {
+        vTaskDelete(service->task);
+        service->task = NULL;
+    }
+    return ESP_OK;
+}
+
+esp_err_t input_service_destroy(input_service_t *service)
+{
+    ESP_RETURN_ON_FALSE(
+        service != NULL,
+        ESP_ERR_INVALID_ARG,
+        TAG,
+        "input service is null");
+
+    ESP_RETURN_ON_ERROR(
+        input_service_stop(service),
+        TAG,
+        "input service stop failed");
+    free(service);
+    return ESP_OK;
+}
+
