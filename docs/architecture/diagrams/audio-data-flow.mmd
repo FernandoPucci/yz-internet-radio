@@ -1,0 +1,11 @@
+flowchart LR
+    A[StationManager URL] --> B[Wi-Fi]
+    B --> C[HTTP / HTTPS Client]
+    C --> D[Headers, redirects and ICY parser]
+    D --> E[Network Input Buffer]
+    E --> F[Audio Decoder]
+    F --> G[PCM Buffer / Format]
+    G --> H[I²S TX + DMA]
+    H --> I[PCM5102A]
+    I --> J[Analog Output]
+    J --> K[External Bluetooth Transmitter / Amplifier]
