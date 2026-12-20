@@ -1,7 +1,7 @@
 # SDD — ConfigManager
 
 - **Projeto:** YZ INTERNET RÁDIO
-- **Estado:** VALIDATED para persistência e capacidade; proteção criptográfica de produção pendente
+- **Estado:** VALIDATED para persistência, capacidade e recuperação; proteção criptográfica de produção pendente
 - **Baseline:** ESP-IDF 5.5.7 / ESP32-S3-WROOM-1 N16R8
 - **Componente:** `components/config_manager`
 
@@ -174,7 +174,9 @@ O teste `hardware-tests/esp32s3-config` foi executado no ESP32-S3-WROOM-1 com:
 - `generation=1034` antes e `generation=2034` depois das atualizações;
 - zero erros de gravação e nenhum stack overflow.
 
-A recuperação por CRC/schema permanece coberta pelo caminho de validação e
-deve ser exercitada novamente quando houver infraestrutura de fault injection
-de NVS. A proteção criptográfica contra leitura física da Flash continua sendo
-uma etapa de produção separada.
+O harness foi executado no ESP32-S3-WROOM-1 com desligamento/religamento físico,
+recuperação de oito perfis, substituição deliberada do snapshot mais recente e
+fallback para a geração 9, seguido de 1000 atualizações até a geração 1009.
+Como a placa reporta `ESP_RST_USB` ao reconectar, a remoção física da
+alimentação foi confirmada pelo operador. A proteção criptográfica contra
+leitura física da Flash continua sendo uma etapa de produção separada.
