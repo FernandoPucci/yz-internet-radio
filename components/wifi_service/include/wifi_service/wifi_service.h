@@ -10,8 +10,6 @@
 #define WIFI_SERVICE_MAX_PROFILES 8U
 #define WIFI_SERVICE_SSID_MAX_LEN 32U
 #define WIFI_SERVICE_PASSWORD_MAX_LEN 63U
-#define WIFI_SERVICE_SOFTAP_CHANNEL_MIN 1U
-#define WIFI_SERVICE_SOFTAP_CHANNEL_MAX 14U
 #define WIFI_SERVICE_SOFTAP_MAX_CONNECTIONS_MIN 1U
 #define WIFI_SERVICE_SOFTAP_MAX_CONNECTIONS_MAX 10U
 
@@ -169,6 +167,11 @@ typedef struct {
     uint32_t command_queue_overflow_count;
     uint32_t internal_event_overflow_count;
     uint32_t coalesced_event_count;
+    bool critical_event_fallback_overflow;
+    uint32_t critical_event_fallback_overflow_count;
+    wifi_service_event_type_t critical_event_last_type;
+    uint64_t critical_event_last_sequence;
+    uint16_t critical_event_last_driver_reason;
     int64_t state_changed_timestamp_us;
 } wifi_service_status_t;
 
@@ -176,8 +179,9 @@ typedef struct {
  * SoftAP configuration validation:
  * - ssid_len: 1..WIFI_SERVICE_SSID_MAX_LEN;
  * - password_len: 0 for OPEN, 8..WIFI_SERVICE_PASSWORD_MAX_LEN for WPA2_PSK;
- * - channel: WIFI_SERVICE_SOFTAP_CHANNEL_MIN..
- *   WIFI_SERVICE_SOFTAP_CHANNEL_MAX;
+ * - channel: nonzero and valid for the regulatory domain currently configured
+ *   in ESP-IDF. The service does not select a country, regulatory domain or
+ *   universal channel range;
  * - max_connections: WIFI_SERVICE_SOFTAP_MAX_CONNECTIONS_MIN..
  *   WIFI_SERVICE_SOFTAP_MAX_CONNECTIONS_MAX.
  *
@@ -235,19 +239,25 @@ typedef struct {
     void *event_sink_context;
 } wifi_service_config_t;
 
+/*
+ * config_default() is a no-op when config is NULL.
+ *
+ * create() requires service and config to be non-NULL. *service must be NULL;
+ * otherwise it returns ESP_ERR_INVALID_STATE. It returns ESP_ERR_INVALID_ARG
+ * for invalid configuration values and ESP_ERR_NO_MEM on allocation failure.
+ * On success it writes the new handle and does not initialize or start the
+ * ESP-IDF Wi-Fi driver.
+ */
 void wifi_service_config_default(wifi_service_config_t *config);
 
-/*
- * create() allocates the opaque context only. It does not initialize or
- * start the ESP-IDF Wi-Fi driver.
- */
 esp_err_t wifi_service_create(
     wifi_service_t **service,
     const wifi_service_config_t *config);
 
 /*
- * initialize() prepares service-owned resources and handlers. It does not
- * wait for a connection. start() is required before asynchronous operations.
+ * initialize() and start() require a non-NULL service. They return
+ * ESP_ERR_INVALID_ARG for NULL and ESP_ERR_INVALID_STATE for an invalid
+ * lifecycle transition. They do not wait for a connection.
  */
 esp_err_t wifi_service_initialize(wifi_service_t *service);
 esp_err_t wifi_service_start(wifi_service_t *service);
@@ -276,9 +286,17 @@ esp_err_t wifi_service_request_profile_change(
     uint32_t profile_id);
 
 /*
- * start_softap() copies config before returning. It rejects invalid lengths,
- * security/password combinations, channel values and client limits. The
- * caller retains ownership of its input buffer and may clear it after return.
+ * start_softap() requires a non-NULL service and config. NULL arguments return
+ * ESP_ERR_INVALID_ARG. It returns ESP_ERR_INVALID_STATE when the service is
+ * not started or cannot enter a SoftAP transition, ESP_ERR_INVALID_SIZE for
+ * invalid SSID/password lengths, ESP_ERR_INVALID_ARG for invalid security,
+ * channel or client-limit combinations, ESP_ERR_NOT_SUPPORTED for an
+ * unsupported security type, and ESP_ERR_TIMEOUT when the command queue is
+ * full. The channel is validated against the active ESP-IDF regulatory
+ * configuration; this API does not configure a region.
+ *
+ * The function copies config before returning. The caller retains ownership
+ * of its input buffer and may clear it after return.
  */
 esp_err_t wifi_service_start_softap(
     wifi_service_t *service,
@@ -286,6 +304,10 @@ esp_err_t wifi_service_start_softap(
 esp_err_t wifi_service_stop_softap(wifi_service_t *service);
 
 /*
+ * Getters require non-NULL service and output pointers. NULL arguments return
+ * ESP_ERR_INVALID_ARG; an uninitialized/deinitialized service returns
+ * ESP_ERR_INVALID_STATE.
+ *
  * Getters are thread-safe and return value snapshots copied while holding
  * the service state lock. Each individual snapshot is internally consistent.
  * A status snapshot and a network-info snapshot obtained by two separate
@@ -310,6 +332,7 @@ esp_err_t wifi_service_get_network_info(
  * If capacity is insufficient, *count receives the required capacity and the
  * function returns ESP_ERR_INVALID_SIZE without partially filling profiles.
  * SSIDs are raw byte sequences and are never NUL-terminated by contract.
+ * An uninitialized/deinitialized service returns ESP_ERR_INVALID_STATE.
  */
 esp_err_t wifi_service_get_profiles(
     wifi_service_t *service,

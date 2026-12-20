@@ -291,6 +291,10 @@ possuem política de fallback e métricas de overflow. O schema atual do
 ConfigManager permanece inalterado, todos os perfis persistidos são elegíveis
 e SoftAP usa configuração runtime sem persistência própria.
 
+O canal do SoftAP é validado conforme o domínio regulatório efetivamente
+configurado no ESP-IDF. O WiFiService não escolhe país, região, domínio
+regulatório ou uma faixa universal de canais.
+
 ### 7.6 Arquitetura de áudio
 
 - **Estado:** PROPOSED; PCM5102A e caminho de áudio pendentes de validação.

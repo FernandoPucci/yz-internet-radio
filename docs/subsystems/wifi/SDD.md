@@ -93,6 +93,62 @@ necessária em `count` e não copia parcialmente os dados.
 O WiFiService não adiciona, remove, atualiza ou invalida perfis
 automaticamente.
 
+## 5.1 Validação de argumentos e erros
+
+As APIs não aceitam ponteiros obrigatórios nulos:
+
+| API | Argumentos inválidos ou nulos | Outros erros contratuais |
+|---|---|---|
+| `wifi_service_config_default()` | ponteiro nulo: no-op, pois a função não retorna erro | — |
+| `wifi_service_create()` | `service`/`config` nulos: `ESP_ERR_INVALID_ARG`; `*service` já preenchido: `ESP_ERR_INVALID_STATE` | configuração inválida: `ESP_ERR_INVALID_ARG`; alocação: `ESP_ERR_NO_MEM` |
+| `initialize()` / `start()` | serviço nulo: `ESP_ERR_INVALID_ARG` | transição de lifecycle inválida: `ESP_ERR_INVALID_STATE` |
+| `stop()` / `deinitialize()` / `destroy()` | serviço nulo: `ESP_ERR_INVALID_ARG` | timeout cooperativo: `ESP_ERR_TIMEOUT`; transição inválida: `ESP_ERR_INVALID_STATE` |
+| `connect()` / `disconnect()` | serviço nulo: `ESP_ERR_INVALID_ARG` | serviço não iniciado: `ESP_ERR_INVALID_STATE`; fila cheia: `ESP_ERR_TIMEOUT` |
+| `request_profile_change()` | serviço nulo ou `profile_id == 0`: `ESP_ERR_INVALID_ARG` | serviço não iniciado: `ESP_ERR_INVALID_STATE`; fila cheia: `ESP_ERR_TIMEOUT` |
+| `get_status()` / `get_network_info()` | serviço ou saída nulos: `ESP_ERR_INVALID_ARG` | serviço não inicializado: `ESP_ERR_INVALID_STATE` |
+| `get_profiles()` | serviço/count nulos: `ESP_ERR_INVALID_ARG`; `capacity > 0` com `profiles == NULL`: `ESP_ERR_INVALID_ARG` | capacidade insuficiente: `ESP_ERR_INVALID_SIZE`; serviço não inicializado: `ESP_ERR_INVALID_STATE` |
+| `start_softap()` | serviço/config nulos: `ESP_ERR_INVALID_ARG` | validação abaixo, estado inválido ou fila cheia |
+
+Para `get_profiles()`, `capacity == 0` é uma consulta de tamanho. Nesse caso
+`profiles` pode ser `NULL` ou não; o ponteiro é ignorado. `count` continua
+obrigatório. Com capacidade insuficiente, nenhum item é parcialmente copiado.
+
+Na configuração recebida por `wifi_service_create()`:
+
+- `task_stack_size`, `command_queue_length`,
+  `internal_event_queue_length`, `cooperative_stop_timeout_ms`,
+  `initial_backoff_ms`, `maximum_backoff_ms`, `scan_timeout_ms` e
+  `profile_attempt_timeout_ms` devem ser maiores que zero;
+- `maximum_backoff_ms` deve ser maior ou igual a `initial_backoff_ms`;
+- `maximum_attempts_per_profile` deve ser maior que zero;
+- `event_sink` pode ser `NULL`; nesse caso nenhum evento é entregue;
+- `event_sink_context` é ignorado quando `event_sink` é `NULL`;
+- qualquer violação retorna `ESP_ERR_INVALID_ARG`.
+
+Os getters não usam filas e retornam snapshots protegidos pelo lock de estado.
+Falhas de fila não impedem a consulta do status latched do serviço.
+
+## 5.2 Limites de configuração SoftAP
+
+- SSID: entre 1 e 32 bytes, sem NUL obrigatório;
+- segurança aberta: senha com tamanho zero;
+- WPA2-PSK: senha entre 8 e 63 bytes;
+- tipo de segurança desconhecido: `ESP_ERR_NOT_SUPPORTED`;
+- combinação de segurança e senha inválida: `ESP_ERR_INVALID_ARG` ou
+  `ESP_ERR_INVALID_SIZE`, conforme o limite violado;
+- `channel == 0`: `ESP_ERR_INVALID_ARG`;
+- canal diferente de zero: validado contra o domínio regulatório atualmente
+  configurado no ESP-IDF;
+- o WiFiService não configura país, região, domínio regulatório ou faixa
+  universal de canais;
+- canal rejeitado pela configuração regulatória ativa:
+  `ESP_ERR_INVALID_ARG`;
+- `max_connections` deve estar entre 1 e 10; fora desse limite:
+  `ESP_ERR_INVALID_ARG`.
+
+O intervalo numérico efetivamente disponível para canais é responsabilidade da
+configuração regulatória ativa do ESP-IDF e não é presumido por este contrato.
+
 ## 6. Estados
 
 ### 6.1 Estado de conectividade
@@ -206,6 +262,26 @@ um overflow crítico não recuperável, preserva o último motivo disponível,
 desabilita novas transições otimistas e publica/retém `ERROR`; essa condição
 não é silenciosa e impede que o serviço declare conectividade sem processar o
 evento crítico.
+
+O estado latched é armazenado diretamente no contexto protegido do serviço,
+independentemente da disponibilidade das filas:
+
+- `critical_event_fallback_overflow = true`;
+- `critical_event_fallback_overflow_count` é incrementado;
+- o último tipo, número de sequência e motivo bruto do driver são preservados;
+- `last_error` assume `ESP_ERR_NO_MEM`;
+- `state` assume `ERROR`;
+- `interface_operational` e `ipv4_ready` assumem `false`;
+- `last_disconnect_reason` é preservado quando o evento forneceu motivo
+  normalizado.
+
+`wifi_service_get_status()` continua capaz de consultar esse diagnóstico
+latched mesmo com as filas cheias. O event sink recebe `ERROR` somente como
+melhor esforço; o status é a fonte autoritativa. Enquanto o latch estiver
+ativo, `start()` e comandos de conectividade retornam
+`ESP_ERR_INVALID_STATE`, impedindo declarações otimistas. O latch só é
+removido ao destruir o contexto e criar/inicializar um novo serviço; `stop()`
+e restart não o apagam.
 
 Os contadores de overflow e coalescência fazem parte do diagnóstico público.
 
