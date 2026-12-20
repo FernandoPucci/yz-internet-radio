@@ -27,8 +27,10 @@ flowchart TB
       BOARD["Board Configuration"]
     end
 
-    UI -->|"commands / state"| APP
-    WEB -->|"authenticated commands / state"| APP
+    UI -->|"commands"| APP
+    APP -->|"view state / events"| UI
+    WEB -->|"authenticated commands"| APP
+    APP -->|"authorized state / events"| WEB
     ENC -->|"private driver queue"| INPUT
     INPUT -->|"typed input events"| APP
     WIFI --> NET
