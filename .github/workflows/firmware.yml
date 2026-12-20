@@ -24,6 +24,7 @@ permissions:
 jobs:
   build:
     name: ESP-IDF 5.5.7 / ESP32-S3
+    # Closed PRs are built only after an actual merge.
     if: >-
       github.event_name != 'pull_request' ||
       github.event.action != 'closed' ||
@@ -39,7 +40,7 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.event.pull_request.merge_commit_sha || github.sha }}
 
-      - name: Validate checkout identity and report merge metadata
+      - name: Validate checkout identity and expose merge metadata
         shell: bash
         env:
           PR_MERGED: ${{ github.event.pull_request.merged }}
@@ -57,6 +58,8 @@ jobs:
             test -n "$PR_MERGE_SHA"
             test -n "$PR_MERGED_AT"
             test "$CHECKED_OUT_SHA" = "$PR_MERGE_SHA"
+            echo "YZ_FIRMWARE_VERSION_COMMIT_SHA=$PR_MERGE_SHA" >> "$GITHUB_ENV"
+            echo "YZ_FIRMWARE_VERSION_MERGED_AT=$PR_MERGED_AT" >> "$GITHUB_ENV"
             echo "Merged PR timestamp (UTC source): $PR_MERGED_AT"
           fi
 
@@ -74,7 +77,7 @@ jobs:
           set -euo pipefail
           MANIFEST="firmware/build/esp-idf/firmware_version/generated/firmware_version.manifest.json"
           test -s "$MANIFEST"
-          python3 - "$MANIFEST" "$YZ_FIRMWARE_SOURCE_COMMIT" <<'PY'
+          python3 - "$MANIFEST" "$YZ_FIRMWARE_SOURCE_COMMIT" "$GITHUB_EVENT_NAME" "$GITHUB_EVENT_ACTION" <<'PY'
           import json
           import re
           import sys
@@ -82,6 +85,7 @@ jobs:
 
           manifest = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
           expected_commit = sys.argv[2].lower()
+          event_name, event_action = sys.argv[3:5]
           identifier = manifest.get("identifier", "")
           source_commit = manifest.get("source_commit", "").lower()
 
@@ -92,6 +96,17 @@ jobs:
               )
           if not re.fullmatch(r"[0-9a-f]{7}-[0-9]{8}-[0-9]{9}", identifier):
               raise SystemExit(f"Invalid firmware identifier: {identifier!r}")
+
+          is_merged_pr = event_name == "pull_request" and event_action == "closed" and bool(manifest.get("merged_at"))
+          if is_merged_pr:
+              if manifest.get("mode") != "github-actions-official" or manifest.get("official") is not True:
+                  raise SystemExit("Merged PR build did not produce an official version manifest")
+              if manifest.get("timestamp_source") != "github.pull_request.merged_at":
+                  raise SystemExit("Official timestamp source is not pull_request.merged_at")
+          else:
+              if manifest.get("mode") != "github-actions-validation" or manifest.get("official") is not False:
+                  raise SystemExit("Non-merge CI build must remain validation-only")
+
           print(json.dumps(manifest, indent=2, ensure_ascii=False))
           PY
 
