@@ -6,15 +6,20 @@ como firmware de produção.
 
 O teste:
 
-1. inicializa o ConfigManager e cria oito perfis no limite do modelo;
-2. grava uma fase de teste na NVS padrão e interrompe o programa;
-3. aguarda o operador desligar e religar fisicamente a placa;
-4. confirma a recuperação dos oito perfis após o power cycle;
-5. fecha e reabre o ConfigManager sem apagar a NVS;
-6. substitui o snapshot mais recente por um registro inválido e confirma o
+1. inicializa o ConfigManager e confirma defaults com NVS vazia;
+2. executa inclusão e consulta de perfil;
+3. fecha/reabre o ConfigManager e confirma a consulta persistida;
+4. atualiza o perfil, fecha/reabre e confirma os novos dados;
+5. remove um perfil, fecha/reabre e confirma que ele não reaparece;
+6. reinsere o perfil para restaurar oito perfis no limite do modelo;
+7. grava uma fase de teste na NVS padrão e interrompe o programa;
+8. aguarda o operador desligar e religar fisicamente a placa;
+9. confirma a recuperação dos oito perfis após o power cycle;
+10. fecha e reabre o ConfigManager sem apagar a NVS;
+11. substitui o snapshot mais recente por um registro inválido e confirma o
    fallback para o snapshot anterior;
-7. atualiza snapshots alternadamente por 1000 iterações;
-8. consulta estatísticas da partição `config` e valida geração, contagem e
+12. atualiza snapshots alternadamente por 1000 iterações;
+13. consulta estatísticas da partição `config` e valida geração, contagem e
    estado do storage.
 
 O fault injection substitui deliberadamente o blob mais recente depois de um

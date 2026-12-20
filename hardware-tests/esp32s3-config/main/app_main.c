@@ -156,6 +156,149 @@ static void make_profile(
     profile->hidden = (index % 2U) != 0U;
 }
 
+static bool profile_view_matches(
+    const config_manager_wifi_profile_view_t *view,
+    uint32_t profile_id,
+    const config_manager_wifi_profile_input_t *expected)
+{
+    return view->profile_id == profile_id &&
+           view->ssid_len == expected->ssid_len &&
+           memcmp(view->ssid, expected->ssid, expected->ssid_len) == 0 &&
+           view->priority == expected->priority &&
+           view->security_type == expected->security_type &&
+           view->hidden == expected->hidden;
+}
+
+static esp_err_t verify_profile_view(
+    uint32_t profile_id,
+    const config_manager_wifi_profile_input_t *expected)
+{
+    config_manager_wifi_profile_view_t view;
+    esp_err_t err = config_manager_get_wifi_profile(profile_id, &view);
+    if (err != ESP_OK) {
+        return err;
+    }
+    return profile_view_matches(&view, profile_id, expected)
+               ? ESP_OK
+               : ESP_ERR_INVALID_STATE;
+}
+
+static esp_err_t verify_empty_defaults(void)
+{
+    config_manager_status_t status;
+    config_manager_wifi_profile_view_t profiles[
+        CONFIG_MANAGER_MAX_WIFI_PROFILES];
+    size_t count = 0U;
+    esp_err_t err = config_manager_get_wifi_profiles(
+        profiles,
+        CONFIG_MANAGER_MAX_WIFI_PROFILES,
+        &count);
+    if (err != ESP_OK || count != 0U) {
+        return err == ESP_OK ? ESP_ERR_INVALID_STATE : err;
+    }
+    err = config_manager_get_status(&status);
+    if (err != ESP_OK || status.wifi_profile_count != 0U ||
+        status.generation != 1U) {
+        return err == ESP_OK ? ESP_ERR_INVALID_STATE : err;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t run_crud_persistence_test(
+    config_manager_wifi_profile_view_t *profiles,
+    size_t *count)
+{
+    config_manager_wifi_profile_input_t profile;
+    uint32_t first_profile_id = 0U;
+    uint32_t last_profile_id = 0U;
+    esp_err_t err;
+
+    err = verify_empty_defaults();
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    make_profile(&profile, 0U);
+    err = config_manager_add_wifi_profile(&profile, &first_profile_id);
+    if (err != ESP_OK ||
+        verify_profile_view(first_profile_id, &profile) != ESP_OK) {
+        return err == ESP_OK ? ESP_ERR_INVALID_STATE : err;
+    }
+
+    err = config_manager_deinit();
+    if (err == ESP_OK) {
+        err = config_manager_init();
+    }
+    if (err != ESP_OK ||
+        verify_profile_view(first_profile_id, &profile) != ESP_OK) {
+        return err == ESP_OK ? ESP_ERR_INVALID_STATE : err;
+    }
+
+    make_profile(&profile, 20U);
+    err = config_manager_update_wifi_profile(first_profile_id, &profile);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = config_manager_deinit();
+    if (err == ESP_OK) {
+        err = config_manager_init();
+    }
+    if (err != ESP_OK ||
+        verify_profile_view(first_profile_id, &profile) != ESP_OK) {
+        return err == ESP_OK ? ESP_ERR_INVALID_STATE : err;
+    }
+
+    for (uint8_t i = 1U; i < CONFIG_MANAGER_MAX_WIFI_PROFILES; ++i) {
+        uint32_t profile_id = 0U;
+        make_profile(&profile, i);
+        err = config_manager_add_wifi_profile(&profile, &profile_id);
+        if (err != ESP_OK) {
+            return err;
+        }
+        last_profile_id = profile_id;
+    }
+
+    if (last_profile_id == 0U) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    err = config_manager_remove_wifi_profile(last_profile_id);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = config_manager_deinit();
+    if (err == ESP_OK) {
+        err = config_manager_init();
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = config_manager_get_wifi_profiles(
+        profiles,
+        CONFIG_MANAGER_MAX_WIFI_PROFILES,
+        count);
+    if (err != ESP_OK || *count != CONFIG_MANAGER_MAX_WIFI_PROFILES - 1U ||
+        config_manager_get_wifi_profile(
+            last_profile_id,
+            &profiles[0]) != ESP_ERR_NOT_FOUND) {
+        return err == ESP_OK ? ESP_ERR_INVALID_STATE : err;
+    }
+
+    make_profile(&profile, 30U);
+    err = config_manager_add_wifi_profile(&profile, &last_profile_id);
+    if (err != ESP_OK ||
+        verify_profile_view(last_profile_id, &profile) != ESP_OK) {
+        return err == ESP_OK ? ESP_ERR_INVALID_STATE : err;
+    }
+    err = config_manager_get_wifi_profiles(
+        profiles,
+        CONFIG_MANAGER_MAX_WIFI_PROFILES,
+        count);
+    return err == ESP_OK &&
+                   *count == CONFIG_MANAGER_MAX_WIFI_PROFILES
+               ? ESP_OK
+               : (err == ESP_OK ? ESP_ERR_INVALID_STATE : err);
+}
+
 void app_main(void)
 {
     esp_err_t err = nvs_flash_init();
@@ -201,25 +344,17 @@ void app_main(void)
     }
 
     if (count == 0U) {
-        for (uint8_t i = 0U; i < CONFIG_MANAGER_MAX_WIFI_PROFILES; ++i) {
-            config_manager_wifi_profile_input_t input;
-            uint32_t profile_id = 0U;
-            make_profile(&input, i);
-            err = config_manager_add_wifi_profile(&input, &profile_id);
-            if (err != ESP_OK) {
-                ESP_LOGE(TAG, "profile %u creation failed: %s",
-                         (unsigned)i, esp_err_to_name(err));
-                return;
-            }
-        }
-        err = config_manager_get_wifi_profiles(
-            profiles,
-            CONFIG_MANAGER_MAX_WIFI_PROFILES,
-            &count);
-        if (err != ESP_OK || count != CONFIG_MANAGER_MAX_WIFI_PROFILES) {
-            ESP_LOGE(TAG, "maximum profile set was not created");
+        err = run_crud_persistence_test(profiles, &count);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "CRUD persistence test failed: %s",
+                     esp_err_to_name(err));
             return;
         }
+        ESP_LOGI(
+            TAG,
+            "CRUD persistence test passed: defaults/add/query/update/remove/"
+            "readd profiles=%zu",
+            count);
     } else if (count != CONFIG_MANAGER_MAX_WIFI_PROFILES) {
         ESP_LOGE(
             TAG,

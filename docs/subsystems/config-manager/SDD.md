@@ -166,17 +166,18 @@ SSIDs com bytes não UTF-8, oito perfis, CRC inválido, truncamento e limites.
 
 O teste `hardware-tests/esp32s3-config` foi executado no ESP32-S3-WROOM-1 com:
 
-- oito perfis persistidos;
-- recuperação após reabertura do ConfigManager sem apagar a NVS;
-- 1000 atualizações alternadas entre os snapshots;
-- coleta de estatísticas após o ciclo;
+- defaults confirmados em NVS vazia;
+- inclusão e consulta de perfil;
+- atualização e consulta após reabertura;
+- remoção e confirmação de ausência após reabertura;
+- reinclusão para restaurar oito perfis;
+- recuperação após desligamento/religamento físico;
+- substituição deliberada do snapshot mais recente e fallback para a geração
+  `1012`;
+- 1000 atualizações alternadas, da geração `1012` até `2012`;
 - `used=61`, `free=1955`, `available=1829`, `total=2016`;
-- `generation=1034` antes e `generation=2034` depois das atualizações;
-- zero erros de gravação e nenhum stack overflow.
+- encerramento normal, sem stack overflow ou erro de gravação.
 
-O harness foi executado no ESP32-S3-WROOM-1 com desligamento/religamento físico,
-recuperação de oito perfis, substituição deliberada do snapshot mais recente e
-fallback para a geração 9, seguido de 1000 atualizações até a geração 1009.
 Como a placa reporta `ESP_RST_USB` ao reconectar, a remoção física da
 alimentação foi confirmada pelo operador. A proteção criptográfica contra
 leitura física da Flash continua sendo uma etapa de produção separada.
