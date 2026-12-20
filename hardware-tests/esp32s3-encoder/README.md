@@ -17,9 +17,8 @@ validados em bancada e permanecem registrados em `docs/GPIO_MAP.md`.
 
 ## Driver
 
-O driver usa polling e uma tabela de transições de quadratura. Na calibração
-atual do firmware integrado, uma transição válida completa um tick. Essa
-configuração deve ser reconfirmada no hardware após o flash. Não há
+O driver usa polling e uma tabela de transições de quadratura. No HW-040
+validado, duas transições válidas completam um detent. Não há
 um debounce temporal genérico para CLK/DT, pois isso poderia descartar
 transições válidas.
 
@@ -31,7 +30,7 @@ Parâmetros principais:
 
 - amostragem: 1 ms configurado;
 - debounce do botão: 30 ms;
-- transições por tick: 1, calibração atual do firmware integrado;
+- transições por detent: 2, conforme validação do módulo real;
 - fila de eventos: 16 posições.
 
 O sentido elétrico observado no módulo ficou invertido em relação à
