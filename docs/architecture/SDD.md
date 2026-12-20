@@ -192,7 +192,7 @@ components/
 ├── audio_output_i2s/      # etapa futura
 ├── station_manager/       # etapa futura
 ├── sensor_bme280/         # etapa futura
-├── config_manager/        # etapa futura
+├── config_manager/        # Issue #2; implementação inicial
 ├── web_admin/             # etapa futura
 └── firmware_version/      # etapa da Issue #24
 
@@ -325,10 +325,10 @@ SensorManager publica leituras/eventos tipados; não atualiza UI diretamente. Ap
 
 ### 7.9 ConfigManager / Storage
 
-- **Estado:** PROPOSED.
-- **SDD específico:** a criar.
+- **Estado:** VALIDATED para persistência e capacidade; proteção criptográfica de produção pendente.
+- **SDD específico:** [subsystems/config-manager/SDD.md](../subsystems/config-manager/SDD.md).
 
-Gerencia configuração persistente, valores padrão, validação, migração e recuperação. Serviços autorizados solicitam operações por interfaces definidas; UI e WebAdmin não acessam diretamente o storage. Tecnologia, partições, modelo de dados e política de recuperação permanecem pendentes.
+Gerencia configuração persistente, valores padrão, validação, migração e recuperação. Serviços autorizados solicitam operações por interfaces definidas; UI e WebAdmin não acessam diretamente o storage. A implementação inicial utiliza uma partição NVS dedicada de 64 KiB, dois snapshots com CRC/generation e até oito perfis Wi-Fi. A partição nunca é apagada automaticamente diante de erro; reset é uma operação explícita de manutenção. A proteção criptográfica contra leitura física permanece pendente de provisionamento de produção.
 
 ### 7.10 WebAdmin
 
@@ -486,7 +486,8 @@ Os SDDs específicos futuros devem seguir este contrato e detalhar APIs, estados
 3. **Wi-Fi:** SDD e validação de conectividade no hardware integrado.
 4. **BME280:** SDD, interface/pinagem e validação isolada.
 5. **Áudio:** SDD, validação elétrica do PCM5102A, PoC I²S, transporte, decoder e pipeline.
-6. **StationManager, ConfigManager e WebAdmin:** conforme contratos e dependências definidos.
+6. **ConfigManager:** implementação inicial, testes host e validação física pendente.
+7. **StationManager e WebAdmin:** conforme contratos e dependências definidos.
 
 A ordem detalhada pode ser ajustada por Issues, mas nenhuma etapa pode violar os contratos deste SDD. Áudio, Wi-Fi e BME280 fazem parte da arquitetura do produto e não estão descartados pela delimitação da #22.
 
@@ -508,3 +509,4 @@ A ordem detalhada pode ser ajustada por Issues, mas nenhuma etapa pode violar os
 | 20/12/2026 | Revisão arquitetural: contratos de dependência, Application Controller, fila central, ownership LVGL, separação do pipeline de áudio, WiFiService, BME280, estrutura de componentes compartilhados e baseline ESP-IDF 5.5.7 formalizados. |
 | 20/12/2026 | Firmware integrado compilado com Display Platform, UI, Encoder Driver, Input Service e Application Controller; registro anterior à validação física integrada. |
 | 20/12/2026 | Issue #22 validada no hardware: firmware gravado, Boot Splash/UI observada e encoder integrado calibrado com duas transições por detent. |
+| 20/12/2026 | Issue #2 validada no hardware: recuperação de oito perfis após reabertura, 1000 atualizações, `generation=1034→2034`, e NVS com `used=61/free=1955/available=1829/total=2016`. |
