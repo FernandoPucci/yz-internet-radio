@@ -96,10 +96,11 @@ por amostra. A sequência elétrica positiva implementada é:
 ```
 
 As transições de dois bits, estados inválidos e sequências não compatíveis
-são ignoradas. As transições válidas são acumuladas até completar:
+são ignoradas. No módulo HW-040 validado, as transições válidas são
+acumuladas até completar:
 
 ```text
-4 transições válidas = 1 detent
+2 transições válidas = 1 detent
 ```
 
 O contador de aplicação recebe somente um evento por detent, nunca um evento
@@ -264,9 +265,9 @@ velocidade ainda não foram arquivados no repositório.
 
 ## 11. Limitações e pendências
 
-- A configuração de quatro transições por detent foi validada
-  funcionalmente no módulo usado, mas não há captura de osciloscópio ou
-  analisador lógico anexada.
+- A configuração de duas transições por detent foi confirmada pelo teste
+  físico: com quatro transições, o contador só mudava no segundo clique.
+  Não há captura de osciloscópio ou analisador lógico anexada.
 - A rotação rápida e a estabilidade prolongada ainda devem ser repetidas
   com registro de logs.
 - Ainda não há teste automatizado do decodificador sem hardware.

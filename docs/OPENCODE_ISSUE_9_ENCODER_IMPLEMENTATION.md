@@ -284,7 +284,8 @@ Características confirmadas no firmware:
 
 - polling periódico dos GPIOs;
 - tabela de transições válidas para CLK/DT;
-- quatro transições válidas por detent, configurável;
+- transições válidas por detent configuráveis, ajustadas para duas após a
+  validação do módulo real;
 - nenhum debounce temporal genérico aplicado à quadratura;
 - debounce independente do SW de 30 ms;
 - pull-up interno habilitado somente no SW GPIO6;
