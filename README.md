@@ -113,23 +113,36 @@ A primeira versão prevê uma única tela, sem alternância de páginas ou telas
 
 O layout deverá ser compacto, colorido e legível no display de 2,8 polegadas. Quando uma informação não estiver disponível, a interface deverá indicar isso explicitamente, sem apresentar valores fictícios.
 
-## Organização lógica do firmware
+## Arquitetura de software
 
-A implementação deverá manter responsabilidades separadas e interfaces claras entre os módulos. A estrutura final de diretórios será definida após a escolha do framework e do ambiente de build.
+A arquitetura de firmware está definida no **[SDD geral](docs/architecture/SDD.md)** e segue quatro camadas:
 
-| Módulo lógico | Responsabilidade |
-|---|---|
-| `ConfigManager` | Configurações, valores padrão, validação e persistência |
-| `WiFiManager` | Conexão, reconexão e estado da rede |
-| `AudioEngine` | Stream, decoder, reprodução, volume e saída I²S |
-| `DisplayManager` | Desenho e atualização da tela principal |
-| `InputManager` | Leitura e tratamento do encoder |
-| `SensorManager` | Aquisição e disponibilização dos dados do BME280 |
-| `BatteryMonitor` | Monitoramento da bateria, após definição do circuito |
-| `StationManager` | Modelo, consulta, seleção e gerenciamento das emissoras |
-| `WebAdmin` | Interface administrativa e autenticação |
+1. **Drivers e Platform Services:** display, encoder, BME280, I²S, Wi-Fi, storage e serviços ESP-IDF.
+2. **Domain Services:** AudioEngine, StreamTransport, AudioDecoder, AudioOutput, StationManager, SensorManager e ConfigManager.
+3. **Application Controller:** fronteira única de comandos, coordenação dos casos de uso, estado agregado e fila central de eventos.
+4. **Presentation Adapters:** UI/LVGL e WebAdmin; enviam comandos ao Application Controller e apresentam estado/eventos, sem controlar diretamente os serviços de domínio.
 
-Os nomes acima representam uma proposta de separação lógica; não significam que todos os módulos já estejam implementados.
+A estrutura adotada é baseada em componentes compartilhados em `components/`, projeto integrado em `firmware/` e projetos autônomos em `hardware-tests/` que consomem os mesmos componentes quando promovidos. O Application Controller é proprietário da fila central; o encoder mantém sua fila privada e usa um Input Service para encaminhar eventos. Somente o contexto autorizado da UI acessa LVGL.
+
+### Subsistemas do produto
+
+- **Display/UI:** [SDD Display](docs/subsystems/display/SDD.md) — TFT ILI9341, SPI, Boot Splash e LVGL; validado isoladamente.
+- **Encoder:** [SDD Encoder](docs/subsystems/encoder/SDD.md) — primeiro HW-040, quadratura, detents, botão e eventos; validado isoladamente.
+- **Wi-Fi:** WiFiService — conexão, reconexão e abstração de conectividade; pendente de validação.
+- **Áudio:** AudioEngine, StreamTransport, AudioDecoder e AudioOutput/I²S; PCM5102A e pipeline pendentes de validação.
+- **BME280:** driver e SensorManager para temperatura, umidade e pressão; interface/pinagem e validação pendentes.
+- **StationManager, ConfigManager e WebAdmin:** serviços futuros que seguem as mesmas fronteiras e não acessam diretamente a UI.
+
+### Plataforma de firmware
+
+A decisão está formalizada no [ADR 0001 — ESP-IDF como framework principal](docs/ADR/0001-framework-de-firmware.md). ESP-IDF **5.5.7** é a baseline do firmware integrado, comprovada nos hardware tests de display e encoder. Alterações exigem justificativa técnica e revisão documental.
+
+A integração híbrida com Arduino-ESP32 como componente do ESP-IDF poderá ser avaliada quando houver necessidade técnica concreta; não é requisito nem baseline.
+
+Documentos de pesquisa que permanecem como referência:
+- [Avaliação documental Arduino-ESP32 × ESP-IDF](docs/FRAMEWORK_EVALUATION.md)
+- [Matriz comparativa](docs/FRAMEWORK_COMPARISON_MATRIX.md)
+- [Plano de PoC](docs/FRAMEWORK_POC_PLAN.md)
 
 ## Arquitetura de Web Radio
 
@@ -196,7 +209,7 @@ O projeto diferencia hardware e software validados, decisões aprovadas e itens 
 
 ### Pendências técnicas
 
-- Fixar versão/toolchain do firmware integrado na Issue #22.
+- Integrar display e primeiro encoder ao firmware principal na Issue #22, usando ESP-IDF 5.5.7.
 - Integrar display e primeiro encoder ao firmware principal.
 - Validar Wi-Fi e conectividade no hardware integrado.
 - Definir e validar GPIOs e sinais I²S do PCM5102A.
@@ -215,7 +228,7 @@ A sequência atual da Etapa 1 prioriza a arquitetura e a integração incrementa
 | Ordem | Foco | Issue |
 |---|---|---|
 | Concluída | Validação isolada do primeiro encoder | [#9](https://github.com/FernandoPucci/yz-internet-radio/issues/9) |
-| Atual | SDD geral e consolidação dos SDDs dos subsistemas | [#26](https://github.com/FernandoPucci/yz-internet-radio/issues/26) |
+| Concluída | SDD geral e consolidação dos SDDs dos subsistemas | [#26](https://github.com/FernandoPucci/yz-internet-radio/issues/26) |
 | Decisão concluída | ESP-IDF como framework principal; híbrido condicional | [#1](https://github.com/FernandoPucci/yz-internet-radio/issues/1) |
 | Próxima | Fundação do firmware integrado: display + encoder | [#22](https://github.com/FernandoPucci/yz-internet-radio/issues/22) |
 | Após #22 | Versionamento automático e exibição na Boot Splash | [#24](https://github.com/FernandoPucci/yz-internet-radio/issues/24) |
