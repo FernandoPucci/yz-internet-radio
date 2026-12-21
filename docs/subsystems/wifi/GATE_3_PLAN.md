@@ -568,7 +568,36 @@ Toda seção de validação deve usar explicitamente as classificações:
 - pendente;
 - não aplicável / fora do Gate 3.
 
-## 15. Fora do escopo confirmado
+## 15. Evidência física incremental
+
+### G3-05 — AP indisponível — validado em hardware
+
+Firmware `e6a0fe9` gravado no ESP32-S3-WROOM-1 N16R8 com ESP-IDF 5.5.7.
+O serviço selecionou o perfil `1` e iniciou a tentativa sem bloquear a
+inicialização da UI.
+
+Resultado observado:
+
+```text
+event=5 state=7 profile=1 disconnect=3 driver_reason=201
+event=12 state=7 profile=1 disconnect=3 driver_reason=201
+```
+
+Interpretação:
+
+- `driver_reason=201`: `WIFI_REASON_NO_AP_FOUND`;
+- `disconnect=3`: `WIFI_SERVICE_DISCONNECT_REASON_AP_UNAVAILABLE`;
+- `state=7`: `WIFI_SERVICE_STATE_AP_UNAVAILABLE`;
+- link Station `DOWN`;
+- IPv4 `LOST`;
+- `error=ESP_OK`, portanto não houve erro estrutural;
+- display, UI, encoder e Application Controller permaneceram responsivos.
+
+O cenário G3-05 está aprovado para esta execução. O cenário G3-01
+(`CONNECTED` + `IP_ACQUIRED`) permanece pendente; retry, fallback de perfis e
+reconexão não devem ser avaliados antes da primeira conexão válida.
+
+## 16. Fora do escopo confirmado
 
 - portal Web;
 - provisionamento SoftAP;
