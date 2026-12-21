@@ -33,9 +33,21 @@ typedef enum {
     WIFI_SERVICE_LIFECYCLE_STARTED,
     WIFI_SERVICE_LIFECYCLE_STOPPING,
     WIFI_SERVICE_LIFECYCLE_STOPPED,
+    WIFI_SERVICE_LIFECYCLE_ROLLBACK_PENDING,
     WIFI_SERVICE_LIFECYCLE_DEINITIALIZING,
     WIFI_SERVICE_LIFECYCLE_DEINITIALIZED,
 } wifi_service_lifecycle_t;
+
+typedef enum {
+    WIFI_SERVICE_DRIVER_NOT_INITIALIZED = 0,
+    WIFI_SERVICE_DRIVER_INITIALIZED,
+    WIFI_SERVICE_DRIVER_STARTING,
+    WIFI_SERVICE_DRIVER_STARTED,
+    WIFI_SERVICE_DRIVER_STOPPING,
+    WIFI_SERVICE_DRIVER_STOPPED_INITIALIZED,
+    WIFI_SERVICE_DRIVER_DEINITIALIZING,
+    WIFI_SERVICE_DRIVER_UNKNOWN,
+} wifi_service_driver_state_t;
 
 typedef enum {
     WIFI_SERVICE_COMMAND_CONNECT = 0,
@@ -68,6 +80,7 @@ typedef struct {
     bool rssi_valid;
     int8_t rssi;
     bool ip_changed;
+    uint32_t generation;
     uint64_t sequence;
 } wifi_service_internal_event_t;
 
@@ -93,7 +106,11 @@ struct wifi_service {
 
     SemaphoreHandle_t state_mutex;
     SemaphoreHandle_t callback_mutex;
+    SemaphoreHandle_t driver_mutex;
     SemaphoreHandle_t stop_done;
+    SemaphoreHandle_t deinitialize_done;
+    SemaphoreHandle_t rollback_done;
+    SemaphoreHandle_t worker_done;
     QueueHandle_t command_queue;
     QueueHandle_t internal_event_queue;
     TaskHandle_t task;
@@ -101,6 +118,8 @@ struct wifi_service {
     wifi_service_status_t status;
     bool callback_enabled;
     volatile bool stop_requested;
+    volatile bool accept_driver_events;
+    volatile uint32_t event_generation;
 
     esp_netif_t *station_netif;
     esp_netif_t *softap_netif;
@@ -117,6 +136,18 @@ struct wifi_service {
     esp_event_handler_instance_t ip_handler_instance;
     bool driver_initialized;
     bool driver_started;
+    wifi_service_driver_state_t driver_state;
+    bool start_transaction_pending;
+    bool start_attempted;
+    bool rollback_requested;
+    bool rollback_deinit_required;
+    bool deinitialize_requested;
+    bool deinitialize_operation_complete;
+    bool worker_exit_requested;
+    esp_err_t stop_result;
+    esp_err_t rollback_result;
+    esp_err_t deinitialize_result;
+    volatile uint32_t handlers_in_flight;
 
     wifi_service_softap_request_t *softap_requests;
     size_t softap_request_count;
@@ -133,10 +164,27 @@ struct wifi_service {
 
     wifi_service_diagnostics_t diagnostics;
     bool critical_overflow_reported;
-    bool driver_stop_requested;
 };
 
 esp_err_t wifi_service_stop(wifi_service_t *service);
+static TickType_t remaining_ticks(TickType_t deadline);
+static TickType_t stop_deadline(wifi_service_t *service);
+static void drain_binary_semaphore(SemaphoreHandle_t semaphore);
+static esp_err_t wait_for_deinitialize_completion(
+    wifi_service_t *service,
+    TickType_t deadline);
+static esp_err_t wait_for_worker_done(
+    wifi_service_t *service,
+    TickType_t deadline);
+static esp_err_t perform_driver_stop(
+    wifi_service_t *service,
+    TickType_t deadline);
+static esp_err_t perform_driver_deinitialize(
+    wifi_service_t *service,
+    TickType_t deadline);
+static void notify_service_task(wifi_service_t *service);
+static void lock_driver(wifi_service_t *service);
+static void unlock_driver(wifi_service_t *service);
 
 static TickType_t milliseconds_to_ticks(uint32_t milliseconds)
 {
@@ -172,6 +220,15 @@ static bool critical_overflow_is_set(wifi_service_t *service)
     overflow = service->diagnostics.critical_event_fallback_overflow;
     portEXIT_CRITICAL(&service->event_mux);
     return overflow;
+}
+
+static uint32_t current_event_generation(wifi_service_t *service)
+{
+    uint32_t generation;
+    portENTER_CRITICAL(&service->event_mux);
+    generation = service->event_generation;
+    portEXIT_CRITICAL(&service->event_mux);
+    return generation;
 }
 
 static uint64_t next_event_sequence(wifi_service_t *service)
@@ -297,7 +354,11 @@ esp_err_t wifi_service_create(
 
     created->state_mutex = xSemaphoreCreateMutex();
     created->callback_mutex = xSemaphoreCreateMutex();
+    created->driver_mutex = xSemaphoreCreateMutex();
     created->stop_done = xSemaphoreCreateBinary();
+    created->deinitialize_done = xSemaphoreCreateBinary();
+    created->rollback_done = xSemaphoreCreateBinary();
+    created->worker_done = xSemaphoreCreateBinary();
     created->command_queue = xQueueCreate(
         (UBaseType_t)config->command_queue_length,
         sizeof(wifi_service_command_t));
@@ -310,7 +371,11 @@ esp_err_t wifi_service_create(
 
     if (created->state_mutex == NULL ||
         created->callback_mutex == NULL ||
+        created->driver_mutex == NULL ||
         created->stop_done == NULL ||
+        created->deinitialize_done == NULL ||
+        created->rollback_done == NULL ||
+        created->worker_done == NULL ||
         created->command_queue == NULL ||
         created->internal_event_queue == NULL ||
         created->softap_requests == NULL) {
@@ -326,8 +391,20 @@ esp_err_t wifi_service_create(
         if (created->stop_done != NULL) {
             vSemaphoreDelete(created->stop_done);
         }
+        if (created->deinitialize_done != NULL) {
+            vSemaphoreDelete(created->deinitialize_done);
+        }
+        if (created->rollback_done != NULL) {
+            vSemaphoreDelete(created->rollback_done);
+        }
+        if (created->worker_done != NULL) {
+            vSemaphoreDelete(created->worker_done);
+        }
         if (created->callback_mutex != NULL) {
             vSemaphoreDelete(created->callback_mutex);
+        }
+        if (created->driver_mutex != NULL) {
+            vSemaphoreDelete(created->driver_mutex);
         }
         if (created->state_mutex != NULL) {
             vSemaphoreDelete(created->state_mutex);
@@ -337,6 +414,10 @@ esp_err_t wifi_service_create(
     }
 
     created->status.last_error = ESP_OK;
+    created->driver_state = WIFI_SERVICE_DRIVER_NOT_INITIALIZED;
+    created->stop_result = ESP_OK;
+    created->rollback_result = ESP_OK;
+    created->deinitialize_result = ESP_OK;
     *service = created;
     ESP_LOGI(TAG, "service created");
     log_memory("create");
@@ -693,6 +774,10 @@ static void delete_internal_resources(wifi_service_t *service)
     vQueueDelete(service->internal_event_queue);
     vQueueDelete(service->command_queue);
     vSemaphoreDelete(service->stop_done);
+    vSemaphoreDelete(service->deinitialize_done);
+    vSemaphoreDelete(service->rollback_done);
+    vSemaphoreDelete(service->worker_done);
+    vSemaphoreDelete(service->driver_mutex);
     vSemaphoreDelete(service->callback_mutex);
     vSemaphoreDelete(service->state_mutex);
 }
@@ -706,28 +791,57 @@ esp_err_t wifi_service_deinitialize(wifi_service_t *service)
         return ESP_ERR_TIMEOUT;
     }
     if (service->lifecycle != WIFI_SERVICE_LIFECYCLE_INITIALIZED &&
-        service->lifecycle != WIFI_SERVICE_LIFECYCLE_STOPPED) {
+        service->lifecycle != WIFI_SERVICE_LIFECYCLE_STOPPED &&
+        service->lifecycle != WIFI_SERVICE_LIFECYCLE_ROLLBACK_PENDING &&
+        service->lifecycle != WIFI_SERVICE_LIFECYCLE_DEINITIALIZING) {
         xSemaphoreGive(service->state_mutex);
         return ESP_ERR_INVALID_STATE;
     }
     service->lifecycle = WIFI_SERVICE_LIFECYCLE_DEINITIALIZING;
     service->deinitialization_cleanup_pending = true;
     service->callback_enabled = false;
-    xSemaphoreGive(service->state_mutex);
-
-    esp_err_t err = ESP_OK;
-    err = unregister_service_handlers(service);
-    if (err != ESP_OK) {
-        goto cleanup_failed;
-    }
-    if (service->driver_initialized) {
-        err = esp_wifi_deinit();
-        if (err == ESP_OK || err == ESP_ERR_WIFI_NOT_INIT) {
-            service->driver_initialized = false;
-            service->driver_started = false;
-            err = ESP_OK;
+    const bool worker_present = service->task != NULL;
+    const bool deinitialize_complete =
+        service->deinitialize_operation_complete;
+    const bool deinitialize_in_progress =
+        service->deinitialize_requested;
+    bool issue_deinitialize_request = false;
+    if (worker_present && !deinitialize_complete) {
+        if (!deinitialize_in_progress) {
+            service->deinitialize_requested = true;
+            issue_deinitialize_request = true;
         }
     }
+    xSemaphoreGive(service->state_mutex);
+
+    const TickType_t deadline = stop_deadline(service);
+    if (worker_present) {
+        if (!deinitialize_complete) {
+            if (issue_deinitialize_request) {
+                drain_binary_semaphore(service->deinitialize_done);
+                notify_service_task(service);
+            }
+            esp_err_t err = wait_for_deinitialize_completion(
+                service,
+                deadline);
+            if (err != ESP_OK) {
+                if (xSemaphoreTake(
+                        service->state_mutex,
+                        portMAX_DELAY) == pdTRUE) {
+                    service->status.last_error = err;
+                    xSemaphoreGive(service->state_mutex);
+                }
+                return err;
+            }
+        } else {
+            esp_err_t err = wait_for_worker_done(service, deadline);
+            if (err != ESP_OK) {
+                return err;
+            }
+        }
+    }
+
+    esp_err_t err = unregister_service_handlers(service);
     if (err != ESP_OK) {
         goto cleanup_failed;
     }
@@ -787,6 +901,15 @@ esp_err_t wifi_service_destroy(wifi_service_t *service)
             return stop_err;
         }
         return ESP_ERR_INVALID_STATE;
+    }
+    if (lifecycle == WIFI_SERVICE_LIFECYCLE_ROLLBACK_PENDING ||
+        lifecycle == WIFI_SERVICE_LIFECYCLE_DEINITIALIZING ||
+        lifecycle == WIFI_SERVICE_LIFECYCLE_STOPPED) {
+        esp_err_t deinitialize_err = wifi_service_deinitialize(service);
+        if (deinitialize_err != ESP_OK) {
+            return deinitialize_err;
+        }
+        lifecycle = WIFI_SERVICE_LIFECYCLE_DEINITIALIZED;
     }
     if (lifecycle == WIFI_SERVICE_LIFECYCLE_CREATED) {
         if (service->initialization_cleanup_pending ||
@@ -931,7 +1054,9 @@ static esp_err_t connect_selected_profile(
             password_length);
     }
 
+    lock_driver(service);
     err = esp_wifi_set_config(WIFI_IF_STA, &wifi_config);
+    unlock_driver(service);
     secure_clear(password, sizeof(password));
     secure_clear(&wifi_config, sizeof(wifi_config));
     if (err != ESP_OK) {
@@ -939,7 +1064,9 @@ static esp_err_t connect_selected_profile(
         return err;
     }
 
+    lock_driver(service);
     err = esp_wifi_connect();
+    unlock_driver(service);
     if (err != ESP_OK) {
         set_last_error(service, err);
         return err;
@@ -1014,6 +1141,49 @@ static void notify_service_task(wifi_service_t *service)
     TaskHandle_t task = service->task;
     if (task != NULL) {
         xTaskNotifyGive(task);
+    }
+}
+
+static bool begin_driver_event(
+    wifi_service_t *service,
+    uint32_t *generation)
+{
+    bool accepted;
+    portENTER_CRITICAL(&service->event_mux);
+    ++service->handlers_in_flight;
+    accepted = service->accept_driver_events;
+    *generation = service->event_generation;
+    portEXIT_CRITICAL(&service->event_mux);
+    return accepted;
+}
+
+static void end_driver_event(wifi_service_t *service)
+{
+    portENTER_CRITICAL(&service->event_mux);
+    if (service->handlers_in_flight > 0U) {
+        --service->handlers_in_flight;
+    }
+    portEXIT_CRITICAL(&service->event_mux);
+    notify_service_task(service);
+}
+
+static esp_err_t wait_for_driver_handlers(
+    wifi_service_t *service,
+    TickType_t deadline)
+{
+    for (;;) {
+        uint32_t in_flight;
+        portENTER_CRITICAL(&service->event_mux);
+        in_flight = service->handlers_in_flight;
+        portEXIT_CRITICAL(&service->event_mux);
+        if (in_flight == 0U) {
+            return ESP_OK;
+        }
+        const TickType_t remaining = remaining_ticks(deadline);
+        if (remaining == 0U) {
+            return ESP_ERR_TIMEOUT;
+        }
+        ulTaskNotifyTake(pdTRUE, remaining > 1U ? 1U : remaining);
     }
 }
 
@@ -1166,6 +1336,16 @@ static void set_last_error(
     }
 }
 
+static void lock_driver(wifi_service_t *service)
+{
+    (void)xSemaphoreTake(service->driver_mutex, portMAX_DELAY);
+}
+
+static void unlock_driver(wifi_service_t *service)
+{
+    xSemaphoreGive(service->driver_mutex);
+}
+
 static void process_critical_overflow(wifi_service_t *service)
 {
     bool should_report = false;
@@ -1226,6 +1406,9 @@ static void process_internal_event(
     if (critical_overflow_is_set(service)) {
         return;
     }
+    if (event->generation != current_event_generation(service)) {
+        return;
+    }
 
     wifi_service_event_type_t event_type =
         event_type_for_internal(event);
@@ -1263,7 +1446,11 @@ static void process_internal_event(
                 service->status.network.ssid_valid = true;
                 service->status.network.rssi_valid = false;
                 wifi_ap_record_t access_point;
-                if (esp_wifi_sta_get_ap_info(&access_point) == ESP_OK) {
+                lock_driver(service);
+                const esp_err_t ap_info_err =
+                    esp_wifi_sta_get_ap_info(&access_point);
+                unlock_driver(service);
+                if (ap_info_err == ESP_OK) {
                     service->status.network.rssi = access_point.rssi;
                     service->status.network.rssi_valid = true;
                 }
@@ -1386,7 +1573,11 @@ static void refresh_station_rssi(wifi_service_t *service)
     }
 
     wifi_ap_record_t access_point;
-    if (esp_wifi_sta_get_ap_info(&access_point) != ESP_OK) {
+    lock_driver(service);
+    const esp_err_t ap_info_err =
+        esp_wifi_sta_get_ap_info(&access_point);
+    unlock_driver(service);
+    if (ap_info_err != ESP_OK) {
         return;
     }
 
@@ -1531,6 +1722,108 @@ static void copy_status_diagnostics(
     portEXIT_CRITICAL(&service->event_mux);
 }
 
+static void complete_stop_on_worker(
+    wifi_service_t *service,
+    esp_err_t error)
+{
+    if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) != pdTRUE) {
+        service->stop_result = ESP_ERR_TIMEOUT;
+        xSemaphoreGive(service->stop_done);
+        return;
+    }
+
+    service->stop_result = error;
+    if (error == ESP_OK) {
+        const bool overflow = critical_overflow_is_set(service);
+        const wifi_service_state_t previous_state = service->status.state;
+        service->lifecycle = WIFI_SERVICE_LIFECYCLE_STOPPED;
+        service->status.interface_state = WIFI_SERVICE_INTERFACE_STOPPED;
+        service->status.interface_operational = false;
+        service->status.mode = WIFI_SERVICE_MODE_OFF;
+        service->status.station_link = WIFI_SERVICE_LINK_DOWN;
+        service->status.station_ipv4 = WIFI_SERVICE_IPV4_NONE;
+        service->status.softap_state = WIFI_SERVICE_SOFTAP_INACTIVE;
+        service->status.ipv4_ready = false;
+        service->status.network.ipv4.valid = false;
+        service->status.state = overflow
+            ? WIFI_SERVICE_STATE_ERROR
+            : WIFI_SERVICE_STATE_STOPPED;
+        const wifi_service_state_t final_state = service->status.state;
+        service->status.state_changed_timestamp_us = now_us();
+        xSemaphoreGive(service->state_mutex);
+
+        publish_event(
+            service,
+            WIFI_SERVICE_EVENT_STOPPED,
+            previous_state,
+            final_state,
+            0U,
+            WIFI_SERVICE_DISCONNECT_REASON_REQUESTED,
+            0U,
+            ESP_OK,
+            true);
+    } else {
+        service->status.last_error = error;
+        xSemaphoreGive(service->state_mutex);
+    }
+    xSemaphoreGive(service->stop_done);
+}
+
+static void complete_rollback_on_worker(wifi_service_t *service)
+{
+    const TickType_t deadline = stop_deadline(service);
+    esp_err_t err = ESP_OK;
+
+    if (service->driver_initialized &&
+        (service->start_attempted ||
+         service->driver_started ||
+         service->driver_state == WIFI_SERVICE_DRIVER_STARTED ||
+         service->driver_state == WIFI_SERVICE_DRIVER_STARTING ||
+         service->driver_state == WIFI_SERVICE_DRIVER_UNKNOWN)) {
+        err = perform_driver_stop(service, deadline);
+    }
+    if (err == ESP_OK &&
+        service->rollback_deinit_required &&
+        service->driver_initialized) {
+        err = perform_driver_deinitialize(service, deadline);
+    }
+
+    service->rollback_result = err;
+    service->rollback_requested = false;
+    if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) == pdTRUE) {
+        if (err != ESP_OK) {
+            service->lifecycle =
+                WIFI_SERVICE_LIFECYCLE_ROLLBACK_PENDING;
+            service->status.last_error = err;
+        } else if (!service->driver_initialized) {
+            service->driver_state = WIFI_SERVICE_DRIVER_NOT_INITIALIZED;
+        }
+        xSemaphoreGive(service->state_mutex);
+    }
+    xSemaphoreGive(service->rollback_done);
+}
+
+static void complete_deinitialize_on_worker(wifi_service_t *service)
+{
+    const TickType_t deadline = stop_deadline(service);
+    const esp_err_t err = perform_driver_deinitialize(service, deadline);
+    service->deinitialize_result = err;
+    service->deinitialize_requested = false;
+
+    if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) == pdTRUE) {
+        if (err == ESP_OK) {
+            service->deinitialize_operation_complete = true;
+            service->worker_exit_requested = true;
+        } else {
+            service->deinitialization_cleanup_pending = true;
+            service->lifecycle = WIFI_SERVICE_LIFECYCLE_STOPPED;
+            service->status.last_error = err;
+        }
+        xSemaphoreGive(service->state_mutex);
+    }
+    xSemaphoreGive(service->deinitialize_done);
+}
+
 static void wifi_service_task(void *argument)
 {
     wifi_service_t *service = argument;
@@ -1539,14 +1832,49 @@ static void wifi_service_task(void *argument)
     TickType_t next_rssi_refresh = xTaskGetTickCount();
 
     for (;;) {
+        bool start_transaction_pending;
         bool stop_requested;
+        bool rollback_requested;
+        bool deinitialize_requested;
+        bool worker_exit_requested;
         if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) != pdTRUE) {
             break;
         }
+        start_transaction_pending = service->start_transaction_pending;
         stop_requested = service->stop_requested;
+        rollback_requested = service->rollback_requested;
+        deinitialize_requested = service->deinitialize_requested;
+        worker_exit_requested = service->worker_exit_requested;
         xSemaphoreGive(service->state_mutex);
-        if (stop_requested) {
+
+        if (start_transaction_pending) {
+            ulTaskNotifyTake(pdTRUE, milliseconds_to_ticks(50U));
+            continue;
+        }
+        if (deinitialize_requested) {
+            complete_deinitialize_on_worker(service);
+            continue;
+        }
+        if (rollback_requested) {
+            complete_rollback_on_worker(service);
+            continue;
+        }
+        if (worker_exit_requested) {
             break;
+        }
+        if (stop_requested &&
+            service->driver_state != WIFI_SERVICE_DRIVER_STOPPED_INITIALIZED &&
+            service->driver_state != WIFI_SERVICE_DRIVER_NOT_INITIALIZED) {
+            const TickType_t deadline = stop_deadline(service);
+            const esp_err_t err = perform_driver_stop(service, deadline);
+            complete_stop_on_worker(service, err);
+            service->stop_requested = false;
+            continue;
+        }
+        if (service->stop_requested) {
+            complete_stop_on_worker(service, ESP_OK);
+            service->stop_requested = false;
+            continue;
         }
 
         const TickType_t now = xTaskGetTickCount();
@@ -1585,7 +1913,7 @@ static void wifi_service_task(void *argument)
     }
 
     clear_pending_work(service);
-    xSemaphoreGive(service->stop_done);
+    xSemaphoreGive(service->worker_done);
     vTaskDelete(NULL);
 }
 
@@ -1600,8 +1928,15 @@ static void wifi_service_event_handler(
         return;
     }
 
+    uint32_t generation = 0U;
+    if (!begin_driver_event(service, &generation)) {
+        end_driver_event(service);
+        return;
+    }
+
     wifi_service_internal_event_t event;
     memset(&event, 0, sizeof(event));
+    event.generation = generation;
     if (event_base == WIFI_EVENT) {
         event.kind = WIFI_SERVICE_INTERNAL_WIFI_EVENT;
         event.event_id = event_id;
@@ -1642,43 +1977,131 @@ static void wifi_service_event_handler(
             event.ipv4[3] = esp_ip4_addr4(&got_ip->ip_info.ip);
         }
     } else {
+        end_driver_event(service);
         return;
     }
 
     record_internal_event(service, &event);
+    end_driver_event(service);
 }
 
 static esp_err_t start_driver(
     wifi_service_t *service,
     bool *initialized_this_attempt)
 {
+    esp_err_t result = ESP_OK;
     *initialized_this_attempt = false;
+    lock_driver(service);
     if (!service->driver_initialized) {
+        service->driver_state = WIFI_SERVICE_DRIVER_STARTING;
         wifi_init_config_t driver_config = WIFI_INIT_CONFIG_DEFAULT();
         esp_err_t err = esp_wifi_init(&driver_config);
         if (err != ESP_OK) {
-            return err == ESP_ERR_INVALID_STATE
+            service->driver_state = WIFI_SERVICE_DRIVER_UNKNOWN;
+            result = err == ESP_ERR_INVALID_STATE
                 ? ESP_ERR_INVALID_STATE
                 : err;
+            goto done;
         }
         service->driver_initialized = true;
+        service->driver_state = WIFI_SERVICE_DRIVER_INITIALIZED;
         *initialized_this_attempt = true;
         err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
         if (err != ESP_OK) {
-            return err;
+            result = err;
+            goto done;
         }
         err = esp_wifi_set_mode(WIFI_MODE_STA);
         if (err != ESP_OK) {
-            return err;
+            result = err;
+            goto done;
         }
     }
-    return ESP_OK;
+    service->driver_state = WIFI_SERVICE_DRIVER_INITIALIZED;
+done:
+    unlock_driver(service);
+    return result;
 }
 
-static void request_task_stop(wifi_service_t *service)
+static void block_driver_events(wifi_service_t *service)
 {
-    service->stop_requested = true;
-    notify_service_task(service);
+    portENTER_CRITICAL(&service->event_mux);
+    service->accept_driver_events = false;
+    ++service->event_generation;
+    portEXIT_CRITICAL(&service->event_mux);
+}
+
+static void allow_driver_events(wifi_service_t *service)
+{
+    portENTER_CRITICAL(&service->event_mux);
+    ++service->event_generation;
+    service->accept_driver_events = true;
+    portEXIT_CRITICAL(&service->event_mux);
+}
+
+static esp_err_t perform_driver_stop(
+    wifi_service_t *service,
+    TickType_t deadline)
+{
+    block_driver_events(service);
+    esp_err_t err = wait_for_driver_handlers(service, deadline);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    if (service->driver_state == WIFI_SERVICE_DRIVER_NOT_INITIALIZED ||
+        service->driver_state == WIFI_SERVICE_DRIVER_STOPPED_INITIALIZED) {
+        clear_pending_work(service);
+        service->driver_started = false;
+        return ESP_OK;
+    }
+
+    service->driver_state = WIFI_SERVICE_DRIVER_STOPPING;
+    lock_driver(service);
+    err = esp_wifi_stop();
+    unlock_driver(service);
+    if (err == ESP_OK || err == ESP_ERR_WIFI_NOT_STARTED) {
+        service->driver_started = false;
+        service->driver_state = service->driver_initialized
+            ? WIFI_SERVICE_DRIVER_STOPPED_INITIALIZED
+            : WIFI_SERVICE_DRIVER_NOT_INITIALIZED;
+        clear_pending_work(service);
+        return ESP_OK;
+    }
+
+    service->driver_state = WIFI_SERVICE_DRIVER_UNKNOWN;
+    clear_pending_work(service);
+    return err;
+}
+
+static esp_err_t perform_driver_deinitialize(
+    wifi_service_t *service,
+    TickType_t deadline)
+{
+    esp_err_t err = perform_driver_stop(service, deadline);
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (!service->driver_initialized ||
+        service->driver_state == WIFI_SERVICE_DRIVER_NOT_INITIALIZED) {
+        return ESP_OK;
+    }
+
+    service->driver_state = WIFI_SERVICE_DRIVER_DEINITIALIZING;
+    lock_driver(service);
+    err = esp_wifi_deinit();
+    unlock_driver(service);
+    if (err == ESP_OK || err == ESP_ERR_WIFI_NOT_INIT) {
+        service->driver_initialized = false;
+        service->driver_started = false;
+        service->driver_state = WIFI_SERVICE_DRIVER_NOT_INITIALIZED;
+        clear_pending_work(service);
+        return ESP_OK;
+    }
+
+    service->driver_state = WIFI_SERVICE_DRIVER_UNKNOWN;
+    clear_pending_work(service);
+    return err;
 }
 
 static TickType_t stop_deadline(wifi_service_t *service)
@@ -1696,17 +2119,20 @@ static TickType_t remaining_ticks(TickType_t deadline)
     return 0;
 }
 
-static esp_err_t wait_for_task_stop(
+static void drain_binary_semaphore(SemaphoreHandle_t semaphore)
+{
+    while (xSemaphoreTake(semaphore, 0) == pdTRUE) {
+    }
+}
+
+static esp_err_t wait_for_stop_completion(
     wifi_service_t *service,
     TickType_t deadline)
 {
-    if (service->task != NULL) {
-        if (xSemaphoreTake(
-                service->stop_done,
-                remaining_ticks(deadline)) != pdTRUE) {
-            return ESP_ERR_TIMEOUT;
-        }
-        service->task = NULL;
+    if (xSemaphoreTake(
+            service->stop_done,
+            remaining_ticks(deadline)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
     }
     if (xSemaphoreTake(
             service->callback_mutex,
@@ -1714,67 +2140,51 @@ static esp_err_t wait_for_task_stop(
         return ESP_ERR_TIMEOUT;
     }
     xSemaphoreGive(service->callback_mutex);
-    return ESP_OK;
+    return service->stop_result;
 }
 
-static esp_err_t finish_stop(
+static esp_err_t wait_for_rollback_completion(
     wifi_service_t *service,
     TickType_t deadline)
 {
-    esp_err_t err = wait_for_task_stop(service, deadline);
+    if (xSemaphoreTake(
+            service->rollback_done,
+            remaining_ticks(deadline)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    return service->rollback_result;
+}
+
+static esp_err_t wait_for_worker_done(
+    wifi_service_t *service,
+    TickType_t deadline)
+{
+    if (service->task == NULL) {
+        return ESP_OK;
+    }
+    if (xSemaphoreTake(
+            service->worker_done,
+            remaining_ticks(deadline)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    service->task = NULL;
+    return ESP_OK;
+}
+
+static esp_err_t wait_for_deinitialize_completion(
+    wifi_service_t *service,
+    TickType_t deadline)
+{
+    if (xSemaphoreTake(
+            service->deinitialize_done,
+            remaining_ticks(deadline)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    const esp_err_t err = service->deinitialize_result;
     if (err != ESP_OK) {
         return err;
     }
-
-    if (service->driver_started) {
-        err = esp_wifi_stop();
-        if (err != ESP_OK && err != ESP_ERR_WIFI_NOT_STARTED) {
-            set_last_error(service, err);
-            return err;
-        }
-        service->driver_started = false;
-    }
-    /*
-     * esp_wifi_stop() can publish final driver events asynchronously. The
-     * worker is already stopped, so discard those events before a later
-     * start() can reuse the queues.
-     */
-    clear_pending_work(service);
-
-    if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) != pdTRUE) {
-        return ESP_ERR_TIMEOUT;
-    }
-    service->lifecycle = WIFI_SERVICE_LIFECYCLE_STOPPED;
-    service->status.interface_state = WIFI_SERVICE_INTERFACE_STOPPED;
-    service->status.interface_operational = false;
-    service->status.mode = WIFI_SERVICE_MODE_OFF;
-    service->status.station_link = WIFI_SERVICE_LINK_DOWN;
-    service->status.station_ipv4 = WIFI_SERVICE_IPV4_NONE;
-    service->status.softap_state = WIFI_SERVICE_SOFTAP_INACTIVE;
-    service->status.ipv4_ready = false;
-    service->status.network.ipv4.valid = false;
-    const bool overflow = critical_overflow_is_set(service);
-    const wifi_service_state_t previous_state = service->status.state;
-    service->status.state = overflow
-        ? WIFI_SERVICE_STATE_ERROR
-        : WIFI_SERVICE_STATE_STOPPED;
-    const wifi_service_state_t final_state = service->status.state;
-    service->status.state_changed_timestamp_us = now_us();
-    xSemaphoreGive(service->state_mutex);
-
-    publish_event(
-        service,
-        WIFI_SERVICE_EVENT_STOPPED,
-        previous_state,
-        final_state,
-        0U,
-        WIFI_SERVICE_DISCONNECT_REASON_REQUESTED,
-        0U,
-        ESP_OK,
-        true);
-    ESP_LOGI(TAG, "stop completed");
-    log_memory("stop");
-    return ESP_OK;
+    return wait_for_worker_done(service, deadline);
 }
 
 esp_err_t wifi_service_start(wifi_service_t *service)
@@ -1799,10 +2209,32 @@ esp_err_t wifi_service_start(wifi_service_t *service)
     }
     service->lifecycle = WIFI_SERVICE_LIFECYCLE_STARTING;
     service->stop_requested = false;
-    service->driver_stop_requested = false;
+    service->start_transaction_pending = true;
+    service->start_attempted = false;
+    service->rollback_requested = false;
+    service->rollback_deinit_required = false;
+    service->deinitialize_operation_complete = false;
     service->callback_enabled = true;
     service->status.interface_state = WIFI_SERVICE_INTERFACE_READY;
     xSemaphoreGive(service->state_mutex);
+
+    if (service->task == NULL &&
+        xTaskCreate(
+            wifi_service_task,
+            "wifi_service",
+            service->config.task_stack_size,
+            service,
+            service->config.task_priority,
+            &service->task) != pdPASS) {
+        if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) ==
+            pdTRUE) {
+            service->start_transaction_pending = false;
+            service->lifecycle = previous_lifecycle;
+            service->status.last_error = ESP_ERR_NO_MEM;
+            xSemaphoreGive(service->state_mutex);
+        }
+        return ESP_ERR_NO_MEM;
+    }
 
     bool initialized_this_attempt = false;
     esp_err_t err = start_driver(service, &initialized_this_attempt);
@@ -1810,22 +2242,17 @@ esp_err_t wifi_service_start(wifi_service_t *service)
         goto rollback;
     }
 
-    if (xTaskCreate(
-            wifi_service_task,
-            "wifi_service",
-            service->config.task_stack_size,
-            service,
-            service->config.task_priority,
-            &service->task) != pdPASS) {
-        err = ESP_ERR_NO_MEM;
-        goto rollback;
-    }
-
+    service->driver_state = WIFI_SERVICE_DRIVER_STARTING;
+    service->start_attempted = true;
+    lock_driver(service);
     err = esp_wifi_start();
+    unlock_driver(service);
     if (err != ESP_OK) {
+        service->driver_state = WIFI_SERVICE_DRIVER_UNKNOWN;
         goto rollback;
     }
     service->driver_started = true;
+    service->driver_state = WIFI_SERVICE_DRIVER_STARTED;
 
     if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) != pdTRUE) {
         err = ESP_ERR_TIMEOUT;
@@ -1840,7 +2267,10 @@ esp_err_t wifi_service_start(wifi_service_t *service)
     service->status.station_ipv4 = WIFI_SERVICE_IPV4_NONE;
     service->status.last_error = ESP_OK;
     service->status.state_changed_timestamp_us = now_us();
+    service->start_transaction_pending = false;
     xSemaphoreGive(service->state_mutex);
+    allow_driver_events(service);
+    notify_service_task(service);
 
     publish_event(
         service,
@@ -1859,40 +2289,41 @@ esp_err_t wifi_service_start(wifi_service_t *service)
     return ESP_OK;
 
 rollback:
-    if (service->task != NULL) {
-        request_task_stop(service);
-        esp_err_t task_err = wait_for_task_stop(
-            service,
-            stop_deadline(service));
-        if (task_err != ESP_OK) {
-            if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) ==
-                pdTRUE) {
-                service->lifecycle = WIFI_SERVICE_LIFECYCLE_STOPPING;
-                service->status.interface_state =
-                    WIFI_SERVICE_INTERFACE_STOPPING;
-                service->callback_enabled = false;
-                service->status.last_error = task_err;
-                xSemaphoreGive(service->state_mutex);
-            }
-            ESP_LOGE(
-                TAG,
-                "start rollback could not stop worker: %s",
-                esp_err_to_name(task_err));
-            return task_err;
+    if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) == pdTRUE) {
+        service->start_transaction_pending = false;
+        service->rollback_requested = true;
+        service->rollback_deinit_required = initialized_this_attempt;
+        service->lifecycle = WIFI_SERVICE_LIFECYCLE_ROLLBACK_PENDING;
+        service->callback_enabled = false;
+        xSemaphoreGive(service->state_mutex);
+    }
+
+    drain_binary_semaphore(service->rollback_done);
+    notify_service_task(service);
+    esp_err_t rollback_err = wait_for_rollback_completion(
+        service,
+        stop_deadline(service));
+    if (rollback_err != ESP_OK) {
+        if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) ==
+            pdTRUE) {
+            service->lifecycle = WIFI_SERVICE_LIFECYCLE_ROLLBACK_PENDING;
+            service->callback_enabled = false;
+            service->status.last_error = rollback_err;
+            xSemaphoreGive(service->state_mutex);
         }
+        ESP_LOGE(
+            TAG,
+            "start rollback incomplete: %s",
+            esp_err_to_name(rollback_err));
+        return rollback_err;
     }
-    if (service->driver_started) {
-        (void)esp_wifi_stop();
-        service->driver_started = false;
-    }
-    if (initialized_this_attempt && service->driver_initialized) {
-        (void)esp_wifi_deinit();
-        service->driver_initialized = false;
-    }
+
     if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) == pdTRUE) {
         service->lifecycle = previous_lifecycle;
         service->callback_enabled = true;
         service->status.last_error = err;
+        service->start_attempted = false;
+        service->rollback_deinit_required = false;
         xSemaphoreGive(service->state_mutex);
     }
     ESP_LOGE(TAG, "start failed: %s", esp_err_to_name(err));
@@ -1905,7 +2336,6 @@ esp_err_t wifi_service_stop(wifi_service_t *service)
         return ESP_ERR_INVALID_ARG;
     }
 
-    bool initiate_stop = false;
     if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
@@ -1919,34 +2349,20 @@ esp_err_t wifi_service_stop(wifi_service_t *service)
             WIFI_SERVICE_INTERFACE_STOPPING;
         service->callback_enabled = false;
         service->stop_requested = true;
-        initiate_stop = true;
     } else if (service->lifecycle == WIFI_SERVICE_LIFECYCLE_STOPPING) {
         service->callback_enabled = false;
+        service->stop_requested = true;
     } else {
         xSemaphoreGive(service->state_mutex);
         return ESP_ERR_INVALID_STATE;
     }
     xSemaphoreGive(service->state_mutex);
 
-    if (initiate_stop && !service->driver_stop_requested) {
-        service->driver_stop_requested = true;
-        if (service->driver_started) {
-            esp_err_t driver_err = esp_wifi_stop();
-            if (driver_err != ESP_OK &&
-                driver_err != ESP_ERR_WIFI_NOT_STARTED) {
-                set_last_error(service, driver_err);
-                ESP_LOGE(
-                    TAG,
-                    "driver stop failed: %s",
-                    esp_err_to_name(driver_err));
-            } else {
-                service->driver_started = false;
-            }
-        }
-        notify_service_task(service);
-    }
-
-    esp_err_t err = finish_stop(service, stop_deadline(service));
+    drain_binary_semaphore(service->stop_done);
+    notify_service_task(service);
+    esp_err_t err = wait_for_stop_completion(
+        service,
+        stop_deadline(service));
     if (err == ESP_ERR_TIMEOUT) {
         ESP_LOGW(TAG, "cooperative stop timed out");
     }
@@ -2044,7 +2460,9 @@ static esp_err_t validate_softap_config(
     }
 
     wifi_country_t country;
+    lock_driver(service);
     esp_err_t err = esp_wifi_get_country(&country);
+    unlock_driver(service);
     if (err != ESP_OK) {
         return err;
     }

@@ -8,7 +8,7 @@
 | Componente | `components/wifi_service` |
 | MCU | ESP32-S3-WROOM-1 N16R8 |
 | Framework | ESP-IDF 5.5.7 |
-| Estado | Fundação de lifecycle implementada; conectividade funcional pendente |
+| Estado | Lifecycle e ownership de encerramento implementados; conectividade funcional pendente |
 | Validação física | Boot integrado e lifecycle self-test aprovados em ESP32-S3 (commit `074573f`) |
 
 Este documento materializa o contrato aprovado para o WiFiService. A fundação
@@ -348,13 +348,16 @@ Regras:
 - após timeout, o estado permanece `STOPPING`, novos callbacks não são
   iniciados e uma nova chamada a `stop()` pode concluir o encerramento;
 - após timeout, `start()` continua rejeitado até uma parada bem-sucedida;
-- `deinitialize()` após timeout retorna `ESP_ERR_INVALID_STATE` e não libera
+- `deinitialize()` usa o mesmo timeout cooperativo; após timeout permanece
+  pendente e uma nova chamada pode concluir ou repetir a operação, sem liberar
   recursos;
 - `destroy()` após timeout retorna `ESP_ERR_TIMEOUT`, mantém o handle válido e
   deve ser repetido depois que `stop()` concluir;
 - `destroy()` só libera o handle depois de `stop()` e `deinitialize()` bem
   sucedidos;
-- nenhum recurso é destruído enquanto a tarefa proprietária estiver viva.
+- nenhum recurso é destruído enquanto a tarefa proprietária estiver viva;
+- o worker permanece quiescente em `STOPPED` e é encerrado somente depois de
+  `deinitialize()` confirmar `esp_wifi_deinit()`.
 - falhas ao remover handlers ou limpar interfaces preservam os handles e o
   contexto; `deinitialize()` permanece em `STOPPED` para nova tentativa;
 - falhas durante o rollback de `initialize()` deixam o serviço em `CREATED`
@@ -364,8 +367,26 @@ Regras:
 `initialize()` cria as interfaces e registra handlers, mas não inicializa nem
 inicia o driver Wi-Fi. `start()` inicializa o driver, cria a tarefa e chama
 `esp_wifi_start()` sem carregar credenciais ou solicitar conexão. `stop()`
-interrompe o driver e aguarda a tarefa cooperativamente; após timeout o handle
-permanece válido e uma nova chamada pode concluir a parada.
+solicita ao worker a parada do driver e aguarda cooperativamente a confirmação;
+após timeout o handle permanece válido e uma nova chamada pode concluir a
+parada. O worker continua vivo e quiescente enquanto o lifecycle está em
+`STOPPED`, permitindo que `deinitialize()` solicite ao próprio worker a
+execução de `esp_wifi_deinit()`. Handlers, interfaces, filas e o handle só são
+liberados depois da confirmação do deinitialize e do término do worker.
+
+O timeout de `deinitialize()` reutiliza `cooperative_stop_timeout_ms`. Se o
+worker não responder, o lifecycle permanece em `DEINITIALIZING` e o cleanup
+fica pendente; uma nova chamada pode aguardar a operação em andamento ou
+repetir a operação depois de uma falha. `DEINITIALIZED` nunca representa
+apenas uma intenção de deinitialize. `ESP_ERR_WIFI_NOT_INIT` é aceito como
+confirmação de que o driver já está desinicializado. Outros erros preservam
+recursos e impedem `destroy()`.
+
+O rollback de `start()` distingue driver não inicializado, inicializado,
+iniciado e parcialmente encerrado. O worker executa as chamadas necessárias
+em ordem; falha ou timeout deixa rollback pendente e impede destruição
+prematura. O lifecycle do serviço e o estado operacional do driver são
+domínios distintos.
 
 Como SoftAP funcional está fora deste gate, um `STOP_SOFTAP` aceito pela
 Command Queue não altera o driver: a tarefa publica um evento de erro com
@@ -466,6 +487,14 @@ com Access Point foi solicitada. Portanto, esta evidência valida o lifecycle
 exercitado pelo smoke test e o boot integrado; não valida conexão Station,
 reconexão, SoftAP funcional, falhas forçadas de cleanup ou cenários de
 timeout/overflow.
+
+Após a correção de ownership, o lifecycle foi repetido em hardware com
+ESP-IDF 5.5.7 e `CONFIG_WIFI_SERVICE_RUN_LIFECYCLE_SELF_TEST=y`. O log
+registrou `WiFiService lifecycle self-test: ESP_OK`, incluindo stop, stop
+idempotente, restart, deinitialize e destroy. Essa evidência valida o
+lifecycle e a execução básica do worker no hardware; falhas injetadas e
+cenários de timeout continuam pendentes. A captura está registrada em
+`docs/subsystems/wifi/evidence/G3-OWNERSHIP-2026-12-21-selftest.log`.
 
 Como o driver Wi-Fi passou a ser linkado pelo firmware integrado, a partição
 `factory` foi ampliada de 1 MiB para 2 MiB. O binário atual ocupa

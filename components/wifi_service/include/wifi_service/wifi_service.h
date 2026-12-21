@@ -272,11 +272,20 @@ esp_err_t wifi_service_start(wifi_service_t *service);
 
 /*
  * stop() is cooperative and idempotent after a successful stop. It disables
- * new event-sink calls, cancels pending work and waits up to the configured
- * timeout. On ESP_ERR_TIMEOUT the object remains valid, start() remains
- * rejected, and a later stop() must complete before deinitialize() or
- * destroy() can release resources. destroy() propagates the timeout and does
- * not free the handle in that case.
+ * new event-sink calls, asks the worker to stop the driver, cancels pending
+ * work and waits up to the configured timeout. The worker remains quiescent
+ * while the service is STOPPED so that deinitialize() can ask the same worker
+ * to deinitialize the driver. On ESP_ERR_TIMEOUT the object remains valid,
+ * start() remains rejected, and a later stop() must complete before
+ * deinitialize() or destroy() can release resources. destroy() propagates the
+ * timeout and does not free the handle in that case.
+ *
+ * deinitialize() uses the same cooperative timeout. The driver deinitialize
+ * operation is executed by the worker before handlers, interfaces and queues
+ * are released. A timeout or driver error preserves the handle and resources;
+ * a later deinitialize() may retry or complete an operation already in
+ * progress. destroy() cannot release a service until deinitialize() and worker
+ * termination are confirmed.
  */
 esp_err_t wifi_service_stop(wifi_service_t *service);
 esp_err_t wifi_service_deinitialize(wifi_service_t *service);

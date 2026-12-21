@@ -327,12 +327,12 @@ Todas as chamadas normais a `esp_wifi_*`, inclusive `set_config`,
 serializadas pelo serviço. O handler ESP-IDF somente copia payload mínimo e
 publica na Internal Event Queue/fallback.
 
-O comportamento atual de `stop()` chama `esp_wifi_stop()` fora do worker
-enquanto o worker pode estar processando uma operação. Isso deve ser revisado
-antes da implementação funcional: o caminho recomendado é sinalizar parada,
-notificar o worker para interromper espera de evento/backoff, fazer o worker
-cancelar a operação e somente então finalizar o driver. A correção evita
-corrida entre `connect()` e `stop()`.
+O worker é o proprietário de `esp_wifi_stop()` e `esp_wifi_deinit()`. `stop()`
+somente sinaliza a parada, desabilita novos callbacks e aguarda a confirmação
+do worker. Depois de confirmar `esp_wifi_stop()`, o worker permanece
+quiescente em `STOPPED` até `deinitialize()`, quando executa
+`esp_wifi_deinit()` e termina. Nenhum caminho público chama essas APIs
+diretamente.
 
 O timeout cooperativo validado no Gate 2 permanece obrigatório. `stop()` deve
 aguardar a confirmação da tarefa até `cooperative_stop_timeout_ms`. Se uma
@@ -341,12 +341,38 @@ caso de timeout, o lifecycle permanece em `STOPPING`, o handle continua
 válido, nenhum recurso é destruído e uma chamada posterior a `stop()` deve
 poder concluir o encerramento antes de `deinitialize()`/`destroy()`.
 
+`deinitialize()` usa o mesmo `cooperative_stop_timeout_ms`. Se o worker não
+responder, o lifecycle permanece em `DEINITIALIZING`, o cleanup pendente fica
+registrado e o handle, o worker, o driver, os handlers, as interfaces e as
+filas são preservados. Uma chamada posterior pode aguardar uma operação em
+andamento ou solicitar nova tentativa, sem chamadas concorrentes ao driver.
+`DEINITIALIZED` só é publicado após confirmação de `esp_wifi_deinit()` e do
+término do worker. `destroy()` não libera recursos em timeout ou falha.
+
+Erro diferente de `ESP_ERR_WIFI_NOT_STARTED` em `esp_wifi_stop()` mantém o
+lifecycle em `STOPPING`; erro diferente de `ESP_ERR_WIFI_NOT_INIT` em
+`esp_wifi_deinit()` mantém o cleanup pendente. Os erros `NOT_STARTED` e
+`NOT_INIT` são resultados terminais equivalentes à operação já concluída.
+Estados operacionais do driver são acompanhados separadamente do lifecycle do
+serviço, incluindo estados de parada, deinitialize e estado desconhecido para
+falhas parciais.
+
+O rollback de `start()` é transacional: driver não inicializado não requer
+cleanup; driver inicializado requer `deinit`; driver iniciado requer `stop`
+seguido de `deinit`; estado parcialmente encerrado é repetido pelo worker até
+ser confirmado. Falha ou timeout deixa o serviço em rollback pendente, sem
+destruir recursos prematuramente.
+
 ### 8.2 Eventos atrasados
 
 Eventos produzidos pelo driver durante `esp_wifi_stop()` não podem contaminar
 um restart posterior. O Gate 3 deve testar e, se necessário, introduzir uma
 época/generation de operação ou uma barreira equivalente para descartar
-eventos antigos depois do cleanup da fila.
+eventos antigos depois do cleanup da fila. A implementação desta etapa usa
+geração por ciclo, bloqueio de aceitação de eventos, espera dos handlers em
+andamento e drenagem das filas/fallback antes de reabrir o próximo ciclo. Os
+handlers continuam não bloqueantes e a Command Queue permanece separada da
+Internal Event Queue.
 
 ### 8.3 Credenciais
 
@@ -733,21 +759,39 @@ A revisão posterior confirmou:
   Controller e WiFiService, mas não observa dados parcialmente escritos dentro
   de cada serviço.
 
-Permanecem pendências arquiteturais para um incremento futuro:
+Após esta implementação, permanecem pendentes a validação automatizada e
+física desta correção. Os pontos arquiteturais tratados nesta etapa são:
 
-1. `esp_wifi_stop()` e `esp_wifi_deinit()` ainda aparecem em caminhos executados
-   fora do worker, especialmente `stop()`, rollback de `start()` e
-   `deinitialize()`. O ownership exclusivo do worker para encerramento do
-   driver ainda não está completo.
+1. `esp_wifi_stop()` e `esp_wifi_deinit()` foram removidos dos caminhos
+   públicos de `stop()`, rollback de `start()` e `deinitialize()`: ownership
+   exclusivo do worker implementado; build e self-test automatizado/físico
+   aprovados. Timeout, falhas injetadas e ciclos físicos adicionais continuam
+   pendentes.
 2. `WIFI_REASON_ASSOC_FAIL` ainda é agrupado com autenticação em
    `normalize_disconnect_reason()`. A política documentada deve classificá-lo
    separadamente de `AUTH_FAIL`/timeouts de handshake.
 3. Os parâmetros de retry/backoff continuam configurados, mas ainda não
    implementam uma política de reconexão automática.
 
-Essas pendências não invalidam o resultado funcional de G3-01, mas impedem
-declarar concluída a evolução arquitetural de retry, cancelamento e ownership
-completo do driver.
+Os itens 2 e 3 permanecem fora desta etapa. A correção de ownership não altera
+o resultado funcional de G3-01, mas não deve ser declarada validada em hardware
+antes da execução da matriz abaixo.
+
+### Matriz de validação desta etapa
+
+| Cenário | Classificação atual | Evidência exigida |
+|---|---|---|
+| initialize/start | implementado; validado somente em teste automatizado e hardware | build, self-test e lifecycle observado |
+| stop | implementado; validado somente em hardware pelo self-test | log do worker, `STOPPED`, sem chamada externa |
+| stop idempotente | implementado; validado somente em hardware pelo self-test | segunda chamada `ESP_OK`, sem novo stop |
+| restart | implementado; validado somente em hardware pelo self-test | novo ciclo sem evento antigo |
+| rollback de start | implementado; validação automatizada/física pendente | falha injetada e cleanup confirmado |
+| deinitialize | implementado; validado somente em hardware pelo self-test | `DEINITIALIZED` somente após worker terminar |
+| destroy | implementado; validado somente em hardware pelo self-test | ausência de task/handles após destroy |
+| timeout de stop/deinitialize | implementado; validação aplicável pendente | handle preservado e nova chamada concluindo |
+
+Evidência do self-test:
+[`evidence/G3-OWNERSHIP-2026-12-21-selftest.log`](evidence/G3-OWNERSHIP-2026-12-21-selftest.log).
 
 ## 16. Fora do escopo confirmado
 

@@ -1,0 +1,22 @@
+WiFiService driver ownership self-test evidence
+Hardware: ESP32-S3-WROOM-1 N16R8
+Framework: ESP-IDF 5.5.7
+Port: /dev/ttyACM0
+Firmware: lifecycle self-test build with CONFIG_WIFI_SERVICE_RUN_LIFECYCLE_SELF_TEST=y
+
+Relevant serial output:
+
+```text
+I (1309) wifi_service: infrastructure initialized
+I (1459) wifi_service: service started
+I (1469) wifi:flush txq
+I (1479) wifi_service: service started
+I (1489) wifi:flush txq
+I (1509) wifi_service: infrastructure deinitialized
+I (1509) yz_firmware: WiFiService lifecycle self-test: ESP_OK
+```
+
+The self-test exercised create, initialize, duplicate initialize rejection,
+start, duplicate start rejection, stop, idempotent stop, restart, stop,
+deinitialize and destroy. The board booted the integrated application after
+the self-test and remained responsive through UI initialization.
