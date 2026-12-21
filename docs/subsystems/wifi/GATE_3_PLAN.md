@@ -100,7 +100,12 @@ tentativa e número máximo de tentativas por perfil. Os parâmetros de backoff,
 timeout de tentativa e tentativas por perfil são usados pelo worker; o scan
 explícito permanece reservado para incremento posterior.
 
-### 3.2 Lacunas do diagnóstico inicial
+### 3.2 Lacunas do diagnóstico inicial — histórico pré-implementação
+
+> Os itens desta subseção são um registro do diagnóstico realizado antes da
+> implementação do Gate 3. Eles não descrevem o comportamento atual e não
+> devem ser lidos como pendências do incremento concluído. O estado atual está
+> consolidado nas seções 11, 12 e 15.
 
 Os itens abaixo registram o baseline encontrado antes da implementação do Gate
 3 e não descrevem o comportamento atual:
@@ -123,8 +128,9 @@ Os itens abaixo registram o baseline encontrado antes da implementação do Gate
 9. Eventos de autenticação e AP indisponível são declarados na API, mas uma
    desconexão atualmente publica apenas `DISCONNECTED` e `STATE_CHANGED`.
 10. Não há timeout de associação nem timeout de obtenção de IPv4.
-11. Não há política de cancelamento de conexão/retry para `disconnect()` ou
-    troca de perfil.
+11. No baseline anterior, não havia política de cancelamento de conexão/retry
+    para `disconnect()` ou troca de perfil; a política atual está implementada
+    e validada para a desconexão solicitada.
 12. Não há limpeza de credencial Station temporária, pois o fluxo ainda não
     existe.
 13. `app_main` inicia o serviço, mas não solicita conexão e o sink apenas
@@ -532,7 +538,7 @@ mais uma lista de tarefas abertas:
 | Retry/backoff cooperativo e reconexão básica | implementada; reconexão após reinicialização validada |
 | `disconnect()` solicitado, inclusive cancelamento de retry/backoff | concluída e validada no self-test físico |
 | Integração assíncrona com firmware, UI e encoder | concluída e validada no boot integrado |
-| Documentação e evidências | em consolidação nesta revisão |
+| Documentação e evidências | concluídas e publicadas |
 
 O scan explícito não será implementado neste incremento: a conexão Station usa
 `WIFI_ALL_CHANNEL_SCAN`. Troca de perfil e SoftAP continuam como contratos
