@@ -3,7 +3,8 @@
 | Campo | Valor |
 |---|---|
 | Data | 21/12/2026 |
-| Commit funcional | `09e755e` |
+| Commit da implementação | `09e755e` |
+| Commit do self-test opcional | `b995519` |
 | Framework | ESP-IDF 5.5.7 |
 | Hardware-alvo | ESP32-S3-WROOM-1 N16R8 |
 | Projeto | `firmware/` |
@@ -15,6 +16,9 @@
 2. Executar `idf.py build` em `firmware/`.
 3. Executar `components/config_manager/test/run_host_tests.sh`.
 4. Verificar `git diff --check`.
+5. Para a validação física explícita, habilitar temporariamente
+   `CONFIG_WIFI_SERVICE_RUN_DISCONNECT_SELF_TEST`, executar `idf.py build`,
+   gravar com `idf.py -p /dev/ttyACM0 flash` e monitorar o boot.
 
 ## Resultado
 
@@ -32,16 +36,27 @@ O código implementa o processamento assíncrono de `disconnect()` no worker,
 cancelamento de retry/backoff, motivo `REQUESTED`, atualização de link/IPv4 e
 sequenciamento seguro de `disconnect()` seguido de `connect()`.
 
-A validação física de uma solicitação explícita de `disconnect()` não foi
-executada neste registro: o firmware integrado não possui comando de
-manutenção para disparar essa API durante o runtime. As evidências físicas
-existentes de Station, `CONNECTED`, `IP_ACQUIRED`, UI e encoder permanecem nos
-registros G3-01 e G3-OWNERSHIP.
+Como o firmware integrado não possui comando de manutenção para disparar essa
+API durante o runtime, foi incluído um self-test opcional de hardware,
+desabilitado por padrão. Ele cria um serviço isolado, solicita conexão,
+solicita `disconnect()` e verifica `DISCONNECTED`, `REQUESTED`, link `DOWN` e
+IPv4 `LOST`, antes de destruir o serviço. Não expõe credenciais.
+
+Na execução física temporária com o self-test habilitado, o resultado foi
+aprovado:
+
+```text
+I (4500) wifi_service: event=6 state=8 profile=1 disconnect=1 driver_reason=8 link=0 ipv4=3 ipv4_ready=false error=ESP_OK
+I (4570) yz_firmware: WiFiService disconnect self-test: ESP_OK
+```
+
+O self-test foi então desabilitado novamente antes da gravação final do
+firmware de produção.
 
 ## Regressão física de boot integrado
 
-O firmware do commit `681247c` foi gravado em `/dev/ttyACM0` com `idf.py
-flash`, sem apagar a partição `config`, e monitorado por 20 segundos.
+O firmware de produção do commit `b995519` foi gravado em `/dev/ttyACM0` com
+`idf.py flash`, sem apagar a partição `config`, e monitorado por 16 segundos.
 Hardware: ESP32-S3-WROOM-1 N16R8. O boot confirmou ESP-IDF 5.5.7,
 inicialização do WiFiService, seleção do perfil `1`, associação ao AP,
 aquisição de IPv4 e inicialização da UI:
@@ -49,10 +64,11 @@ aquisição de IPv4 e inicialização da UI:
 ```text
 I (1160) app_init: ESP-IDF:          v5.5.7
 I (1490) wifi_service: event=2 state=4 profile=1 disconnect=0
-I (4040) wifi_service: event=3 state=5 profile=1 disconnect=0
-I (5080) wifi_service: event=9 state=5 profile=1 disconnect=0 ipv4_ready=true
+I (4060) wifi_service: event=3 state=5 profile=1 disconnect=0
+I (5110) wifi_service: event=9 state=5 profile=1 disconnect=0 ipv4_ready=true
 I (7070) yz_firmware: main UI readiness confirmed
 ```
 
-Essa execução valida a regressão do boot integrado, Station, IPv4 e UI, mas
-não constitui validação da chamada explícita `wifi_service_disconnect()`.
+Essa execução valida a regressão do boot integrado, Station, IPv4 e UI com o
+self-test desabilitado. A chamada explícita `wifi_service_disconnect()` foi
+validada separadamente pelo self-test físico acima.
