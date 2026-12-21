@@ -269,7 +269,8 @@ O Application Controller é o único ponto de entrada para comandos originados n
 
 ### 7.5 WiFiService
 
-- **Estado:** CONTRACT-DEFINED; implementação e validação de conectividade pendentes.
+- **Estado:** implementação Station e desconexão solicitada disponíveis; troca
+  de perfil, SoftAP e validações físicas incrementais ainda pendentes.
 - **SDD específico:** [subsystems/wifi/SDD.md](../subsystems/wifi/SDD.md).
 
 Responsabilidades: provisionamento/configuração de rede, conexão, reconexão, estado do link, IP e disponibilização de conectividade aos consumidores autorizados. Não conhece emissoras, decoder, UI ou WebAdmin.
@@ -513,7 +514,7 @@ fora do escopo atual e deverão ser definidos para produção.
 | ID | Item | Estado | Próxima ação |
 |---|---|---|---|
 | P-01 | Validação física do firmware integrado display + encoder | CONCLUÍDA | Evidência registrada no README e nesta revisão |
-| P-02 | Wi-Fi e provisionamento | CONTRACT-DEFINED; validação pendente | Implementação funcional e validação no firmware integrado |
+| P-02 | Wi-Fi e provisionamento | Station e desconexão implementados; validação física incremental pendente | Completar profile change/SoftAP e executar matriz física |
 | P-03 | PCM5102A, pinagem e saída I²S | PENDING | Hardware test de áudio |
 | P-04 | Decoder, codecs e transporte de stream | PENDING | Pesquisa, PoC e SDD de áudio |
 | P-05 | BME280, interface, endereço e GPIOs | PENDING | Hardware test/SDD BME280 |
@@ -560,3 +561,4 @@ A ordem detalhada pode ser ajustada por Issues, mas nenhuma etapa pode violar os
 | 20/12/2026 | Issue #2 concluída no hardware: power cycle com recuperação de oito perfis, fault recovery da geração 9 e 1000 atualizações até a geração 1009; NVS `used=61/free=1955/available=1829/total=2016`. |
 | 20/12/2026 | Issue #2: cobertura CRUD explícita validada no harness, incluindo defaults, inclusão, consulta, atualização, remoção após reabertura e reinclusão; ciclo final `generation=1012→2012`. |
 | 20/12/2026 | Issue #3: contratos do WiFiService definidos; lifecycle cooperativo, filas separadas, event sink desacoplado, perfis via ConfigManager, credenciais temporárias e estados independentes de associação/IP registrados. |
+| 21/12/2026 | Issue #3: `disconnect()` implementado no worker; cancelamento de retry/backoff, motivo `REQUESTED`, IPv4 `LOST` e sequência segura `disconnect()` → `connect()` registrados. |

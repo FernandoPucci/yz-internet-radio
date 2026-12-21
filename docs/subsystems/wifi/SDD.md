@@ -8,14 +8,14 @@
 | Componente | `components/wifi_service` |
 | MCU | ESP32-S3-WROOM-1 N16R8 |
 | Framework | ESP-IDF 5.5.7 |
-| Estado | Lifecycle, ownership, conexão Station G3-01 e retry/backoff implementados |
+| Estado | Lifecycle, ownership, conexão Station, retry/backoff e desconexão solicitada implementados |
 | Validação física | Boot integrado, lifecycle self-test e `CONNECTED` + `IP_ACQUIRED` aprovados em ESP32-S3 |
 
 Este documento materializa o contrato aprovado para o WiFiService. A
 implementação atual cobre ownership, infraestrutura, filas, tarefa, lifecycle,
-diagnóstico, snapshots, conexão Station do G3-01 e retry/backoff cooperativo.
-SoftAP funcional continua pendente; a política de reconexão ainda requer
-validação física específica.
+diagnóstico, snapshots, conexão Station, retry/backoff cooperativo e
+desconexão Station solicitada. SoftAP funcional e troca de perfil continuam
+pendentes; a desconexão ainda requer validação física específica.
 
 ## 2. Escopo
 
@@ -28,7 +28,8 @@ validação física específica.
 - filas de comandos e eventos internos;
 - callback/event sink desacoplado;
 - leitura de perfis através do ConfigManager;
-- regras para futuras reconexões e provisionamento.
+- regras para futuras reconexões e provisionamento;
+- cancelamento cooperativo da conexão Station, retry e backoff.
 - criação transacional de interfaces e handlers;
 - tarefa cooperativa e filas independentes;
 - fallback reservado para eventos críticos e diagnóstico de overflow;
@@ -43,9 +44,11 @@ validação física específica.
 - alteração do schema do ConfigManager;
 - integração funcional com AudioEngine.
 
-`connect()` inicia a conexão Station de forma assíncrona. Os comandos ainda não
-implementados, como `disconnect()` e alteração de perfil, são aceitos pela
-Command Queue e reportam `ESP_ERR_NOT_SUPPORTED` por evento de erro, sem
+`connect()` e `disconnect()` iniciam operações Station de forma assíncrona.
+`disconnect()` cancela tentativa, retry e backoff; uma desconexão solicitada
+publica `WIFI_SERVICE_DISCONNECT_REASON_REQUESTED` e não inicia reconexão
+automática. Alteração de perfil e SoftAP continuam aceitos somente como
+contratos de fila e reportam `ESP_ERR_NOT_SUPPORTED` por evento de erro, sem
 simular sucesso.
 
 ## 3. Fronteiras arquiteturais
@@ -401,6 +404,14 @@ agenda nova tentativa com backoff exponencial entre
 worker, portanto eventos, comandos e `stop()` podem interrompê-la sem
 `vTaskDelay()` longo. A obtenção de IPv4 zera o backoff da próxima rodada.
 
+Quando `disconnect()` é solicitado, o comando é aceito somente pela
+`Command Queue` e processado no worker. O worker cancela retry/backoff e, se
+houver associação ou tentativa ativa, chama `esp_wifi_disconnect()`. O evento
+do driver é normalizado como `REQUESTED`, com link `DOWN`, IPv4 `LOST` e sem
+novo retry. Se a operação já estiver em backoff ou desconectada, o worker
+atualiza o snapshot sem chamar o driver. Chamadas repetidas são idempotentes.
+Uma chamada `connect()` posterior pode iniciar novamente a seleção de perfis.
+
 Como SoftAP funcional está fora deste gate, um `STOP_SOFTAP` aceito pela
 Command Queue não altera o driver: a tarefa publica um evento de erro com
 `ESP_ERR_NOT_SUPPORTED`. A semântica pública assíncrona permanece inalterada.
@@ -471,6 +482,8 @@ AudioOutput.
 Ainda permanecem pendentes nesta etapa:
 
 - validação física da política de retry/backoff e reconexão automática;
+- validação física de `disconnect()` durante conexão, associação estabelecida e
+  backoff;
 - falha forçada no rollback de `start()`;
 - timeouts controlados de `stop()` e `deinitialize()`;
 - falhas forçadas de `esp_wifi_stop()` e `esp_wifi_deinit()`;

@@ -16,8 +16,9 @@
 O Gate 2 entregou corretamente a infraestrutura e o lifecycle do WiFiService.
 O Gate 3 implementa a conexão Station assíncrona, seleção ordenada de perfis,
 tentativas limitadas por perfil e backoff crescente para novas rodadas.
-Desconexão e troca de perfil ainda são deliberadamente `ESP_ERR_NOT_SUPPORTED`
-nesta etapa; SoftAP funcional permanece fora do escopo.
+O incremento de 21/12/2026 implementa a desconexão Station solicitada;
+troca de perfil ainda é deliberadamente `ESP_ERR_NOT_SUPPORTED` e SoftAP
+funcional permanece fora do escopo.
 
 O Gate 3 deve implementar a operação real somente no worker do WiFiService,
 mantendo:
@@ -309,8 +310,10 @@ autenticação.
   para permitir recuperação do AP sem intervenção manual; isso é uma retry
   contínua limitada por teto de 30 s, não um loop agressivo.
 - Ao obter IPv4, zerar o backoff e os contadores de uma nova rodada.
-- `disconnect()` e `request_profile_change()` permanecem fora deste incremento;
-  seus comandos reportam `ESP_ERR_NOT_SUPPORTED` e não alteram a rodada.
+- `disconnect()` cancela conexão, retry e backoff no worker. O evento resultante
+  usa `WIFI_SERVICE_DISCONNECT_REASON_REQUESTED` e não agenda reconexão.
+- `request_profile_change()` permanece fora deste incremento e reporta
+  `ESP_ERR_NOT_SUPPORTED` por evento de erro.
 - `stop()` cancela scan, associação, DHCP aguardado e retry. Nenhum retry
   deve ser agendado após `stop()`.
 - Comando `connect()` repetido durante uma rodada deve ser coalescido ou
@@ -447,6 +450,7 @@ como aprovado por compilação ou inspeção de código.
 | G3-12 | Perfil OPEN válido | Persistir AP aberto | Conexão sem consulta/despejo de senha; buffer de senha permanece zerado |
 | G3-13 | Stop durante scan/conexão/retry | Solicitar `wifi_service_stop()` em cada fase | Cancelamento cooperativo, `STOPPED`, sem novos callbacks após confirmação e restart limpo |
 | G3-14 | Comandos repetidos | Enviar connect/disconnect/profile change em sequência | Sem corrida ou conexão concorrente; overflow/coalescência contabilizados quando aplicável |
+| G3-17 | Desconexão solicitada | Solicitar `disconnect()` conectado, conectando e em backoff | Operação aceita pela fila; worker cancela retry/backoff; estado `DISCONNECTED`, link `DOWN`, IPv4 `LOST`, motivo `REQUESTED`, sem reconexão automática |
 | G3-15 | Ciclos repetidos | Executar conectar, desligar AP, recuperar e parar várias vezes | Sem crescimento observável de memória, filas presas, callbacks duplicados ou degradação da UI |
 | G3-16 | Estabilidade da integração | Girar encoder e observar display durante scan, retry e reconexão | Encoder, display, Application Controller e UI permanecem responsivos |
 
@@ -482,6 +486,8 @@ O Gate 3 será aprovado somente quando todos forem verdadeiros:
   diagnóstico reproduzível;
 - perda e retorno do AP/sinal são recuperados em hardware;
 - backoff, limite por perfil, cancelamento e stop são observáveis;
+- `disconnect()` cancela tentativa/retry/backoff e não inicia reconexão
+  automática após solicitação explícita;
 - `stop()` não deixa retry ou callback ativo;
 - UI, encoder e Application Controller permanecem responsivos;
 - nenhum log, evento, getter ou diagnóstico contém senha;
@@ -819,3 +825,28 @@ automatizada ou física.
 - teste de acesso à Internet;
 - alteração do schema de perfis;
 - merge automático.
+
+## 17. Incremento de desconexão Station — 21/12/2026
+
+O commit `09e755e` implementa `wifi_service_disconnect()` no worker do
+WiFiService. A operação:
+
+- cancela conexão, retry, backoff, deadlines e o marcador de reconexão;
+- chama `esp_wifi_disconnect()` somente no worker quando há tentativa ou
+  associação Station ativa;
+- publica `DISCONNECTED` com motivo `REQUESTED`, link `DOWN` e IPv4 `LOST`;
+- não agenda reconexão automática após solicitação explícita;
+- adia um `connect()` recebido durante a confirmação da desconexão;
+- descarta um evento de desconexão atrasado após timeout controlado da
+  confirmação.
+
+O build integrado e os testes host disponíveis foram executados com sucesso.
+A validação física específica de `disconnect()` permanece pendente porque o
+firmware integrado atual não expõe um comando de manutenção para solicitar
+essa API durante a execução. A evidência do build está em
+[`evidence/G3-DISCONNECT-2026-12-21-build.md`](evidence/G3-DISCONNECT-2026-12-21-build.md).
+
+O scan explícito continua fora deste incremento: a conexão Station mantém
+`WIFI_ALL_CHANNEL_SCAN`, sem `WIFI_EVENT_SCAN_DONE`. A decisão é manter essa
+estratégia até existir necessidade concreta demonstrada por teste ou pela
+Issue #29.
