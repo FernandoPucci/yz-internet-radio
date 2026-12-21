@@ -41,7 +41,29 @@ funcional não for concluída.
 A task de áudio só produz blocos PCM e chama `i2s_channel_write()` com timeout
 finito. Ela nunca chama LVGL.
 
-## 4. Formato inicial e DMA
+## 4. Observabilidade do diagnóstico
+
+O snapshot publicado pelo componente contém somente métricas observáveis pela
+implementação:
+
+- estado atual e etapa da sequência;
+- sample rate, bits PCM, largura do slot e parâmetros DMA;
+- frames efetivamente aceitos por `i2s_channel_write()`;
+- número de chamadas de escrita;
+- falhas de escrita e timeouts de escrita;
+- último `esp_err_t` retornado;
+- tempo de execução e ciclos completos da sequência.
+
+`frames_sent` conta frames estéreo completos, com dois samples de 32 bits por
+frame, derivados de `bytes_written`. O contador não comprova a integridade
+elétrica do sinal no pino.
+
+O driver utilizado não fornece um indicador direto de underrun ou overrun
+analógico/I²S para esta implementação. Portanto, esses contadores não são
+exibidos nem inferidos a partir de timeout de escrita. Um timeout é registrado
+somente como falha/timeout da chamada de escrita.
+
+## 5. Formato inicial e DMA
 
 Parâmetros iniciais, ainda sujeitos a medição:
 
@@ -61,7 +83,7 @@ A seleção de 32/32 bits mantém BCLK em `64 × 48 kHz = 3,072 MHz`, compatíve
 com o modo de três fios documentado para o PCM5102A. O DMA é um ponto inicial,
 não um valor consolidado de produto.
 
-## 5. Sequência PCM
+## 6. Sequência PCM
 
 ```text
 SILENCE → LEFT ONLY → SILENCE → RIGHT ONLY → STEREO → repeat
@@ -70,7 +92,7 @@ SILENCE → LEFT ONLY → SILENCE → RIGHT ONLY → STEREO → repeat
 O canal inativo recebe amostras zero. A geração usa fase acumulada inteira e
 uma tabela senoidal, evitando cálculo de ponto flutuante por amostra.
 
-## 6. UI e comandos
+## 7. UI e comandos
 
 A UI consome um snapshot convertido por `app_main`. O comando de alternância
 segue o caminho:
@@ -79,11 +101,13 @@ segue o caminho:
 UI LVGL → Application Controller → audio_output_i2s
 ```
 
-A tela exibe o padrão, L/R ativos, frequência, formato, DMA e contadores de
-falhas. O estado do áudio não é acessado diretamente pela task de áudio.
+A tela exibe o padrão, L/R ativos, frequência, formato, DMA, frames enviados,
+escritas, falhas, timeouts, tempo e último erro. O estado do áudio não é
+acessado diretamente pela task de áudio.
 
-## 7. Pendências de validação
+## 8. Pendências de validação
 
+- Registro executado: [VALIDATION.md](VALIDATION.md).
 - confirmar continuidade GPIO38→BCK, GPIO2→LCK e GPIO1→DIN;
 - confirmar VIN/GND e ausência de curto antes de energizar;
 - identificar o esquema do breakout e a topologia da P2;

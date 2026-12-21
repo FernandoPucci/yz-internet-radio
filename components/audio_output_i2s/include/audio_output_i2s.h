@@ -68,9 +68,10 @@ typedef struct {
     uint32_t stage_duration_ms;
     uint32_t runtime_ms;
     uint32_t cycle_count;
-    uint32_t write_failures;
-    uint32_t underrun_count;
-    uint32_t overrun_count;
+    uint64_t frames_sent;
+    uint64_t write_calls;
+    uint64_t write_failures;
+    uint64_t write_timeouts;
     esp_err_t last_error;
 } audio_output_i2s_snapshot_t;
 

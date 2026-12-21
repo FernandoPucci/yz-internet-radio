@@ -91,6 +91,7 @@ static esp_err_t initialize_default_nvs(void)
     return err;
 }
 
+#if !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
 static void wifi_event_sink(
     const wifi_service_event_t *event,
     void *context)
@@ -110,9 +111,10 @@ static void wifi_event_sink(
         (unsigned)event->driver_reason,
         (int)event->status.station_link,
         (int)event->status.station_ipv4,
-        event->status.ipv4_ready ? "true" : "false",
-        esp_err_to_name(event->error));
+         event->status.ipv4_ready ? "true" : "false",
+         esp_err_to_name(event->error));
 }
+#endif
 
 static void cleanup_wifi_service(firmware_context_t *firmware)
 {
@@ -457,12 +459,12 @@ static esp_err_t ui_diagnostic_provider(
                 audio_snapshot.stage_duration_ms;
             ui_state->audio.runtime_ms = audio_snapshot.runtime_ms;
             ui_state->audio.cycle_count = audio_snapshot.cycle_count;
+            ui_state->audio.frames_sent = audio_snapshot.frames_sent;
+            ui_state->audio.write_calls = audio_snapshot.write_calls;
             ui_state->audio.write_failures =
                 audio_snapshot.write_failures;
-            ui_state->audio.underrun_count =
-                audio_snapshot.underrun_count;
-            ui_state->audio.overrun_count =
-                audio_snapshot.overrun_count;
+            ui_state->audio.write_timeouts =
+                audio_snapshot.write_timeouts;
             ui_state->audio.last_error = audio_snapshot.last_error;
         }
     }

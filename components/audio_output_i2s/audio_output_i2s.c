@@ -70,9 +70,47 @@ static void set_error(audio_output_i2s_t *output, esp_err_t error)
     xSemaphoreGive(output->state_mutex);
 }
 
+static void update_runtime_locked(audio_output_i2s_t *output)
+{
+    if (output->started_at_us == 0U) {
+        output->snapshot.runtime_ms = 0U;
+        return;
+    }
+
+    const uint64_t now_us = (uint64_t)esp_timer_get_time();
+    output->snapshot.runtime_ms =
+        (uint32_t)((now_us - output->started_at_us) / 1000U);
+}
+
+static void record_write_result(
+    audio_output_i2s_t *output,
+    esp_err_t error,
+    size_t bytes_written,
+    size_t expected_bytes,
+    bool count_failure)
+{
+    if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+        return;
+    }
+
+    ++output->snapshot.write_calls;
+    output->snapshot.frames_sent +=
+        bytes_written / (2U * sizeof(output->pcm_buffer[0]));
+    if (count_failure && (error != ESP_OK || bytes_written != expected_bytes)) {
+        ++output->snapshot.write_failures;
+        if (error == ESP_ERR_TIMEOUT) {
+            ++output->snapshot.write_timeouts;
+        }
+        output->snapshot.last_error =
+            error != ESP_OK ? error : ESP_ERR_INVALID_SIZE;
+    }
+    xSemaphoreGive(output->state_mutex);
+}
+
 static void set_pattern(
     audio_output_i2s_t *output,
-    audio_output_i2s_pattern_t pattern)
+    audio_output_i2s_pattern_t pattern,
+    bool log_at_info)
 {
     bool left_active =
         pattern == AUDIO_OUTPUT_I2S_PATTERN_LEFT_ONLY ||
@@ -89,12 +127,21 @@ static void set_pattern(
     output->snapshot.right_active = right_active;
     xSemaphoreGive(output->state_mutex);
 
-    ESP_LOGI(
-        TAG,
-        "pattern=%s left=%s right=%s",
-        pattern_name(pattern),
-        left_active ? "on" : "off",
-        right_active ? "on" : "off");
+    if (log_at_info) {
+        ESP_LOGI(
+            TAG,
+            "pattern=%s left=%s right=%s",
+            pattern_name(pattern),
+            left_active ? "on" : "off",
+            right_active ? "on" : "off");
+    } else {
+        ESP_LOGD(
+            TAG,
+            "pattern=%s left=%s right=%s",
+            pattern_name(pattern),
+            left_active ? "on" : "off",
+            right_active ? "on" : "off");
+    }
 }
 
 static int32_t sine_sample(uint32_t phase)
@@ -142,6 +189,7 @@ static void fill_pcm(
     audio_output_i2s_pattern_t pattern,
     uint64_t stage_sample,
     uint64_t stage_total,
+    size_t frame_offset,
     size_t frames)
 {
     const bool left_active =
@@ -157,8 +205,10 @@ static void fill_pcm(
             sample = faded_sample(output, stage_sample + frame, stage_total);
             output->phase += output->phase_increment;
         }
-        output->pcm_buffer[frame * 2U] = left_active ? sample : 0;
-        output->pcm_buffer[frame * 2U + 1U] = right_active ? sample : 0;
+        const size_t buffer_frame = frame_offset + frame;
+        output->pcm_buffer[buffer_frame * 2U] = left_active ? sample : 0;
+        output->pcm_buffer[buffer_frame * 2U + 1U] =
+            right_active ? sample : 0;
     }
 }
 
@@ -187,8 +237,10 @@ static void audio_task(void *context)
     uint32_t sequence_index = 0U;
     audio_output_i2s_pattern_t pattern = next_pattern(&sequence_index);
     uint64_t stage_sample = 0U;
+    bool first_sequence = true;
+    bool operational_failure = false;
 
-    set_pattern(output, pattern);
+    set_pattern(output, pattern, true);
     ESP_LOGI(TAG, "audio task started; stage_samples=%" PRIu64, stage_total);
 
     while (output->running) {
@@ -199,7 +251,7 @@ static void audio_task(void *context)
             if (stage_sample >= stage_total) {
                 stage_sample = 0U;
                 pattern = next_pattern(&sequence_index);
-                if (sequence_index == 0U) {
+                if (sequence_index == 1U) {
                     if (xSemaphoreTake(
                             output->state_mutex,
                             pdMS_TO_TICKS(100)) == pdTRUE) {
@@ -207,7 +259,11 @@ static void audio_task(void *context)
                         xSemaphoreGive(output->state_mutex);
                     }
                 }
-                set_pattern(output, pattern);
+                set_pattern(output, pattern, first_sequence);
+                if (first_sequence &&
+                    pattern == AUDIO_OUTPUT_I2S_PATTERN_STEREO) {
+                    first_sequence = false;
+                }
             }
 
             const uint64_t samples_until_transition =
@@ -222,6 +278,7 @@ static void audio_task(void *context)
                 pattern,
                 stage_sample,
                 stage_total,
+                frame_offset,
                 frames);
             stage_sample += frames;
             frames_remaining -= frames;
@@ -245,17 +302,16 @@ static void audio_task(void *context)
             bytes,
             &bytes_written,
             output->config.write_timeout_ms);
+        const bool stop_requested = !output->running;
+        record_write_result(
+            output,
+            err,
+            bytes_written,
+            bytes,
+            !stop_requested);
         if (err != ESP_OK || bytes_written != bytes) {
-            if (xSemaphoreTake(
-                    output->state_mutex,
-                    pdMS_TO_TICKS(100)) == pdTRUE) {
-                ++output->snapshot.write_failures;
-                if (err == ESP_ERR_TIMEOUT) {
-                    ++output->snapshot.underrun_count;
-                }
-                output->snapshot.last_error =
-                    err != ESP_OK ? err : ESP_ERR_INVALID_SIZE;
-                xSemaphoreGive(output->state_mutex);
+            if (stop_requested) {
+                break;
             }
             ESP_LOGE(
                 TAG,
@@ -264,10 +320,24 @@ static void audio_task(void *context)
                 (unsigned)bytes_written,
                 (unsigned)bytes);
             set_error(output, err != ESP_OK ? err : ESP_ERR_INVALID_SIZE);
+            operational_failure = true;
             output->running = false;
         }
     }
 
+    if (operational_failure && output->channel_enabled) {
+        const esp_err_t disable_err =
+            i2s_channel_disable(output->tx_channel);
+        if (disable_err != ESP_OK &&
+            disable_err != ESP_ERR_INVALID_STATE) {
+            set_error(output, disable_err);
+        }
+        output->channel_enabled = false;
+    }
+    if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        update_runtime_locked(output);
+        xSemaphoreGive(output->state_mutex);
+    }
     output->task = NULL;
     xSemaphoreGive(output->stopped);
     vTaskDelete(NULL);
@@ -317,6 +387,8 @@ esp_err_t audio_output_i2s_create(
             config->dma_desc_num > 0U &&
             config->dma_frame_num > 0U &&
             config->stage_duration_ms > 0U &&
+            ((uint64_t)config->sample_rate_hz *
+             config->stage_duration_ms) >= 1000U &&
             config->write_timeout_ms > 0U &&
             config->task_stack_size > 0U,
         ESP_ERR_INVALID_ARG,
@@ -381,6 +453,11 @@ esp_err_t audio_output_i2s_initialize(audio_output_i2s_t *output)
     if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
+    if (output->tx_channel != NULL ||
+        output->snapshot.state != AUDIO_OUTPUT_I2S_STATE_UNINITIALIZED) {
+        xSemaphoreGive(output->state_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
     output->snapshot.state = AUDIO_OUTPUT_I2S_STATE_INITIALIZING;
     xSemaphoreGive(output->state_mutex);
 
@@ -436,6 +513,9 @@ esp_err_t audio_output_i2s_initialize(audio_output_i2s_t *output)
         ((uint64_t)output->config.tone_frequency_hz << 32) /
         output->config.sample_rate_hz);
     if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+        (void)i2s_del_channel(output->tx_channel);
+        output->tx_channel = NULL;
+        set_error(output, ESP_ERR_TIMEOUT);
         return ESP_ERR_TIMEOUT;
     }
     output->snapshot.state = AUDIO_OUTPUT_I2S_STATE_READY;
@@ -465,11 +545,20 @@ esp_err_t audio_output_i2s_start(audio_output_i2s_t *output)
         ESP_ERR_INVALID_STATE,
         TAG,
         "output is not initialized");
+    if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    const bool can_start =
+        !output->task_started &&
+        !output->running &&
+        (output->snapshot.state == AUDIO_OUTPUT_I2S_STATE_READY ||
+         output->snapshot.state == AUDIO_OUTPUT_I2S_STATE_STOPPED);
+    xSemaphoreGive(output->state_mutex);
     ESP_RETURN_ON_FALSE(
-        !output->task_started && !output->running,
+        can_start,
         ESP_ERR_INVALID_STATE,
         TAG,
-        "output is already running");
+        "output is not ready to start");
 
     xSemaphoreTake(output->stopped, 0);
     esp_err_t err = i2s_channel_enable(output->tx_channel);
@@ -481,6 +570,18 @@ esp_err_t audio_output_i2s_start(audio_output_i2s_t *output)
     output->phase = 0U;
     output->started_at_us = (uint64_t)esp_timer_get_time();
     output->running = true;
+    if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+        output->running = false;
+        (void)i2s_channel_disable(output->tx_channel);
+        output->channel_enabled = false;
+        set_error(output, ESP_ERR_TIMEOUT);
+        return ESP_ERR_TIMEOUT;
+    }
+    output->snapshot.state = AUDIO_OUTPUT_I2S_STATE_RUNNING;
+    output->snapshot.last_error = ESP_OK;
+    output->snapshot.runtime_ms = 0U;
+    xSemaphoreGive(output->state_mutex);
+    output->task_started = true;
     if (xTaskCreate(
             audio_task,
             "audio_i2s",
@@ -489,18 +590,12 @@ esp_err_t audio_output_i2s_start(audio_output_i2s_t *output)
             output->config.task_priority,
             &output->task) != pdPASS) {
         output->running = false;
+        output->task_started = false;
         (void)i2s_channel_disable(output->tx_channel);
         output->channel_enabled = false;
         set_error(output, ESP_ERR_NO_MEM);
         return ESP_ERR_NO_MEM;
     }
-    output->task_started = true;
-    if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
-        return ESP_ERR_TIMEOUT;
-    }
-    output->snapshot.state = AUDIO_OUTPUT_I2S_STATE_RUNNING;
-    output->snapshot.last_error = ESP_OK;
-    xSemaphoreGive(output->state_mutex);
     ESP_LOGI(TAG, "diagnostic playback started");
     return ESP_OK;
 }
@@ -537,6 +632,7 @@ esp_err_t audio_output_i2s_stop(audio_output_i2s_t *output)
     if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
+    update_runtime_locked(output);
     if (output->snapshot.state != AUDIO_OUTPUT_I2S_STATE_ERROR) {
         output->snapshot.state = AUDIO_OUTPUT_I2S_STATE_STOPPED;
     }
@@ -583,9 +679,8 @@ esp_err_t audio_output_i2s_get_snapshot(
     }
     *snapshot = output->snapshot;
     if (snapshot->state == AUDIO_OUTPUT_I2S_STATE_RUNNING) {
-        const uint64_t now_us = (uint64_t)esp_timer_get_time();
-        snapshot->runtime_ms =
-            (uint32_t)((now_us - output->started_at_us) / 1000U);
+        update_runtime_locked(output);
+        *snapshot = output->snapshot;
     }
     xSemaphoreGive(output->state_mutex);
     return ESP_OK;

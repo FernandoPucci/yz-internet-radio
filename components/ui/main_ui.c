@@ -290,10 +290,11 @@ static void update_audio_screen(const ui_diagnostic_state_t *state)
         snprintf(
             text,
             sizeof(text),
-            "L:%s R:%s %lu Hz\n"
-            "PCM:%lu bits slot:%lu bits\n"
+            "L:%s R:%s %lu Hz PCM:%lu/%lu bits\n"
             "DMA:%lu x %lu frames\n"
-            "Falhas:%lu U:%lu O:%lu",
+            "Frames enviados:%" PRIu64 "\n"
+            "Escritas:%" PRIu64 " falhas:%" PRIu64 "\n"
+            "Timeouts:%" PRIu64 " tempo:%" PRIu32 "s E:%s",
             audio->left_active ? "ON" : "OFF",
             audio->right_active ? "ON" : "OFF",
             (unsigned long)audio->sample_rate_hz,
@@ -301,9 +302,12 @@ static void update_audio_screen(const ui_diagnostic_state_t *state)
             (unsigned long)audio->slot_bit_width,
             (unsigned long)audio->dma_desc_num,
             (unsigned long)audio->dma_frame_num,
-            (unsigned long)audio->write_failures,
-            (unsigned long)audio->underrun_count,
-            (unsigned long)audio->overrun_count);
+            audio->frames_sent,
+            audio->write_calls,
+            audio->write_failures,
+            audio->write_timeouts,
+            audio->runtime_ms / 1000U,
+            esp_err_to_name((esp_err_t)audio->last_error));
     }
     lv_label_set_text(s_diagnostic_data, text);
     lv_obj_set_style_text_color(
