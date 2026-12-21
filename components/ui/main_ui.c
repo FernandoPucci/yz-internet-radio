@@ -17,13 +17,17 @@ static lv_obj_t *s_station;
 static lv_obj_t *s_state;
 static main_ui_diagnostic_provider_t s_diagnostic_provider;
 static void *s_diagnostic_provider_context;
+static main_ui_command_sink_t s_command_sink;
+static void *s_command_context;
 static uint32_t s_previous_rotate_cw_count;
 static uint32_t s_previous_rotate_ccw_count;
+static uint32_t s_previous_button_click_count;
 static bool s_navigation_gesture_active;
 
 typedef enum {
     UI_SCREEN_ENCODER = 0,
     UI_SCREEN_WIFI,
+    UI_SCREEN_AUDIO,
 } ui_screen_t;
 
 static ui_screen_t s_screen;
@@ -213,33 +217,148 @@ static void update_wifi_screen(const ui_diagnostic_state_t *state)
         LV_PART_MAIN);
 }
 
-static void update_screen_from_input(const ui_diagnostic_state_t *state)
+static const char *audio_state_name(ui_audio_state_t state)
+{
+    switch (state) {
+    case UI_AUDIO_STATE_INITIALIZING:
+        return "INICIALIZANDO";
+    case UI_AUDIO_STATE_READY:
+        return "PRONTO";
+    case UI_AUDIO_STATE_RUNNING:
+        return "EXECUTANDO";
+    case UI_AUDIO_STATE_ERROR:
+        return "ERRO";
+    case UI_AUDIO_STATE_STOPPED:
+        return "PARADO";
+    case UI_AUDIO_STATE_UNAVAILABLE:
+    default:
+        return "INDISPONIVEL";
+    }
+}
+
+static const char *audio_pattern_name(ui_audio_pattern_t pattern)
+{
+    switch (pattern) {
+    case UI_AUDIO_PATTERN_LEFT_ONLY:
+        return "LEFT ONLY";
+    case UI_AUDIO_PATTERN_RIGHT_ONLY:
+        return "RIGHT ONLY";
+    case UI_AUDIO_PATTERN_STEREO:
+        return "STEREO";
+    case UI_AUDIO_PATTERN_SILENCE:
+    default:
+        return "SILENCIO";
+    }
+}
+
+static lv_color_t audio_state_color(ui_audio_state_t state)
+{
+    switch (state) {
+    case UI_AUDIO_STATE_READY:
+    case UI_AUDIO_STATE_RUNNING:
+        return lv_color_hex(0x4DFF88);
+    case UI_AUDIO_STATE_INITIALIZING:
+        return lv_color_hex(0xFFD166);
+    case UI_AUDIO_STATE_ERROR:
+        return lv_color_hex(0xFF5C5C);
+    case UI_AUDIO_STATE_STOPPED:
+    case UI_AUDIO_STATE_UNAVAILABLE:
+    default:
+        return lv_color_hex(0x9CBBD0);
+    }
+}
+
+static void update_audio_screen(const ui_diagnostic_state_t *state)
+{
+    const ui_audio_diagnostic_state_t *audio = &state->audio;
+    char text[192];
+    const lv_color_t status_color = audio_state_color(audio->state);
+
+    lv_label_set_text(s_section_title, "TESTE DE AUDIO I2S");
+    lv_label_set_text(s_station, audio_pattern_name(audio->pattern));
+    lv_label_set_text(s_state, audio_state_name(audio->state));
+    lv_obj_set_style_text_color(s_state, status_color, LV_PART_MAIN);
+
+    if (!audio->available) {
+        snprintf(
+            text,
+            sizeof(text),
+            "Modo diagnostico desabilitado\n"
+            "Ative CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC\n"
+            "e recompile o firmware");
+    } else {
+        snprintf(
+            text,
+            sizeof(text),
+            "L:%s R:%s %lu Hz\n"
+            "PCM:%lu bits slot:%lu bits\n"
+            "DMA:%lu x %lu frames\n"
+            "Falhas:%lu U:%lu O:%lu",
+            audio->left_active ? "ON" : "OFF",
+            audio->right_active ? "ON" : "OFF",
+            (unsigned long)audio->sample_rate_hz,
+            (unsigned long)audio->data_bit_width,
+            (unsigned long)audio->slot_bit_width,
+            (unsigned long)audio->dma_desc_num,
+            (unsigned long)audio->dma_frame_num,
+            (unsigned long)audio->write_failures,
+            (unsigned long)audio->underrun_count,
+            (unsigned long)audio->overrun_count);
+    }
+    lv_label_set_text(s_diagnostic_data, text);
+    lv_obj_set_style_text_color(
+        s_diagnostic_data,
+        status_color,
+        LV_PART_MAIN);
+}
+
+static bool update_screen_from_input(const ui_diagnostic_state_t *state)
 {
     const bool rotated_cw =
         state->rotate_cw_count != s_previous_rotate_cw_count;
     const bool rotated_ccw =
         state->rotate_ccw_count != s_previous_rotate_ccw_count;
+    const uint32_t screen_count = state->audio.available ? 3U : 2U;
+
+    if ((uint32_t)s_screen >= screen_count) {
+        s_screen = UI_SCREEN_ENCODER;
+    }
 
     if (!state->button_pressed) {
         s_navigation_gesture_active = false;
     } else if (!s_navigation_gesture_active &&
                (rotated_cw || rotated_ccw)) {
-        s_screen = rotated_cw ? UI_SCREEN_WIFI : UI_SCREEN_ENCODER;
+        const int direction = rotated_cw ? 1 : -1;
+        int next_screen = (int)s_screen + direction;
+        if (next_screen < 0) {
+            next_screen = (int)screen_count - 1;
+        } else if (next_screen >= (int)screen_count) {
+            next_screen = 0;
+        }
+        s_screen = (ui_screen_t)next_screen;
         s_navigation_gesture_active = true;
     }
 
     s_previous_rotate_cw_count = state->rotate_cw_count;
     s_previous_rotate_ccw_count = state->rotate_ccw_count;
+    const bool audio_toggle_requested =
+        state->button_click_count != s_previous_button_click_count &&
+        s_screen == UI_SCREEN_AUDIO;
+    s_previous_button_click_count = state->button_click_count;
+    return audio_toggle_requested;
 }
 
-static void update_diagnostic_data(const ui_diagnostic_state_t *state)
+static bool update_diagnostic_data(const ui_diagnostic_state_t *state)
 {
-    update_screen_from_input(state);
+    const bool audio_toggle_requested = update_screen_from_input(state);
     if (s_screen == UI_SCREEN_WIFI) {
         update_wifi_screen(state);
+    } else if (s_screen == UI_SCREEN_AUDIO) {
+        update_audio_screen(state);
     } else {
         update_encoder_screen(state);
     }
+    return audio_toggle_requested;
 }
 
 static esp_err_t create_main_screen(void)
@@ -332,10 +451,17 @@ static void diagnostic_task(void *context)
         ui_diagnostic_state_t state;
         if (s_diagnostic_provider(
                 &state,
-                s_diagnostic_provider_context) == ESP_OK &&
-            lvgl_port_lock(100)) {
-            update_diagnostic_data(&state);
-            lvgl_port_unlock();
+                s_diagnostic_provider_context) == ESP_OK) {
+            bool audio_toggle_requested = false;
+            if (lvgl_port_lock(100)) {
+                audio_toggle_requested = update_diagnostic_data(&state);
+                lvgl_port_unlock();
+            }
+            if (audio_toggle_requested && s_command_sink != NULL) {
+                (void)s_command_sink(
+                    UI_COMMAND_AUDIO_TEST_TOGGLE,
+                    s_command_context);
+            }
         }
         vTaskDelay(pdMS_TO_TICKS(100));
     }
@@ -350,6 +476,21 @@ esp_err_t main_ui_start_with_provider(
     void *context,
     main_ui_diagnostic_provider_t provider,
     void *provider_context)
+{
+    return main_ui_start_with_provider_and_command(
+        context,
+        provider,
+        provider_context,
+        NULL,
+        NULL);
+}
+
+esp_err_t main_ui_start_with_provider_and_command(
+    void *context,
+    main_ui_diagnostic_provider_t provider,
+    void *provider_context,
+    main_ui_command_sink_t command_sink,
+    void *command_context)
 {
     display_platform_t *display = (display_platform_t *)context;
     if (display == NULL || display->io == NULL || display->panel == NULL) {
@@ -401,6 +542,8 @@ esp_err_t main_ui_start_with_provider(
     if (err == ESP_OK) {
         s_diagnostic_provider = provider;
         s_diagnostic_provider_context = provider_context;
+        s_command_sink = command_sink;
+        s_command_context = command_context;
         if (provider != NULL &&
             xTaskCreate(
                 diagnostic_task,

@@ -38,9 +38,9 @@ Não reutilizar GPIOs `reserved`, `candidate` ou `validated` sem revisar explici
 | 4 | Encoder 1 CLK | validated | HW-040 validado em bancada no projeto `esp32s3-encoder`; leitura de quadratura funcional. |
 | 5 | Encoder 1 DT | validated | HW-040 validado em bancada no projeto `esp32s3-encoder`; leitura de quadratura funcional. |
 | 6 | Encoder 1 SW | validated | HW-040 validado em bancada no projeto `esp32s3-encoder`; botão funcional com pull-up interno e debounce. |
-| TBD | PCM5102A BCLK | candidate | I²S usa GPIO Matrix; atribuição pendente do mapa completo e da validação física. |
-| TBD | PCM5102A LRCK/WS | candidate | I²S usa GPIO Matrix; atribuição pendente do mapa completo e da validação física. |
-| TBD | PCM5102A DOUT | candidate | I²S usa GPIO Matrix; atribuição pendente do mapa completo e da validação física. |
+| 38 | PCM5102A BCLK | candidate | Proposta da Issue #5; GPIO Matrix; validar placa efetiva e continuidade física. |
+| 2 | PCM5102A LRCK/WS | candidate | Proposta da Issue #5; GPIO Matrix; validar placa efetiva e continuidade física. |
+| 1 | PCM5102A DOUT | candidate | Proposta da Issue #5; GPIO Matrix; validar placa efetiva e continuidade física. |
 | TBD | Encoder 2 | available | Segundo HW-040 planejado; não reservar GPIOs específicos ainda. |
 | TBD | BME280 | available | Interface e GPIOs ainda não definidos. |
 
@@ -60,6 +60,7 @@ Não reutilizar GPIOs `reserved`, `candidate` ou `validated` sem revisar explici
 - **2026-12-20:** usuário confirmou a ligação física do HW-040 (GPIOs 4/5/6, 3V3 e GND) e a verificação dos resistores do módulo. A validação funcional ainda está pendente.
 - **2026-12-20:** usuário confirmou a validação funcional do HW-040 nos dois sentidos e do botão. GPIOs 4, 5 e 6 promovidos para `validated`.
 - **2026-12-19:** definido que a pinagem I²S permanece em aberto; a GPIO Matrix permite selecionar GPIOs compatíveis após o levantamento global.
+- **2026-12-21:** Issue #5 registrou GPIO38/2/1 como candidatos para BCLK/LRCK/DOUT; a ligação física, a placa efetiva e o breakout PCM5102A ainda não foram validados.
 - **2026-12-19:** estabelecida a regra de manter este mapa centralizado e atualizá-lo a cada nova atribuição ou validação.
 
 ## 5. Referências

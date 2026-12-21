@@ -44,6 +44,43 @@ typedef struct {
     uint16_t last_driver_reason;
 } ui_wifi_diagnostic_state_t;
 
+typedef enum {
+    UI_AUDIO_STATE_UNAVAILABLE = 0,
+    UI_AUDIO_STATE_INITIALIZING,
+    UI_AUDIO_STATE_READY,
+    UI_AUDIO_STATE_RUNNING,
+    UI_AUDIO_STATE_ERROR,
+    UI_AUDIO_STATE_STOPPED,
+} ui_audio_state_t;
+
+typedef enum {
+    UI_AUDIO_PATTERN_SILENCE = 0,
+    UI_AUDIO_PATTERN_LEFT_ONLY,
+    UI_AUDIO_PATTERN_RIGHT_ONLY,
+    UI_AUDIO_PATTERN_STEREO,
+} ui_audio_pattern_t;
+
+typedef struct {
+    bool available;
+    ui_audio_state_t state;
+    ui_audio_pattern_t pattern;
+    bool left_active;
+    bool right_active;
+    uint32_t sample_rate_hz;
+    uint32_t tone_frequency_hz;
+    uint32_t data_bit_width;
+    uint32_t slot_bit_width;
+    uint32_t dma_desc_num;
+    uint32_t dma_frame_num;
+    uint32_t stage_duration_ms;
+    uint32_t runtime_ms;
+    uint32_t cycle_count;
+    uint32_t write_failures;
+    uint32_t underrun_count;
+    uint32_t overrun_count;
+    int32_t last_error;
+} ui_audio_diagnostic_state_t;
+
 typedef struct {
     uint32_t rotate_cw_count;
     uint32_t rotate_ccw_count;
@@ -54,10 +91,18 @@ typedef struct {
     ui_last_input_event_t last_event;
     bool button_pressed;
     ui_wifi_diagnostic_state_t wifi;
+    ui_audio_diagnostic_state_t audio;
 } ui_diagnostic_state_t;
+
+typedef enum {
+    UI_COMMAND_AUDIO_TEST_TOGGLE = 0,
+} ui_command_t;
 
 typedef esp_err_t (*main_ui_diagnostic_provider_t)(
     ui_diagnostic_state_t *state,
+    void *context);
+typedef esp_err_t (*main_ui_command_sink_t)(
+    ui_command_t command,
     void *context);
 
 esp_err_t main_ui_start(void *context);
@@ -65,3 +110,9 @@ esp_err_t main_ui_start_with_provider(
     void *context,
     main_ui_diagnostic_provider_t provider,
     void *provider_context);
+esp_err_t main_ui_start_with_provider_and_command(
+    void *context,
+    main_ui_diagnostic_provider_t provider,
+    void *provider_context,
+    main_ui_command_sink_t command_sink,
+    void *command_context);

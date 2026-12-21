@@ -1,4 +1,5 @@
 #include "application_controller.h"
+#include "audio_output_i2s.h"
 #include "board_config.h"
 #include "boot_splash.h"
 #include "config_manager/config_manager.h"
@@ -10,6 +11,7 @@
 #include "esp_check.h"
 #include "esp_idf_version.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "main_ui.h"
 #include "nvs_flash.h"
@@ -27,6 +29,7 @@ typedef struct {
     application_controller_t *application;
     input_service_t *input;
     wifi_service_t *wifi;
+    audio_output_i2s_t *audio_output;
     bool display_initialized;
     bool encoder_initialized;
     bool ui_transition_attempted;
@@ -34,6 +37,44 @@ typedef struct {
 } firmware_context_t;
 
 static firmware_context_t s_context;
+
+static esp_err_t application_command_sink(
+    const application_event_t *event,
+    void *context)
+{
+    firmware_context_t *firmware = (firmware_context_t *)context;
+    if (event == NULL || firmware == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (event->type != APPLICATION_EVENT_AUDIO_TEST_TOGGLE) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    if (firmware->audio_output == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return audio_output_i2s_toggle(firmware->audio_output);
+}
+
+static esp_err_t ui_command_sink(ui_command_t command, void *context)
+{
+    firmware_context_t *firmware = (firmware_context_t *)context;
+    if (firmware == NULL || firmware->application == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (command != UI_COMMAND_AUDIO_TEST_TOGGLE) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+
+    const application_event_t event = {
+        .type = APPLICATION_EVENT_AUDIO_TEST_TOGGLE,
+        .origin = APPLICATION_EVENT_ORIGIN_UI,
+        .payload = {
+            .value = 0,
+        },
+        .timestamp_us = esp_timer_get_time(),
+    };
+    return application_controller_publish(firmware->application, &event);
+}
 
 static esp_err_t initialize_default_nvs(void)
 {
@@ -100,7 +141,8 @@ static void cleanup_wifi_service(firmware_context_t *firmware)
     }
 }
 
-#if CONFIG_WIFI_SERVICE_RUN_LIFECYCLE_SELF_TEST
+#if CONFIG_WIFI_SERVICE_RUN_LIFECYCLE_SELF_TEST && \
+    !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
 static esp_err_t run_wifi_service_lifecycle_self_test(void)
 {
     wifi_service_config_t config;
@@ -176,7 +218,8 @@ static esp_err_t run_wifi_service_lifecycle_self_test(void)
 }
 #endif
 
-#if CONFIG_WIFI_SERVICE_RUN_DISCONNECT_SELF_TEST
+#if CONFIG_WIFI_SERVICE_RUN_DISCONNECT_SELF_TEST && \
+    !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
 static esp_err_t run_wifi_service_disconnect_self_test(void)
 {
     wifi_service_config_t config;
@@ -320,6 +363,8 @@ static esp_err_t ui_diagnostic_provider(
     ui_state->button_pressed = application_state.button_pressed;
     memset(&ui_state->wifi, 0, sizeof(ui_state->wifi));
     ui_state->wifi.state = UI_WIFI_STATE_UNAVAILABLE;
+    memset(&ui_state->audio, 0, sizeof(ui_state->audio));
+    ui_state->audio.state = UI_AUDIO_STATE_UNAVAILABLE;
 
     if (firmware->wifi != NULL) {
         wifi_service_status_t wifi_status;
@@ -353,6 +398,76 @@ static esp_err_t ui_diagnostic_provider(
         }
     }
 
+#if CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
+    ui_state->audio.available = firmware->audio_output != NULL;
+    if (firmware->audio_output != NULL) {
+        audio_output_i2s_snapshot_t audio_snapshot;
+        err = audio_output_i2s_get_snapshot(
+            firmware->audio_output,
+            &audio_snapshot);
+        if (err == ESP_OK) {
+            switch (audio_snapshot.state) {
+            case AUDIO_OUTPUT_I2S_STATE_INITIALIZING:
+                ui_state->audio.state = UI_AUDIO_STATE_INITIALIZING;
+                break;
+            case AUDIO_OUTPUT_I2S_STATE_READY:
+                ui_state->audio.state = UI_AUDIO_STATE_READY;
+                break;
+            case AUDIO_OUTPUT_I2S_STATE_RUNNING:
+                ui_state->audio.state = UI_AUDIO_STATE_RUNNING;
+                break;
+            case AUDIO_OUTPUT_I2S_STATE_ERROR:
+                ui_state->audio.state = UI_AUDIO_STATE_ERROR;
+                break;
+            case AUDIO_OUTPUT_I2S_STATE_STOPPED:
+                ui_state->audio.state = UI_AUDIO_STATE_STOPPED;
+                break;
+            case AUDIO_OUTPUT_I2S_STATE_UNINITIALIZED:
+            default:
+                ui_state->audio.state = UI_AUDIO_STATE_ERROR;
+                break;
+            }
+            switch (audio_snapshot.pattern) {
+            case AUDIO_OUTPUT_I2S_PATTERN_LEFT_ONLY:
+                ui_state->audio.pattern = UI_AUDIO_PATTERN_LEFT_ONLY;
+                break;
+            case AUDIO_OUTPUT_I2S_PATTERN_RIGHT_ONLY:
+                ui_state->audio.pattern = UI_AUDIO_PATTERN_RIGHT_ONLY;
+                break;
+            case AUDIO_OUTPUT_I2S_PATTERN_STEREO:
+                ui_state->audio.pattern = UI_AUDIO_PATTERN_STEREO;
+                break;
+            case AUDIO_OUTPUT_I2S_PATTERN_SILENCE:
+            default:
+                ui_state->audio.pattern = UI_AUDIO_PATTERN_SILENCE;
+                break;
+            }
+            ui_state->audio.left_active = audio_snapshot.left_active;
+            ui_state->audio.right_active = audio_snapshot.right_active;
+            ui_state->audio.sample_rate_hz = audio_snapshot.sample_rate_hz;
+            ui_state->audio.tone_frequency_hz =
+                audio_snapshot.tone_frequency_hz;
+            ui_state->audio.data_bit_width =
+                audio_snapshot.data_bit_width;
+            ui_state->audio.slot_bit_width =
+                audio_snapshot.slot_bit_width;
+            ui_state->audio.dma_desc_num = audio_snapshot.dma_desc_num;
+            ui_state->audio.dma_frame_num = audio_snapshot.dma_frame_num;
+            ui_state->audio.stage_duration_ms =
+                audio_snapshot.stage_duration_ms;
+            ui_state->audio.runtime_ms = audio_snapshot.runtime_ms;
+            ui_state->audio.cycle_count = audio_snapshot.cycle_count;
+            ui_state->audio.write_failures =
+                audio_snapshot.write_failures;
+            ui_state->audio.underrun_count =
+                audio_snapshot.underrun_count;
+            ui_state->audio.overrun_count =
+                audio_snapshot.overrun_count;
+            ui_state->audio.last_error = audio_snapshot.last_error;
+        }
+    }
+#endif
+
     switch (application_state.last_event) {
     case APPLICATION_EVENT_INPUT_ROTATE_CW:
         ui_state->last_event = UI_LAST_INPUT_EVENT_ROTATE_CW;
@@ -368,6 +483,9 @@ static esp_err_t ui_diagnostic_provider(
         break;
     case APPLICATION_EVENT_INPUT_BUTTON_CLICK:
         ui_state->last_event = UI_LAST_INPUT_EVENT_BUTTON_CLICK;
+        break;
+    case APPLICATION_EVENT_AUDIO_TEST_TOGGLE:
+        ui_state->last_event = UI_LAST_INPUT_EVENT_NONE;
         break;
     case APPLICATION_EVENT_NONE:
     default:
@@ -390,9 +508,11 @@ static esp_err_t transition_to_main_ui(void *context)
     }
 
     firmware->ui_transition_attempted = true;
-    esp_err_t err = main_ui_start_with_provider(
+    esp_err_t err = main_ui_start_with_provider_and_command(
         &firmware->display,
         ui_diagnostic_provider,
+        firmware,
+        ui_command_sink,
         firmware);
     if (err != ESP_OK) {
         ESP_LOGE(
@@ -424,6 +544,13 @@ static esp_err_t stop_application_stack(firmware_context_t *firmware)
         }
         firmware->encoder_initialized = false;
     }
+    if (firmware->audio_output != NULL) {
+        esp_err_t err = audio_output_i2s_destroy(firmware->audio_output);
+        if (err != ESP_OK) {
+            return err;
+        }
+        firmware->audio_output = NULL;
+    }
     if (firmware->application != NULL) {
         esp_err_t err = application_controller_destroy(firmware->application);
         if (err != ESP_OK) {
@@ -435,6 +562,7 @@ static esp_err_t stop_application_stack(firmware_context_t *firmware)
     return ESP_OK;
 }
 
+#if !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
 static esp_err_t start_wifi_service(firmware_context_t *firmware)
 {
     wifi_service_config_t wifi_config;
@@ -480,11 +608,14 @@ static esp_err_t start_wifi_service(firmware_context_t *firmware)
     }
     return ESP_OK;
 }
+#endif
 
 static esp_err_t start_application_stack(firmware_context_t *firmware)
 {
     application_controller_config_t application_config;
     application_controller_config_default(&application_config);
+    application_config.command_sink = application_command_sink;
+    application_config.command_sink_context = firmware;
     ESP_RETURN_ON_ERROR(
         application_controller_create(
             &firmware->application,
@@ -495,6 +626,29 @@ static esp_err_t start_application_stack(firmware_context_t *firmware)
         application_controller_start(firmware->application),
         TAG,
         "application controller start failed");
+
+#if CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
+    audio_output_i2s_config_t audio_config;
+    audio_output_i2s_config_default(&audio_config);
+    audio_config.bclk_gpio = GPIO_NUM_38;
+    audio_config.ws_gpio = GPIO_NUM_2;
+    audio_config.dout_gpio = GPIO_NUM_1;
+    ESP_RETURN_ON_ERROR(
+        audio_output_i2s_create(
+            &firmware->audio_output,
+            &audio_config),
+        TAG,
+        "I2S output creation failed");
+    const esp_err_t audio_init_err =
+        audio_output_i2s_initialize(firmware->audio_output);
+    if (audio_init_err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "I2S output initialization failed; diagnostic screen will show "
+            "the error: %s",
+            esp_err_to_name(audio_init_err));
+    }
+#endif
 
     encoder_driver_config_t encoder_config;
     encoder_driver_config_default(&encoder_config);
@@ -565,7 +719,8 @@ void app_main(void)
             esp_err_to_name(err));
     }
 
-#if CONFIG_WIFI_SERVICE_RUN_LIFECYCLE_SELF_TEST
+#if CONFIG_WIFI_SERVICE_RUN_LIFECYCLE_SELF_TEST && \
+    !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
     err = run_wifi_service_lifecycle_self_test();
     if (err != ESP_OK) {
         ESP_LOGW(
@@ -575,7 +730,8 @@ void app_main(void)
     }
 #endif
 
-#if CONFIG_WIFI_SERVICE_RUN_DISCONNECT_SELF_TEST
+#if CONFIG_WIFI_SERVICE_RUN_DISCONNECT_SELF_TEST && \
+    !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
     err = run_wifi_service_disconnect_self_test();
     if (err != ESP_OK) {
         ESP_LOGW(
@@ -585,6 +741,11 @@ void app_main(void)
     }
 #endif
 
+#if CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
+    ESP_LOGI(
+        TAG,
+        "I2S diagnostic mode enabled; Wi-Fi and network self-tests skipped");
+#else
     err = start_wifi_service(&s_context);
     if (err != ESP_OK) {
         ESP_LOGW(
@@ -592,6 +753,7 @@ void app_main(void)
             "Wi-Fi service unavailable; continuing with local UI: %s",
             esp_err_to_name(err));
     }
+#endif
 
     err = display_platform_init(&s_context.display);
     if (err != ESP_OK) {

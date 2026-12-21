@@ -8,11 +8,16 @@
 #include <stdint.h>
 
 typedef struct application_controller application_controller_t;
+typedef esp_err_t (*application_command_sink_t)(
+    const application_event_t *event,
+    void *context);
 
 typedef struct {
     uint32_t event_queue_length;
     uint32_t task_stack_size;
     UBaseType_t task_priority;
+    application_command_sink_t command_sink;
+    void *command_sink_context;
 } application_controller_config_t;
 
 #define APPLICATION_CONTROLLER_DEFAULT_QUEUE_LENGTH 32U
