@@ -12,8 +12,21 @@
 static const char *TAG = "main_ui";
 static lv_display_t *s_display;
 static lv_obj_t *s_diagnostic_data;
+static lv_obj_t *s_section_title;
+static lv_obj_t *s_station;
+static lv_obj_t *s_state;
 static main_ui_diagnostic_provider_t s_diagnostic_provider;
 static void *s_diagnostic_provider_context;
+static uint32_t s_previous_rotate_cw_count;
+static uint32_t s_previous_rotate_ccw_count;
+static bool s_navigation_gesture_active;
+
+typedef enum {
+    UI_SCREEN_ENCODER = 0,
+    UI_SCREEN_WIFI,
+} ui_screen_t;
+
+static ui_screen_t s_screen;
 
 extern const lv_font_t yz_font_liberation_sans_regular_16;
 extern const lv_font_t yz_font_liberation_sans_bold_20;
@@ -49,15 +62,96 @@ static const char *last_event_name(ui_last_input_event_t event)
     }
 }
 
-static void update_diagnostic_data(const ui_diagnostic_state_t *state)
+static const char *wifi_state_name(ui_wifi_state_t state)
+{
+    switch (state) {
+    case UI_WIFI_STATE_NO_CONFIGURATION:
+        return "SEM CONFIGURACAO";
+    case UI_WIFI_STATE_SCANNING:
+        return "PROCURANDO REDE";
+    case UI_WIFI_STATE_CONNECTING:
+        return "CONECTANDO";
+    case UI_WIFI_STATE_CONNECTED:
+        return "CONECTADO";
+    case UI_WIFI_STATE_AUTHENTICATION_FAILED:
+        return "FALHA DE AUTENTICACAO";
+    case UI_WIFI_STATE_AP_UNAVAILABLE:
+        return "REDE INDISPONIVEL";
+    case UI_WIFI_STATE_DISCONNECTED:
+        return "DESCONECTADO";
+    case UI_WIFI_STATE_RECONNECTING:
+        return "RECONECTANDO";
+    case UI_WIFI_STATE_ERROR:
+        return "ERRO";
+    case UI_WIFI_STATE_UNAVAILABLE:
+    default:
+        return "INDISPONIVEL";
+    }
+}
+
+static lv_color_t wifi_state_color(ui_wifi_state_t state)
+{
+    switch (state) {
+    case UI_WIFI_STATE_CONNECTED:
+        return lv_color_hex(0x4DFF88);
+    case UI_WIFI_STATE_CONNECTING:
+    case UI_WIFI_STATE_SCANNING:
+    case UI_WIFI_STATE_RECONNECTING:
+        return lv_color_hex(0xFFD166);
+    case UI_WIFI_STATE_NO_CONFIGURATION:
+    case UI_WIFI_STATE_AUTHENTICATION_FAILED:
+    case UI_WIFI_STATE_AP_UNAVAILABLE:
+    case UI_WIFI_STATE_DISCONNECTED:
+    case UI_WIFI_STATE_ERROR:
+        return lv_color_hex(0xFF5C5C);
+    case UI_WIFI_STATE_UNAVAILABLE:
+    default:
+        return lv_color_hex(0x9CBBD0);
+    }
+}
+
+static void format_wifi_ssid(
+    char *destination,
+    size_t capacity,
+    const ui_wifi_diagnostic_state_t *wifi)
+{
+    if (destination == NULL || capacity == 0U || wifi == NULL ||
+        !wifi->ssid_valid || wifi->ssid_len == 0U) {
+        if (destination != NULL && capacity > 0U) {
+            snprintf(destination, capacity, "nao identificado");
+        }
+        return;
+    }
+
+    size_t length = wifi->ssid_len;
+    if (length >= capacity) {
+        length = capacity - 1U;
+    }
+    for (size_t index = 0U; index < length; ++index) {
+        const uint8_t character = wifi->ssid[index];
+        destination[index] =
+            character >= 0x20U && character <= 0x7EU
+                ? (char)character
+                : '?';
+    }
+    destination[length] = '\0';
+}
+
+static void update_encoder_screen(const ui_diagnostic_state_t *state)
 {
     char text[192];
+    lv_label_set_text(s_section_title, "DIAGNOSTICO DO ENCODER");
+    lv_label_set_text(s_station, "Teste de entrada");
+    lv_label_set_text(s_state, "Gire ou pressione o botao");
+    lv_obj_set_style_text_color(
+        s_state,
+        lv_color_hex(0x00D9FF),
+        LV_PART_MAIN);
     snprintf(
         text,
         sizeof(text),
-        "Wi-Fi: não configurado\n"
-        "Reprodução: parada\n"
-        "Entrada: %s\n"
+        "Wi-Fi: botao + giro troca tela\n"
+        "Ultimo: %s\n"
         "CW:%" PRIu32 " CCW:%" PRIu32 " clique:%" PRIu32 " ovf:%" PRIu32,
         last_event_name(state->last_event),
         state->rotate_cw_count,
@@ -65,6 +159,87 @@ static void update_diagnostic_data(const ui_diagnostic_state_t *state)
         state->button_click_count,
         state->central_queue_overflow_count);
     lv_label_set_text(s_diagnostic_data, text);
+    lv_obj_set_style_text_color(
+        s_diagnostic_data,
+        lv_color_hex(0xF4F8FC),
+        LV_PART_MAIN);
+}
+
+static void update_wifi_screen(const ui_diagnostic_state_t *state)
+{
+    char ssid[UI_WIFI_SSID_MAX_LEN + 1U];
+    char rssi[24];
+    char ip[24];
+    char text[192];
+    const ui_wifi_diagnostic_state_t *wifi = &state->wifi;
+    const lv_color_t status_color = wifi_state_color(wifi->state);
+
+    format_wifi_ssid(ssid, sizeof(ssid), wifi);
+    lv_label_set_text(s_section_title, "DIAGNOSTICO WI-FI");
+    lv_label_set_text(s_station, ssid);
+    lv_label_set_text(s_state, wifi_state_name(wifi->state));
+    lv_obj_set_style_text_color(s_state, status_color, LV_PART_MAIN);
+
+    if (wifi->rssi_valid) {
+        snprintf(rssi, sizeof(rssi), "%d dBm", (int)wifi->rssi);
+    } else {
+        snprintf(rssi, sizeof(rssi), "nao disponivel");
+    }
+    if (wifi->ipv4_valid && wifi->ipv4_ready) {
+        snprintf(
+            ip,
+            sizeof(ip),
+            "%u.%u.%u.%u",
+            (unsigned)wifi->ipv4[0],
+            (unsigned)wifi->ipv4[1],
+            (unsigned)wifi->ipv4[2],
+            (unsigned)wifi->ipv4[3]);
+    } else {
+        snprintf(ip, sizeof(ip), "aguardando");
+    }
+    snprintf(
+        text,
+        sizeof(text),
+        "Rede: %s\n"
+        "RSSI: %s\n"
+        "IP: %s",
+        ssid,
+        rssi,
+        ip);
+    lv_label_set_text(s_diagnostic_data, text);
+    lv_obj_set_style_text_color(
+        s_diagnostic_data,
+        status_color,
+        LV_PART_MAIN);
+}
+
+static void update_screen_from_input(const ui_diagnostic_state_t *state)
+{
+    const bool rotated_cw =
+        state->rotate_cw_count != s_previous_rotate_cw_count;
+    const bool rotated_ccw =
+        state->rotate_ccw_count != s_previous_rotate_ccw_count;
+
+    if (!state->button_pressed) {
+        s_navigation_gesture_active = false;
+    } else if (!s_navigation_gesture_active &&
+               (rotated_cw || rotated_ccw)) {
+        s_screen = rotated_cw ? UI_SCREEN_WIFI : UI_SCREEN_ENCODER;
+        s_navigation_gesture_active = true;
+    }
+
+    s_previous_rotate_cw_count = state->rotate_cw_count;
+    s_previous_rotate_ccw_count = state->rotate_ccw_count;
+}
+
+static void update_diagnostic_data(const ui_diagnostic_state_t *state)
+{
+    update_screen_from_input(state);
+    if (s_screen == UI_SCREEN_WIFI) {
+        update_wifi_screen(state);
+    } else {
+        update_encoder_screen(state);
+    }
 }
 
 static esp_err_t create_main_screen(void)
@@ -142,6 +317,9 @@ static esp_err_t create_main_screen(void)
     lv_obj_set_style_text_line_space(status_data, 0, LV_PART_MAIN);
     lv_obj_align(status_data, LV_ALIGN_CENTER, 0, 0);
     s_diagnostic_data = status_data;
+    s_section_title = section_title;
+    s_station = station;
+    s_state = state;
 
     return ESP_OK;
 }

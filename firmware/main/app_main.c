@@ -15,6 +15,8 @@
 #include "nvs_flash.h"
 
 #include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
 
 static const char *TAG = "yz_firmware";
 
@@ -174,20 +176,51 @@ static esp_err_t run_wifi_service_lifecycle_self_test(void)
 }
 #endif
 
+static ui_wifi_state_t ui_wifi_state_from_service(
+    wifi_service_state_t state)
+{
+    switch (state) {
+    case WIFI_SERVICE_STATE_NO_CONFIGURATION:
+        return UI_WIFI_STATE_NO_CONFIGURATION;
+    case WIFI_SERVICE_STATE_SCANNING:
+        return UI_WIFI_STATE_SCANNING;
+    case WIFI_SERVICE_STATE_CONNECTING:
+        return UI_WIFI_STATE_CONNECTING;
+    case WIFI_SERVICE_STATE_CONNECTED:
+        return UI_WIFI_STATE_CONNECTED;
+    case WIFI_SERVICE_STATE_AUTHENTICATION_FAILED:
+        return UI_WIFI_STATE_AUTHENTICATION_FAILED;
+    case WIFI_SERVICE_STATE_AP_UNAVAILABLE:
+        return UI_WIFI_STATE_AP_UNAVAILABLE;
+    case WIFI_SERVICE_STATE_DISCONNECTED:
+        return UI_WIFI_STATE_DISCONNECTED;
+    case WIFI_SERVICE_STATE_RECONNECTING:
+        return UI_WIFI_STATE_RECONNECTING;
+    case WIFI_SERVICE_STATE_ERROR:
+        return UI_WIFI_STATE_ERROR;
+    case WIFI_SERVICE_STATE_UNINITIALIZED:
+    case WIFI_SERVICE_STATE_SOFTAP_ACTIVE:
+    case WIFI_SERVICE_STATE_STOPPED:
+    case WIFI_SERVICE_STATE_INITIALIZING:
+    default:
+        return UI_WIFI_STATE_UNAVAILABLE;
+    }
+}
+
 static esp_err_t ui_diagnostic_provider(
     ui_diagnostic_state_t *ui_state,
     void *context)
 {
-    application_controller_t *application =
-        (application_controller_t *)context;
+    firmware_context_t *firmware = (firmware_context_t *)context;
     application_state_t application_state;
 
-    if (ui_state == NULL || application == NULL) {
+    if (ui_state == NULL || firmware == NULL ||
+        firmware->application == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
 
     esp_err_t err = application_controller_get_state(
-        application,
+        firmware->application,
         &application_state);
     if (err != ESP_OK) {
         return err;
@@ -201,6 +234,40 @@ static esp_err_t ui_diagnostic_provider(
     ui_state->central_queue_overflow_count =
         application_state.central_queue_overflow_count;
     ui_state->button_pressed = application_state.button_pressed;
+    memset(&ui_state->wifi, 0, sizeof(ui_state->wifi));
+    ui_state->wifi.state = UI_WIFI_STATE_UNAVAILABLE;
+
+    if (firmware->wifi != NULL) {
+        wifi_service_status_t wifi_status;
+        err = wifi_service_get_status(firmware->wifi, &wifi_status);
+        if (err == ESP_OK) {
+            ui_state->wifi.state =
+                ui_wifi_state_from_service(wifi_status.state);
+            ui_state->wifi.ssid_valid = wifi_status.network.ssid_valid;
+            ui_state->wifi.ssid_len = wifi_status.network.ssid_len;
+            if (ui_state->wifi.ssid_len > UI_WIFI_SSID_MAX_LEN) {
+                ui_state->wifi.ssid_len = UI_WIFI_SSID_MAX_LEN;
+            }
+            if (ui_state->wifi.ssid_valid) {
+                memcpy(
+                    ui_state->wifi.ssid,
+                    wifi_status.network.ssid,
+                    ui_state->wifi.ssid_len);
+            }
+            ui_state->wifi.rssi_valid = wifi_status.network.rssi_valid;
+            ui_state->wifi.rssi = wifi_status.network.rssi;
+            ui_state->wifi.ipv4_valid = wifi_status.network.ipv4.valid;
+            if (ui_state->wifi.ipv4_valid) {
+                memcpy(
+                    ui_state->wifi.ipv4,
+                    wifi_status.network.ipv4.address,
+                    sizeof(ui_state->wifi.ipv4));
+            }
+            ui_state->wifi.ipv4_ready = wifi_status.ipv4_ready;
+            ui_state->wifi.last_driver_reason =
+                wifi_status.last_driver_disconnect_reason;
+        }
+    }
 
     switch (application_state.last_event) {
     case APPLICATION_EVENT_INPUT_ROTATE_CW:
@@ -242,7 +309,7 @@ static esp_err_t transition_to_main_ui(void *context)
     esp_err_t err = main_ui_start_with_provider(
         &firmware->display,
         ui_diagnostic_provider,
-        firmware->application);
+        firmware);
     if (err != ESP_OK) {
         ESP_LOGE(
             TAG,
@@ -288,8 +355,22 @@ static esp_err_t start_wifi_service(firmware_context_t *firmware)
 {
     wifi_service_config_t wifi_config;
     wifi_service_config_default(&wifi_config);
+    const char *source_commit = firmware_version_source_commit_get();
+    int hostname_length = snprintf(
+        wifi_config.station_hostname,
+        sizeof(wifi_config.station_hostname),
+        "YZ-Internet-Radio-%.7s",
+        source_commit != NULL ? source_commit : "unknown");
+    if (hostname_length < 0 ||
+        (size_t)hostname_length >= sizeof(wifi_config.station_hostname)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
     wifi_config.event_sink = wifi_event_sink;
 
+    ESP_LOGI(
+        TAG,
+        "Wi-Fi station hostname=%s",
+        wifi_config.station_hostname);
     esp_err_t err = wifi_service_create(
         &firmware->wifi,
         &wifi_config);

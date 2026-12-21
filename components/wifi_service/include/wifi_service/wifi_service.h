@@ -23,6 +23,7 @@
 #define WIFI_SERVICE_DEFAULT_SCAN_TIMEOUT_MS 10000U
 #define WIFI_SERVICE_DEFAULT_PROFILE_ATTEMPT_TIMEOUT_MS 15000U
 #define WIFI_SERVICE_DEFAULT_MAXIMUM_ATTEMPTS_PER_PROFILE 1U
+#define WIFI_SERVICE_HOSTNAME_MAX_LEN 32U
 
 typedef struct wifi_service wifi_service_t;
 
@@ -235,6 +236,11 @@ typedef struct {
     uint32_t scan_timeout_ms;
     uint32_t profile_attempt_timeout_ms;
     uint8_t maximum_attempts_per_profile;
+    /*
+     * Optional DHCP hostname for the station interface. An empty string keeps
+     * the ESP-IDF default hostname.
+     */
+    char station_hostname[WIFI_SERVICE_HOSTNAME_MAX_LEN + 1U];
 
     wifi_service_event_sink_t event_sink;
     void *event_sink_context;

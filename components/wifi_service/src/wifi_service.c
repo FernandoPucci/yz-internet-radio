@@ -23,6 +23,7 @@ static const char *TAG = "wifi_service";
 
 #define WIFI_SERVICE_CRITICAL_FALLBACK_CAPACITY 8U
 #define WIFI_SERVICE_MAX_COALESCED_EVENT_SIZE 1U
+#define WIFI_SERVICE_RSSI_REFRESH_INTERVAL_MS 1000U
 
 typedef enum {
     WIFI_SERVICE_LIFECYCLE_CREATED = 0,
@@ -205,6 +206,10 @@ static esp_err_t validate_config(const wifi_service_config_t *config)
         config->scan_timeout_ms == 0U ||
         config->profile_attempt_timeout_ms == 0U ||
         config->maximum_attempts_per_profile == 0U ||
+        strnlen(
+            config->station_hostname,
+            sizeof(config->station_hostname)) >
+            WIFI_SERVICE_HOSTNAME_MAX_LEN ||
         config->maximum_backoff_ms < config->initial_backoff_ms ||
         config->task_priority >= configMAX_PRIORITIES ||
         config->command_queue_length > max_queue_length ||
@@ -388,7 +393,17 @@ static esp_err_t create_interfaces(wifi_service_t *service)
         return ESP_ERR_NO_MEM;
     }
 
-    esp_err_t err = esp_netif_attach_wifi_station(service->station_netif);
+    esp_err_t err = ESP_OK;
+    if (service->config.station_hostname[0] != '\0') {
+        err = esp_netif_set_hostname(
+            service->station_netif,
+            service->config.station_hostname);
+        if (err != ESP_OK) {
+            return err;
+        }
+    }
+
+    err = esp_netif_attach_wifi_station(service->station_netif);
     if (err != ESP_OK) {
         return err;
     }
@@ -1247,6 +1262,11 @@ static void process_internal_event(
                 service->status.network.ssid_len = event->ssid_len;
                 service->status.network.ssid_valid = true;
                 service->status.network.rssi_valid = false;
+                wifi_ap_record_t access_point;
+                if (esp_wifi_sta_get_ap_info(&access_point) == ESP_OK) {
+                    service->status.network.rssi = access_point.rssi;
+                    service->status.network.rssi_valid = true;
+                }
             }
             break;
         case WIFI_EVENT_STA_DISCONNECTED:
@@ -1348,6 +1368,37 @@ static void process_internal_event(
             ESP_OK,
             false);
     }
+}
+
+static void refresh_station_rssi(wifi_service_t *service)
+{
+    bool station_connected = false;
+    if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) != pdTRUE) {
+        return;
+    }
+    station_connected =
+        service->status.state == WIFI_SERVICE_STATE_CONNECTED &&
+        service->status.station_link == WIFI_SERVICE_LINK_ASSOCIATED;
+    xSemaphoreGive(service->state_mutex);
+
+    if (!station_connected) {
+        return;
+    }
+
+    wifi_ap_record_t access_point;
+    if (esp_wifi_sta_get_ap_info(&access_point) != ESP_OK) {
+        return;
+    }
+
+    if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) != pdTRUE) {
+        return;
+    }
+    if (service->status.state == WIFI_SERVICE_STATE_CONNECTED &&
+        service->status.station_link == WIFI_SERVICE_LINK_ASSOCIATED) {
+        service->status.network.rssi = access_point.rssi;
+        service->status.network.rssi_valid = true;
+    }
+    xSemaphoreGive(service->state_mutex);
 }
 
 static void clear_pending_work(wifi_service_t *service)
@@ -1485,6 +1536,7 @@ static void wifi_service_task(void *argument)
     wifi_service_t *service = argument;
     wifi_service_internal_event_t internal_event;
     wifi_service_command_t command;
+    TickType_t next_rssi_refresh = xTaskGetTickCount();
 
     for (;;) {
         bool stop_requested;
@@ -1495,6 +1547,14 @@ static void wifi_service_task(void *argument)
         xSemaphoreGive(service->state_mutex);
         if (stop_requested) {
             break;
+        }
+
+        const TickType_t now = xTaskGetTickCount();
+        if ((int32_t)(now - next_rssi_refresh) >= 0) {
+            refresh_station_rssi(service);
+            next_rssi_refresh =
+                now + milliseconds_to_ticks(
+                          WIFI_SERVICE_RSSI_REFRESH_INTERVAL_MS);
         }
 
         bool processed = false;
