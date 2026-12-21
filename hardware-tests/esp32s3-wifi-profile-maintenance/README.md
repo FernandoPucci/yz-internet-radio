@@ -1,0 +1,81 @@
+# ESP32-S3 Wi-Fi profile 1 maintenance
+
+Este é um firmware temporário para atualizar exclusivamente o perfil Wi-Fi
+`1` já existente na partição NVS `config`. Ele não inicializa WiFiService,
+display, encoder, Application Controller ou qualquer operação de conexão.
+
+O projeto usa somente o componente `config_manager` e a tabela de partições
+idêntica à produção. Não há SSID ou senha no código-fonte.
+
+## Procedimento
+
+Execute a partir deste diretório com ESP-IDF 5.5.7:
+
+```bash
+source /home/fernando/.espressif/v5.5.7/esp-idf/export.sh
+idf.py set-target esp32s3
+idf.py build
+```
+
+Antes de qualquer gravação, confira:
+
+```bash
+cmp --silent partitions.csv ../../firmware/partitions.csv
+echo $?
+grep '^config,' partitions.csv
+grep '^factory,' partitions.csv
+grep -E 'CONFIG_IDF_TARGET=|CONFIG_ESPTOOLPY_FLASHSIZE' sdkconfig.defaults
+```
+
+O resultado esperado para a partição `config` é:
+
+```text
+config,     data, nvs,     ,      0x10000,
+```
+
+O firmware temporário deve ser gravado somente com `flash`, nunca com
+`erase-flash`, `erase-region` ou qualquer comando de apagamento:
+
+```bash
+idf.py -p <PORTA_UART0> flash monitor
+```
+
+### Console interativo
+
+Esta configuração usa o USB Serial/JTAG nativo como console primário
+bidirecional. Portanto, a mesma porta USB original (`/dev/ttyACM0`) é usada
+para logs e para entrada via `getchar()`. Não é necessário um conversor
+CP2105 externo.
+
+```bash
+idf.py -p /dev/ttyACM0 monitor
+```
+
+O monitor solicitará o SSID e a senha. A senha não é ecoada pelo firmware e
+não é impressa nos logs. Desabilite o eco local do terminal e não salve a
+sessão serial que contenha a entrada local.
+
+O programa:
+
+1. inicializa o ConfigManager;
+2. exige que o perfil `1` exista;
+3. lê SSID e senha pela serial;
+4. chama `config_manager_update_wifi_profile(1, ...)`;
+5. relê perfil e credencial e compara somente em RAM;
+6. executa `deinit → init`;
+7. relê e verifica novamente a persistência;
+8. limpa buffers temporários e encerra.
+
+## Retorno ao firmware de produção
+
+Após a mensagem de conclusão, pare o monitor e volte ao projeto de produção:
+
+```bash
+cd ../../firmware
+source /home/fernando/.espressif/v5.5.7/esp-idf/export.sh
+idf.py build
+idf.py -p <PORTA_UART0> flash monitor
+```
+
+Não use `erase-flash`. A partição `config` deve permanecer preservada entre os
+dois firmwares.

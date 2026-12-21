@@ -12,13 +12,13 @@ flowchart TD
     J --> K["Publish application snapshot\nto diagnostic UI"]
     K --> L["Start independent platform/domain services"]
 
-    L --> WIFI["WiFiService"]
+    L --> CONFIG["Initialize ConfigManager\npublish status before WiFi"]
+    CONFIG --> WIFI["Initialize/start WiFiService\nonly after ConfigManager"]
     L --> SENSOR["SensorManager / BME280"]
-    L --> CONFIG["ConfigManager"]
     L --> AUDIO["Audio services when configured"]
     L --> WEB["WebAdmin when configured"]
 
-    WIFI --> EVENTS["Publish readiness / fault events"]
+    WIFI --> EVENTS["Publish readiness / fault events\nthrough event sink"]
     SENSOR --> EVENTS
     CONFIG --> EVENTS
     AUDIO --> EVENTS
@@ -26,7 +26,7 @@ flowchart TD
     F --> EVENTS
     EVENTS --> APP["Application Controller updates app state"]
 
-    WIFI -. "Unavailable does not block local UI" .-> J
+    WIFI -. "Unavailable/failure does not block local UI or application" .-> J
     SENSOR -. "Unavailable does not block local UI" .-> J
     AUDIO -. "Unavailable does not block local UI" .-> J
     WEB -. "Unavailable does not block local UI" .-> J

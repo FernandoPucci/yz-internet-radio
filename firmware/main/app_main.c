@@ -6,13 +6,17 @@
 #include "encoder_driver.h"
 #include "firmware_version.h"
 #include "input_service.h"
+#include "wifi_service/wifi_service.h"
 #include "esp_check.h"
 #include "esp_idf_version.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "main_ui.h"
+#include "nvs_flash.h"
 
 #include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
 
 static const char *TAG = "yz_firmware";
 
@@ -22,6 +26,7 @@ typedef struct {
     encoder_driver_t encoder;
     application_controller_t *application;
     input_service_t *input;
+    wifi_service_t *wifi;
     bool display_initialized;
     bool encoder_initialized;
     bool ui_transition_attempted;
@@ -30,20 +35,276 @@ typedef struct {
 
 static firmware_context_t s_context;
 
+static esp_err_t initialize_default_nvs(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES ||
+        err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGW(TAG, "default NVS requires erase: %s", esp_err_to_name(err));
+        err = nvs_flash_erase();
+        if (err != ESP_OK) {
+            return err;
+        }
+        err = nvs_flash_init();
+    }
+    return err;
+}
+
+static void wifi_event_sink(
+    const wifi_service_event_t *event,
+    void *context)
+{
+    (void)context;
+    if (event == NULL) {
+        return;
+    }
+    ESP_LOGI(
+        "wifi_service",
+        "event=%d state=%d profile=%lu disconnect=%d driver_reason=%u "
+        "link=%d ipv4=%d ipv4_ready=%s error=%s",
+        (int)event->type,
+        (int)event->current_state,
+        (unsigned long)event->profile_id,
+        (int)event->disconnect_reason,
+        (unsigned)event->driver_reason,
+        (int)event->status.station_link,
+        (int)event->status.station_ipv4,
+        event->status.ipv4_ready ? "true" : "false",
+        esp_err_to_name(event->error));
+}
+
+static void cleanup_wifi_service(firmware_context_t *firmware)
+{
+    if (firmware->wifi == NULL) {
+        return;
+    }
+
+    esp_err_t err = wifi_service_stop(firmware->wifi);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "Wi-Fi stop cleanup failed: %s", esp_err_to_name(err));
+        return;
+    }
+    err = wifi_service_deinitialize(firmware->wifi);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(
+            TAG,
+            "Wi-Fi deinitialize cleanup failed: %s",
+            esp_err_to_name(err));
+        return;
+    }
+    err = wifi_service_destroy(firmware->wifi);
+    if (err == ESP_OK) {
+        firmware->wifi = NULL;
+    } else {
+        ESP_LOGW(TAG, "Wi-Fi destroy cleanup failed: %s", esp_err_to_name(err));
+    }
+}
+
+#if CONFIG_WIFI_SERVICE_RUN_LIFECYCLE_SELF_TEST
+static esp_err_t run_wifi_service_lifecycle_self_test(void)
+{
+    wifi_service_config_t config;
+    wifi_service_config_default(&config);
+    wifi_service_t *service = NULL;
+
+    esp_err_t err = wifi_service_create(&service, &config);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = wifi_service_destroy(service);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    service = NULL;
+    err = wifi_service_create(&service, &config);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = wifi_service_initialize(service);
+    if (err != ESP_OK) {
+        (void)wifi_service_destroy(service);
+        return err;
+    }
+    err = wifi_service_initialize(service);
+    if (err != ESP_ERR_INVALID_STATE) {
+        (void)wifi_service_deinitialize(service);
+        (void)wifi_service_destroy(service);
+        return ESP_FAIL;
+    }
+    err = wifi_service_start(service);
+    if (err != ESP_OK) {
+        (void)wifi_service_deinitialize(service);
+        (void)wifi_service_destroy(service);
+        return err;
+    }
+    err = wifi_service_start(service);
+    if (err != ESP_ERR_INVALID_STATE) {
+        (void)wifi_service_stop(service);
+        (void)wifi_service_deinitialize(service);
+        (void)wifi_service_destroy(service);
+        return ESP_FAIL;
+    }
+    err = wifi_service_stop(service);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = wifi_service_stop(service);
+    if (err != ESP_OK) {
+        (void)wifi_service_deinitialize(service);
+        (void)wifi_service_destroy(service);
+        return err;
+    }
+    err = wifi_service_start(service);
+    if (err != ESP_OK) {
+        (void)wifi_service_deinitialize(service);
+        (void)wifi_service_destroy(service);
+        return err;
+    }
+    err = wifi_service_stop(service);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = wifi_service_deinitialize(service);
+    if (err != ESP_OK) {
+        (void)wifi_service_destroy(service);
+        return err;
+    }
+    err = wifi_service_destroy(service);
+    ESP_LOGI(TAG, "WiFiService lifecycle self-test: %s", esp_err_to_name(err));
+    return err;
+}
+#endif
+
+#if CONFIG_WIFI_SERVICE_RUN_DISCONNECT_SELF_TEST
+static esp_err_t run_wifi_service_disconnect_self_test(void)
+{
+    wifi_service_config_t config;
+    wifi_service_config_default(&config);
+    config.event_sink = wifi_event_sink;
+    wifi_service_t *service = NULL;
+    bool initialized = false;
+    bool started = false;
+    esp_err_t result = wifi_service_create(&service, &config);
+    if (result != ESP_OK) {
+        return result;
+    }
+
+    result = wifi_service_initialize(service);
+    if (result != ESP_OK) {
+        goto cleanup;
+    }
+    initialized = true;
+    result = wifi_service_start(service);
+    if (result != ESP_OK) {
+        goto cleanup;
+    }
+    started = true;
+    result = wifi_service_connect(service);
+    if (result != ESP_OK) {
+        goto cleanup;
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(3000U));
+    result = wifi_service_disconnect(service);
+    if (result != ESP_OK) {
+        goto cleanup;
+    }
+
+    const TickType_t deadline =
+        xTaskGetTickCount() + pdMS_TO_TICKS(5000U);
+    bool requested_disconnect_observed = false;
+    while ((int32_t)(xTaskGetTickCount() - deadline) < 0) {
+        wifi_service_status_t status;
+        result = wifi_service_get_status(service, &status);
+        if (result != ESP_OK) {
+            goto cleanup;
+        }
+        if (status.state == WIFI_SERVICE_STATE_DISCONNECTED &&
+            status.last_disconnect_reason ==
+                WIFI_SERVICE_DISCONNECT_REASON_REQUESTED &&
+            status.station_link == WIFI_SERVICE_LINK_DOWN &&
+            status.station_ipv4 == WIFI_SERVICE_IPV4_LOST) {
+            requested_disconnect_observed = true;
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(50U));
+    }
+    result = requested_disconnect_observed ? ESP_OK : ESP_ERR_TIMEOUT;
+
+cleanup:
+    if (started) {
+        const esp_err_t stop_result = wifi_service_stop(service);
+        if (result == ESP_OK && stop_result != ESP_OK) {
+            result = stop_result;
+        }
+    }
+    if (initialized) {
+        const esp_err_t deinitialize_result =
+            wifi_service_deinitialize(service);
+        if (result == ESP_OK && deinitialize_result != ESP_OK) {
+            result = deinitialize_result;
+        }
+    }
+    if (service != NULL) {
+        const esp_err_t destroy_result = wifi_service_destroy(service);
+        if (result == ESP_OK && destroy_result != ESP_OK) {
+            result = destroy_result;
+        }
+    }
+    ESP_LOGI(
+        TAG,
+        "WiFiService disconnect self-test: %s",
+        esp_err_to_name(result));
+    return result;
+}
+#endif
+
+static ui_wifi_state_t ui_wifi_state_from_service(
+    wifi_service_state_t state)
+{
+    switch (state) {
+    case WIFI_SERVICE_STATE_NO_CONFIGURATION:
+        return UI_WIFI_STATE_NO_CONFIGURATION;
+    case WIFI_SERVICE_STATE_SCANNING:
+        return UI_WIFI_STATE_SCANNING;
+    case WIFI_SERVICE_STATE_CONNECTING:
+        return UI_WIFI_STATE_CONNECTING;
+    case WIFI_SERVICE_STATE_CONNECTED:
+        return UI_WIFI_STATE_CONNECTED;
+    case WIFI_SERVICE_STATE_AUTHENTICATION_FAILED:
+        return UI_WIFI_STATE_AUTHENTICATION_FAILED;
+    case WIFI_SERVICE_STATE_AP_UNAVAILABLE:
+        return UI_WIFI_STATE_AP_UNAVAILABLE;
+    case WIFI_SERVICE_STATE_DISCONNECTED:
+        return UI_WIFI_STATE_DISCONNECTED;
+    case WIFI_SERVICE_STATE_RECONNECTING:
+        return UI_WIFI_STATE_RECONNECTING;
+    case WIFI_SERVICE_STATE_ERROR:
+        return UI_WIFI_STATE_ERROR;
+    case WIFI_SERVICE_STATE_UNINITIALIZED:
+    case WIFI_SERVICE_STATE_SOFTAP_ACTIVE:
+    case WIFI_SERVICE_STATE_STOPPED:
+    case WIFI_SERVICE_STATE_INITIALIZING:
+    default:
+        return UI_WIFI_STATE_UNAVAILABLE;
+    }
+}
+
 static esp_err_t ui_diagnostic_provider(
     ui_diagnostic_state_t *ui_state,
     void *context)
 {
-    application_controller_t *application =
-        (application_controller_t *)context;
+    firmware_context_t *firmware = (firmware_context_t *)context;
     application_state_t application_state;
 
-    if (ui_state == NULL || application == NULL) {
+    if (ui_state == NULL || firmware == NULL ||
+        firmware->application == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
 
     esp_err_t err = application_controller_get_state(
-        application,
+        firmware->application,
         &application_state);
     if (err != ESP_OK) {
         return err;
@@ -57,6 +318,40 @@ static esp_err_t ui_diagnostic_provider(
     ui_state->central_queue_overflow_count =
         application_state.central_queue_overflow_count;
     ui_state->button_pressed = application_state.button_pressed;
+    memset(&ui_state->wifi, 0, sizeof(ui_state->wifi));
+    ui_state->wifi.state = UI_WIFI_STATE_UNAVAILABLE;
+
+    if (firmware->wifi != NULL) {
+        wifi_service_status_t wifi_status;
+        err = wifi_service_get_status(firmware->wifi, &wifi_status);
+        if (err == ESP_OK) {
+            ui_state->wifi.state =
+                ui_wifi_state_from_service(wifi_status.state);
+            ui_state->wifi.ssid_valid = wifi_status.network.ssid_valid;
+            ui_state->wifi.ssid_len = wifi_status.network.ssid_len;
+            if (ui_state->wifi.ssid_len > UI_WIFI_SSID_MAX_LEN) {
+                ui_state->wifi.ssid_len = UI_WIFI_SSID_MAX_LEN;
+            }
+            if (ui_state->wifi.ssid_valid) {
+                memcpy(
+                    ui_state->wifi.ssid,
+                    wifi_status.network.ssid,
+                    ui_state->wifi.ssid_len);
+            }
+            ui_state->wifi.rssi_valid = wifi_status.network.rssi_valid;
+            ui_state->wifi.rssi = wifi_status.network.rssi;
+            ui_state->wifi.ipv4_valid = wifi_status.network.ipv4.valid;
+            if (ui_state->wifi.ipv4_valid) {
+                memcpy(
+                    ui_state->wifi.ipv4,
+                    wifi_status.network.ipv4.address,
+                    sizeof(ui_state->wifi.ipv4));
+            }
+            ui_state->wifi.ipv4_ready = wifi_status.ipv4_ready;
+            ui_state->wifi.last_driver_reason =
+                wifi_status.last_driver_disconnect_reason;
+        }
+    }
 
     switch (application_state.last_event) {
     case APPLICATION_EVENT_INPUT_ROTATE_CW:
@@ -98,7 +393,7 @@ static esp_err_t transition_to_main_ui(void *context)
     esp_err_t err = main_ui_start_with_provider(
         &firmware->display,
         ui_diagnostic_provider,
-        firmware->application);
+        firmware);
     if (err != ESP_OK) {
         ESP_LOGE(
             TAG,
@@ -114,6 +409,7 @@ static esp_err_t transition_to_main_ui(void *context)
 
 static esp_err_t stop_application_stack(firmware_context_t *firmware)
 {
+    cleanup_wifi_service(firmware);
     if (firmware->input != NULL) {
         esp_err_t err = input_service_destroy(firmware->input);
         if (err != ESP_OK) {
@@ -136,6 +432,52 @@ static esp_err_t stop_application_stack(firmware_context_t *firmware)
         firmware->application = NULL;
     }
 
+    return ESP_OK;
+}
+
+static esp_err_t start_wifi_service(firmware_context_t *firmware)
+{
+    wifi_service_config_t wifi_config;
+    wifi_service_config_default(&wifi_config);
+    const char *source_commit = firmware_version_source_commit_get();
+    int hostname_length = snprintf(
+        wifi_config.station_hostname,
+        sizeof(wifi_config.station_hostname),
+        "YZ-Internet-Radio-%.7s",
+        source_commit != NULL ? source_commit : "unknown");
+    if (hostname_length < 0 ||
+        (size_t)hostname_length >= sizeof(wifi_config.station_hostname)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    wifi_config.event_sink = wifi_event_sink;
+
+    ESP_LOGI(
+        TAG,
+        "Wi-Fi station hostname=%s",
+        wifi_config.station_hostname);
+    esp_err_t err = wifi_service_create(
+        &firmware->wifi,
+        &wifi_config);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = wifi_service_initialize(firmware->wifi);
+    if (err != ESP_OK) {
+        cleanup_wifi_service(firmware);
+        return err;
+    }
+    err = wifi_service_start(firmware->wifi);
+    if (err != ESP_OK) {
+        cleanup_wifi_service(firmware);
+        return err;
+    }
+    err = wifi_service_connect(firmware->wifi);
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "Wi-Fi connection request was not accepted: %s",
+            esp_err_to_name(err));
+    }
     return ESP_OK;
 }
 
@@ -202,7 +544,14 @@ void app_main(void)
         firmware_version_source_commit_get(),
         firmware_version_build_utc_get());
 
-    esp_err_t err;
+    esp_err_t err = initialize_default_nvs();
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "default NVS unavailable; Wi-Fi driver may not start: %s",
+            esp_err_to_name(err));
+    }
+
     err = config_manager_init();
     if (err != ESP_OK) {
         /*
@@ -213,6 +562,34 @@ void app_main(void)
         ESP_LOGW(
             TAG,
             "config manager unavailable; continuing without persistence: %s",
+            esp_err_to_name(err));
+    }
+
+#if CONFIG_WIFI_SERVICE_RUN_LIFECYCLE_SELF_TEST
+    err = run_wifi_service_lifecycle_self_test();
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "Wi-Fi lifecycle self-test failed; continuing: %s",
+            esp_err_to_name(err));
+    }
+#endif
+
+#if CONFIG_WIFI_SERVICE_RUN_DISCONNECT_SELF_TEST
+    err = run_wifi_service_disconnect_self_test();
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "Wi-Fi disconnect self-test failed; continuing: %s",
+            esp_err_to_name(err));
+    }
+#endif
+
+    err = start_wifi_service(&s_context);
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "Wi-Fi service unavailable; continuing with local UI: %s",
             esp_err_to_name(err));
     }
 

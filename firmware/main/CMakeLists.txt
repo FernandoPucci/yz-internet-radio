@@ -9,5 +9,6 @@ idf_component_register(
         encoder
         firmware_version
         ui
+        wifi_service
 )
 

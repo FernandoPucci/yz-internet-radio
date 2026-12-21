@@ -269,12 +269,32 @@ O Application Controller é o único ponto de entrada para comandos originados n
 
 ### 7.5 WiFiService
 
-- **Estado:** PENDING; validação de conectividade ainda necessária.
-- **SDD específico:** a criar.
+- **Estado:** implementação Station e desconexão solicitada disponíveis; troca
+  de perfil, SoftAP e validações físicas incrementais ainda pendentes.
+- **SDD específico:** [subsystems/wifi/SDD.md](../subsystems/wifi/SDD.md).
 
 Responsabilidades: provisionamento/configuração de rede, conexão, reconexão, estado do link, IP e disponibilização de conectividade aos consumidores autorizados. Não conhece emissoras, decoder, UI ou WebAdmin.
 
-WiFiService fornece estado/capacidade de rede por uma abstração de conectividade. StreamTransport e servidor Web dependem dessa abstração/stack de rede, não de chamadas diretas à implementação concreta de WiFiService. A política de provisionamento e credenciais será definida no SDD de Wi-Fi.
+WiFiService fornece estado/capacidade de rede por uma abstração de conectividade. StreamTransport e servidor Web dependem dessa abstração/stack de rede, não de chamadas diretas à implementação concreta de WiFiService. A política de provisionamento e credenciais está definida no SDD de Wi-Fi.
+
+O WiFiService é independente do Application Controller e publica eventos por
+um callback/event sink fornecido pela composição. O callback é não bloqueante,
+recebe payload por valor e não transfere ownership de memória interna.
+
+O serviço é proprietário do lifecycle de `esp_wifi`, `esp_netif`, handlers,
+filas e tarefa de conectividade. Station, associação ao AP, obtenção de IPv4 e
+estado operacional da interface são dimensões distintas. Perda de IPv4 não
+implica perda da associação Wi-Fi.
+
+O contrato prevê Command Queue e Internal Event Queue independentes. Comandos
+não bloqueiam o processamento de eventos críticos do ESP-IDF; eventos críticos
+possuem política de fallback e métricas de overflow. O schema atual do
+ConfigManager permanece inalterado, todos os perfis persistidos são elegíveis
+e SoftAP usa configuração runtime sem persistência própria.
+
+O canal do SoftAP é validado conforme o domínio regulatório efetivamente
+configurado no ESP-IDF. O WiFiService não escolhe país, região, domínio
+regulatório ou uma faixa universal de canais.
 
 ### 7.6 Arquitetura de áudio
 
@@ -352,6 +372,7 @@ O identificador de produção deriva dos sete primeiros caracteres do SHA do com
 | Encoder Driver | Input Service | Eventos de hardware pela fila privada do driver |
 | Input Service | Application Controller | Eventos tipados na fila central |
 | WiFiService | Abstração de conectividade | Estado e capacidade de rede |
+| WiFiService | Event sink da aplicação | Eventos de lifecycle, associação, IP e falha |
 | StreamTransport | Abstração de conectividade | Consome conectividade; não depende da implementação Wi-Fi |
 | StationManager | Application Controller | Modelo/descrição normalizada da estação |
 | Application Controller | AudioEngine | Comandos de reprodução e controle |
@@ -372,6 +393,7 @@ O identificador de produção deriva dos sete primeiros caracteres do SHA do com
 - Display Platform → Application Controller/serviços de domínio.
 - AudioEngine/StreamTransport/AudioDecoder/AudioOutput → UI/WebAdmin.
 - StreamTransport → implementação concreta de WiFiService.
+- WiFiService → Application Controller concreto; a integração usa event sink.
 - SensorManager/driver BME280 → UI/LVGL.
 - UI ou WebAdmin → acesso direto a serviços de domínio ou storage.
 - app_main → lógica de domínio, widgets LVGL ou manipulação de PCM.
@@ -386,8 +408,13 @@ O identificador de produção deriva dos sete primeiros caracteres do SHA do com
 5. Desenhar a Boot Splash e iniciar sua tarefa de duração mínima.
 6. Durante a Splash, manter o caminho de entrada e o estado da aplicação ativos.
 7. Após o tempo mínimo, criar a UI LVGL uma única vez e iniciar o diagnóstico por snapshots da aplicação.
-8. Iniciar WiFiService, SensorManager, ConfigManager e demais serviços de forma independente quando disponíveis.
-9. Cada subsistema publica readiness e falhas por contrato.
+8. Inicializar o ConfigManager e disponibilizar seu status para os serviços
+   autorizados.
+9. Inicializar e iniciar o WiFiService somente após o contrato do ConfigManager
+   estar disponível; a conexão permanece assíncrona e não bloqueante.
+10. Iniciar SensorManager e demais serviços de forma independente quando
+    disponíveis.
+11. Cada subsistema publica readiness e falhas por contrato.
 
 Wi-Fi, BME280, áudio e WebAdmin não são pré-requisitos para a UI local estar disponível. Falhas devem ser representadas como estados degradados/indisponíveis e permitir recuperação sem reinicialização global quando tecnicamente possível.
 
@@ -424,6 +451,11 @@ Ownership mínimo:
 - WiFiService: lifecycle da conectividade Wi-Fi.
 - SensorManager: agenda/estado de aquisição do BME280.
 - ConfigManager: acesso e integridade da persistência.
+
+O WiFiService possui filas independentes para comandos e eventos internos,
+timeout finito de parada cooperativa e não inicia novos callbacks após o
+encerramento ser confirmado. Credenciais temporárias Station/SoftAP são
+limpas em cancelamento, troca de perfil, parada, desinicialização e destruição.
 
 As tarefas do Application Controller, Input Service e Encoder Driver possuem
 parada cooperativa: o proprietário sinaliza `running=false`, aborta uma espera
@@ -471,13 +503,18 @@ fora do escopo atual e deverão ser definidos para produção.
 | D-15 | UI e WebAdmin não acessam serviços de domínio diretamente | DECIDED |
 | D-16 | AudioEngine, StreamTransport, AudioDecoder e AudioOutput separados | DECIDED |
 | D-17 | BME280 acessado por driver/SensorManager, sem dependência de UI | DECIDED |
+| D-18 | WiFiService independente do Application Controller, com event sink | DECIDED — Issue #3 |
+| D-19 | ConfigManager é a única fonte de perfis persistidos; sem campo `enabled` nesta etapa | DECIDED — Issue #3 |
+| D-20 | WiFiService é proprietário do lifecycle de Wi-Fi, interfaces e handlers | DECIDED — Issue #3 |
+| D-21 | Command Queue e Internal Event Queue são separadas; callbacks são não bloqueantes | DECIDED — Issue #3 |
+| D-22 | SoftAP usa configuração runtime e não persiste credenciais nesta etapa | DECIDED — Issue #3 |
 
 ## 14. Pendências e próximos SDDs
 
 | ID | Item | Estado | Próxima ação |
 |---|---|---|---|
 | P-01 | Validação física do firmware integrado display + encoder | CONCLUÍDA | Evidência registrada no README e nesta revisão |
-| P-02 | Wi-Fi e provisionamento | PENDING | Hardware test/SDD Wi-Fi |
+| P-02 | Wi-Fi e provisionamento | Station e desconexão implementados; validação física incremental pendente | Completar profile change/SoftAP e executar matriz física |
 | P-03 | PCM5102A, pinagem e saída I²S | PENDING | Hardware test de áudio |
 | P-04 | Decoder, codecs e transporte de stream | PENDING | Pesquisa, PoC e SDD de áudio |
 | P-05 | BME280, interface, endereço e GPIOs | PENDING | Hardware test/SDD BME280 |
@@ -523,3 +560,5 @@ A ordem detalhada pode ser ajustada por Issues, mas nenhuma etapa pode violar os
 | 20/12/2026 | Revisão intermediária da Issue #2: capacidade validada; reboot físico e fault injection do harness ainda pendentes naquele momento. |
 | 20/12/2026 | Issue #2 concluída no hardware: power cycle com recuperação de oito perfis, fault recovery da geração 9 e 1000 atualizações até a geração 1009; NVS `used=61/free=1955/available=1829/total=2016`. |
 | 20/12/2026 | Issue #2: cobertura CRUD explícita validada no harness, incluindo defaults, inclusão, consulta, atualização, remoção após reabertura e reinclusão; ciclo final `generation=1012→2012`. |
+| 20/12/2026 | Issue #3: contratos do WiFiService definidos; lifecycle cooperativo, filas separadas, event sink desacoplado, perfis via ConfigManager, credenciais temporárias e estados independentes de associação/IP registrados. |
+| 21/12/2026 | Issue #3: `disconnect()` implementado no worker; cancelamento de retry/backoff, motivo `REQUESTED`, IPv4 `LOST` e sequência segura `disconnect()` → `connect()` registrados. |
