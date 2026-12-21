@@ -597,23 +597,157 @@ O cenário G3-05 está aprovado para esta execução. O cenário G3-01
 (`CONNECTED` + `IP_ACQUIRED`) permanece pendente; retry, fallback de perfis e
 reconexão não devem ser avaliados antes da primeira conexão válida.
 
-### Retomada da execução
+### Tentativa G3-01 — não validada: AP indisponível
 
-Próximo passo:
+Em 21/12/2026, foi compilado e gravado no ESP32-S3-WROOM-1 N16R8 o firmware
+`37319a7`, gerado com ESP-IDF 5.5.7 e origem
+`37319a7d264c92359b66c7053434b43359cc013b`. A gravação foi realizada pela
+porta `/dev/ttyACM0`, identificada como Espressif USB-Serial/JTAG.
 
-1. disponibilizar o AP correspondente ao perfil `1`, em 2,4 GHz, WPA2-PSK e
-   DHCP ativo;
-2. gravar o firmware atual e executar `idf.py monitor`;
-3. validar a sequência `CONNECTED` (`event=3`, `state=5`) e
-   `IP_ACQUIRED` (`event=9`, `ipv4=2`, `ipv4_ready=true`);
-4. confirmar que display, UI, encoder e Application Controller continuam
-   responsivos;
-5. registrar o log serial e somente então avançar para falhas adicionais,
-   seleção de perfis e retry.
+O boot confirmou ESP-IDF 5.5.7, flash de 16 MB, PSRAM de 8 MB e a seleção do
+perfil `1`. O serviço iniciou a tentativa:
 
-O último firmware funcional é `e6a0fe9`; o commit posterior `9334767` contém
-somente a documentação do resultado G3-05. Não iniciar retry/reconexão antes
-da aprovação do G3-01.
+```text
+event=2 state=4 profile=1 disconnect=0 driver_reason=0
+event=12 state=4 profile=1 disconnect=0 driver_reason=0
+```
+
+Entretanto, o Access Point correspondente não estava disponível durante a
+captura:
+
+```text
+event=5 state=7 profile=1 disconnect=3 driver_reason=201
+event=12 state=7 profile=1 disconnect=3 driver_reason=201
+```
+
+Interpretação:
+
+- `driver_reason=201`: `WIFI_REASON_NO_AP_FOUND`;
+- não houve `CONNECTED` (`event=3`, `state=5`);
+- não houve `IP_ACQUIRED` (`event=9`);
+- não houve aquisição de IPv4 (`ipv4_ready=false`);
+- o resultado é compatível com G3-05, não com o aceite de G3-01;
+- display, Application Controller, encoder, LVGL e UI concluíram a
+  inicialização e a transição para a tela principal;
+- não houve interação manual do encoder nesta captura, portanto a
+  responsividade interativa permanece sem evidência completa.
+
+G3-01 permanece pendente. Não iniciar retry, fallback de perfis ou reconexão.
+
+Uma segunda execução foi realizada no mesmo hardware após novo flash do
+firmware `37319a7`. O resultado Wi-Fi permaneceu o mesmo:
+
+```text
+event=5 state=7 profile=1 disconnect=3 driver_reason=201
+event=12 state=7 profile=1 disconnect=3 driver_reason=201
+```
+
+Nesta execução, após a transição para a UI principal, o monitor registrou
+eventos físicos do encoder:
+
+```text
+event=ROTATE_CW
+event=ROTATE_CCW
+event=BUTTON_PRESSED
+event=BUTTON_RELEASED
+event=BUTTON_CLICK
+```
+
+Essa evidência confirma responsividade do encoder e da integração local durante
+a tentativa, mas não altera o resultado de conectividade: G3-01 continua
+pendente por ausência do AP e de DHCP observável.
+
+### Execução G3-01 solicitada — não validada: AP não observado pelo driver
+
+Em 21/12/2026 foi repetida a validação após confirmação externa de que o AP do
+perfil `1` estaria disponível. O firmware atual foi recompilado e gravado pela
+porta `/dev/ttyACM0` no ESP32-S3-WROOM-1 N16R8:
+
+- origem: `37319a7d264c92359b66c7053434b43359cc013b`;
+- versão local: `37319a7-20261221-092256373`;
+- framework: ESP-IDF 5.5.7;
+- flash: 16 MB;
+- PSRAM: 8 MB;
+- captura serial integral:
+  [`evidence/G3-01-2026-12-21-0922-serial.log`](evidence/G3-01-2026-12-21-0922-serial.log).
+
+O serviço carregou o perfil `1` e iniciou a tentativa:
+
+```text
+event=2 state=4 profile=1 disconnect=0 driver_reason=0
+event=12 state=4 profile=1 disconnect=0 driver_reason=0
+```
+
+Contudo, o driver não observou o AP durante a janela de monitoramento:
+
+```text
+event=5 state=7 profile=1 disconnect=3 driver_reason=201
+event=12 state=7 profile=1 disconnect=3 driver_reason=201
+```
+
+Assim, os critérios obrigatórios não foram satisfeitos:
+
+- `CONNECTED` (`event=3`): não observado;
+- `state=5`: não observado;
+- `IP_ACQUIRED` (`event=9`): não observado;
+- `ipv4=2`: não observado;
+- `ipv4_ready=true`: não observado.
+
+A UI foi inicializada e o log confirmou display, Application Controller,
+encoder, LVGL e transição para a tela principal. Nesta execução não houve
+eventos de rotação ou botão no período capturado; a responsividade interativa
+do encoder permanece evidenciada somente pela execução anterior. O resultado
+de conectividade é diagnóstico de AP não observado pelo driver, não uma falha
+de código corrigida nesta atividade.
+
+G3-01 permanecia pendente para aquela execução. Não foram avaliados retry,
+fallback de perfis ou reconexão nessa captura.
+
+### Resultado físico posterior de G3-01
+
+Após a atualização do perfil Wi-Fi 1 e a gravação do firmware integrado com as
+alterações do commit `de3ab27`, o operador confirmou a sequência funcional
+`CONNECTED` + `IP_ACQUIRED`. A placa:
+
+- leu o perfil persistido após reinicialização;
+- associou-se ao AP;
+- obteve endereço IPv4 por DHCP;
+- exibiu SSID, estado, RSSI e IP na tela de diagnóstico Wi-Fi;
+- manteve a tela de diagnóstico do encoder e a navegação por botão + giro;
+- foi reiniciada por power cycle e reconectou em ciclos subsequentes.
+
+Foi observada uma falha transitória de autenticação no primeiro power cycle,
+seguida de duas reconexões bem-sucedidas. Esse resultado valida o caminho
+funcional de persistência, conexão e DHCP, mas não constitui validação de uma
+política de retry automático.
+
+### Revisão técnica do commit `de3ab27`
+
+A revisão posterior confirmou:
+
+- o refresh periódico de RSSI é executado pelo worker do `WiFiService`, sem
+  task da UI chamar APIs do driver;
+- o getter de status copia o snapshot protegido antes de o provider adquirir o
+  lock do LVGL;
+- a UI pode observar snapshots de momentos diferentes entre Application
+  Controller e WiFiService, mas não observa dados parcialmente escritos dentro
+  de cada serviço.
+
+Permanecem pendências arquiteturais para um incremento futuro:
+
+1. `esp_wifi_stop()` e `esp_wifi_deinit()` ainda aparecem em caminhos executados
+   fora do worker, especialmente `stop()`, rollback de `start()` e
+   `deinitialize()`. O ownership exclusivo do worker para encerramento do
+   driver ainda não está completo.
+2. `WIFI_REASON_ASSOC_FAIL` ainda é agrupado com autenticação em
+   `normalize_disconnect_reason()`. A política documentada deve classificá-lo
+   separadamente de `AUTH_FAIL`/timeouts de handshake.
+3. Os parâmetros de retry/backoff continuam configurados, mas ainda não
+   implementam uma política de reconexão automática.
+
+Essas pendências não invalidam o resultado funcional de G3-01, mas impedem
+declarar concluída a evolução arquitetural de retry, cancelamento e ownership
+completo do driver.
 
 ## 16. Fora do escopo confirmado
 
