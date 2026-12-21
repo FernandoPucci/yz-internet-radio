@@ -299,6 +299,13 @@ static esp_err_t start_wifi_service(firmware_context_t *firmware)
         cleanup_wifi_service(firmware);
         return err;
     }
+    err = wifi_service_connect(firmware->wifi);
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "Wi-Fi connection request was not accepted: %s",
+            esp_err_to_name(err));
+    }
     return ESP_OK;
 }
 

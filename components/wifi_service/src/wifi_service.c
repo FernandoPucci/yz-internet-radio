@@ -1,6 +1,7 @@
 #include "wifi_service/wifi_service.h"
 
 #include "config_manager/config_manager.h"
+#include "config_manager/config_manager_credentials.h"
 #include "esp_event.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -60,6 +61,12 @@ typedef struct {
     uint16_t driver_reason;
     bool has_ipv4;
     uint8_t ipv4[4];
+    bool has_station_info;
+    uint8_t ssid[WIFI_SERVICE_SSID_MAX_LEN];
+    uint8_t ssid_len;
+    bool rssi_valid;
+    int8_t rssi;
+    bool ip_changed;
     uint64_t sequence;
 } wifi_service_internal_event_t;
 
@@ -427,6 +434,10 @@ static void wifi_service_event_handler(
     int32_t event_id,
     void *event_data);
 
+static int compare_profiles(
+    const void *left_argument,
+    const void *right_argument);
+
 static void publish_event(
     wifi_service_t *service,
     wifi_service_event_type_t type,
@@ -437,6 +448,10 @@ static void publish_event(
     uint16_t driver_reason,
     esp_err_t error,
     bool force);
+
+static void set_last_error(
+    wifi_service_t *service,
+    esp_err_t error);
 
 static esp_err_t register_service_handlers(wifi_service_t *service)
 {
@@ -829,6 +844,137 @@ static wifi_service_event_type_t event_type_for_internal(
     }
 }
 
+static esp_err_t connect_selected_profile(
+    wifi_service_t *service)
+{
+    config_manager_wifi_profile_view_t profiles[
+        WIFI_SERVICE_MAX_PROFILES];
+    size_t profile_count = 0U;
+    esp_err_t err = config_manager_get_wifi_profiles(
+        profiles,
+        WIFI_SERVICE_MAX_PROFILES,
+        &profile_count);
+    if (err != ESP_OK) {
+        set_last_error(service, err);
+        return err;
+    }
+    if (profile_count == 0U) {
+        set_last_error(service, ESP_ERR_NOT_FOUND);
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    qsort(
+        profiles,
+        profile_count,
+        sizeof(profiles[0]),
+        compare_profiles);
+
+    const config_manager_wifi_profile_view_t *profile = &profiles[0];
+    if (profile->ssid_len == 0U ||
+        profile->ssid_len > WIFI_SERVICE_SSID_MAX_LEN ||
+        (profile->security_type != CONFIG_MANAGER_WIFI_SECURITY_OPEN &&
+         profile->security_type != CONFIG_MANAGER_WIFI_SECURITY_WPA2_PSK)) {
+        set_last_error(service, ESP_ERR_INVALID_ARG);
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    wifi_config_t wifi_config;
+    memset(&wifi_config, 0, sizeof(wifi_config));
+    memcpy(
+        wifi_config.sta.ssid,
+        profile->ssid,
+        profile->ssid_len);
+    wifi_config.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    wifi_config.sta.threshold.authmode =
+        profile->security_type == CONFIG_MANAGER_WIFI_SECURITY_OPEN
+            ? WIFI_AUTH_OPEN
+            : WIFI_AUTH_WPA2_PSK;
+
+    uint8_t password[WIFI_SERVICE_PASSWORD_MAX_LEN + 1U];
+    memset(password, 0, sizeof(password));
+    if (profile->security_type == CONFIG_MANAGER_WIFI_SECURITY_WPA2_PSK) {
+        size_t password_length = 0U;
+        err = config_manager_get_wifi_credential(
+            profile->profile_id,
+            password,
+            WIFI_SERVICE_PASSWORD_MAX_LEN,
+            &password_length);
+        if (err != ESP_OK) {
+            secure_clear(password, sizeof(password));
+            set_last_error(service, err);
+            return err;
+        }
+        if (password_length < 8U ||
+            password_length > WIFI_SERVICE_PASSWORD_MAX_LEN) {
+            secure_clear(password, sizeof(password));
+            set_last_error(service, ESP_ERR_INVALID_SIZE);
+            return ESP_ERR_INVALID_SIZE;
+        }
+        memcpy(
+            wifi_config.sta.password,
+            password,
+            password_length);
+    }
+
+    err = esp_wifi_set_config(WIFI_IF_STA, &wifi_config);
+    secure_clear(password, sizeof(password));
+    secure_clear(&wifi_config, sizeof(wifi_config));
+    if (err != ESP_OK) {
+        set_last_error(service, err);
+        return err;
+    }
+
+    err = esp_wifi_connect();
+    if (err != ESP_OK) {
+        set_last_error(service, err);
+        return err;
+    }
+
+    wifi_service_state_t previous_state;
+    if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    previous_state = service->status.state;
+    service->status.active_profile_id = profile->profile_id;
+    service->status.active_profile_valid = true;
+    service->status.state = WIFI_SERVICE_STATE_CONNECTING;
+    service->status.station_link = WIFI_SERVICE_LINK_ASSOCIATING;
+    service->status.station_ipv4 = WIFI_SERVICE_IPV4_NONE;
+    service->status.ipv4_ready = false;
+    service->status.network.ipv4.valid = false;
+    service->status.last_disconnect_reason =
+        WIFI_SERVICE_DISCONNECT_REASON_NONE;
+    service->status.last_driver_disconnect_reason = 0U;
+    service->status.last_error = ESP_OK;
+    ++service->status.connection_attempt_count;
+    service->status.state_changed_timestamp_us = now_us();
+    xSemaphoreGive(service->state_mutex);
+
+    publish_event(
+        service,
+        WIFI_SERVICE_EVENT_CONNECTION_STARTED,
+        previous_state,
+        WIFI_SERVICE_STATE_CONNECTING,
+        profile->profile_id,
+        WIFI_SERVICE_DISCONNECT_REASON_NONE,
+        0U,
+        ESP_OK,
+        false);
+    if (previous_state != WIFI_SERVICE_STATE_CONNECTING) {
+        publish_event(
+            service,
+            WIFI_SERVICE_EVENT_STATE_CHANGED,
+            previous_state,
+            WIFI_SERVICE_STATE_CONNECTING,
+            profile->profile_id,
+            WIFI_SERVICE_DISCONNECT_REASON_NONE,
+            0U,
+            ESP_OK,
+            false);
+    }
+    return ESP_OK;
+}
+
 static wifi_service_disconnect_reason_t normalize_disconnect_reason(
     uint16_t reason)
 {
@@ -1070,6 +1216,7 @@ static void process_internal_event(
         event_type_for_internal(event);
     wifi_service_state_t previous_state;
     wifi_service_state_t current_state;
+    uint32_t profile_id = 0U;
     wifi_service_disconnect_reason_t disconnect_reason =
         WIFI_SERVICE_DISCONNECT_REASON_NONE;
     bool state_changed = false;
@@ -1083,9 +1230,24 @@ static void process_internal_event(
         switch (event->event_id) {
         case WIFI_EVENT_STA_CONNECTED:
             service->status.station_link = WIFI_SERVICE_LINK_ASSOCIATED;
+            service->status.station_ipv4 = WIFI_SERVICE_IPV4_ACQUIRING;
+            service->status.ipv4_ready = false;
             service->status.state = WIFI_SERVICE_STATE_CONNECTED;
             service->status.last_disconnect_reason =
                 WIFI_SERVICE_DISCONNECT_REASON_NONE;
+            if (event->has_station_info) {
+                memset(
+                    service->status.network.ssid,
+                    0,
+                    sizeof(service->status.network.ssid));
+                memcpy(
+                    service->status.network.ssid,
+                    event->ssid,
+                    event->ssid_len);
+                service->status.network.ssid_len = event->ssid_len;
+                service->status.network.ssid_valid = true;
+                service->status.network.rssi_valid = false;
+            }
             break;
         case WIFI_EVENT_STA_DISCONNECTED:
             disconnect_reason =
@@ -1094,6 +1256,9 @@ static void process_internal_event(
             service->status.station_ipv4 = WIFI_SERVICE_IPV4_LOST;
             service->status.ipv4_ready = false;
             service->status.network.ipv4.valid = false;
+            service->status.network.ssid_valid = false;
+            service->status.network.ssid_len = 0U;
+            service->status.network.rssi_valid = false;
             service->status.last_disconnect_reason = disconnect_reason;
             service->status.last_driver_disconnect_reason =
                 event->driver_reason;
@@ -1120,6 +1285,7 @@ static void process_internal_event(
             break;
         }
     } else {
+        const bool had_ipv4 = service->status.network.ipv4.valid;
         if (event->event_id == IP_EVENT_STA_GOT_IP &&
             event->has_ipv4) {
             memcpy(
@@ -1130,6 +1296,9 @@ static void process_internal_event(
             service->status.station_ipv4 =
                 WIFI_SERVICE_IPV4_ASSIGNED;
             service->status.ipv4_ready = true;
+            if (had_ipv4 && event->ip_changed) {
+                event_type = WIFI_SERVICE_EVENT_IP_CHANGED;
+            }
         } else if (event->event_id == IP_EVENT_STA_LOST_IP) {
             service->status.network.ipv4.valid = false;
             service->status.station_ipv4 = WIFI_SERVICE_IPV4_LOST;
@@ -1137,6 +1306,9 @@ static void process_internal_event(
         }
     }
 
+    if (service->status.active_profile_valid) {
+        profile_id = service->status.active_profile_id;
+    }
     current_state = service->status.state;
     state_changed = previous_state != current_state;
     if (state_changed) {
@@ -1149,7 +1321,7 @@ static void process_internal_event(
         event_type,
         previous_state,
         current_state,
-        0U,
+        profile_id,
         disconnect_reason,
         event->driver_reason,
         ESP_OK,
@@ -1160,7 +1332,7 @@ static void process_internal_event(
             WIFI_SERVICE_EVENT_STATE_CHANGED,
             previous_state,
             current_state,
-            0U,
+            profile_id,
             disconnect_reason,
             event->driver_reason,
             ESP_OK,
@@ -1226,6 +1398,30 @@ static void process_command(
 
     switch (command->type) {
     case WIFI_SERVICE_COMMAND_CONNECT:
+        {
+            esp_err_t err = connect_selected_profile(service);
+            if (err != ESP_OK) {
+                wifi_service_state_t state;
+                if (xSemaphoreTake(
+                        service->state_mutex,
+                        portMAX_DELAY) != pdTRUE) {
+                    return;
+                }
+                state = service->status.state;
+                xSemaphoreGive(service->state_mutex);
+                publish_event(
+                    service,
+                    WIFI_SERVICE_EVENT_ERROR,
+                    state,
+                    state,
+                    0U,
+                    WIFI_SERVICE_DISCONNECT_REASON_NONE,
+                    0U,
+                    err,
+                    false);
+            }
+        }
+        break;
     case WIFI_SERVICE_COMMAND_DISCONNECT:
     case WIFI_SERVICE_COMMAND_PROFILE_CHANGE:
     case WIFI_SERVICE_COMMAND_START_SOFTAP:
@@ -1339,11 +1535,29 @@ static void wifi_service_event_handler(
     if (event_base == WIFI_EVENT) {
         event.kind = WIFI_SERVICE_INTERNAL_WIFI_EVENT;
         event.event_id = event_id;
+        if (event_id == WIFI_EVENT_STA_CONNECTED &&
+            event_data != NULL) {
+            const wifi_event_sta_connected_t *connected = event_data;
+            event.has_station_info = true;
+            event.ssid_len = connected->ssid_len;
+            if (event.ssid_len > WIFI_SERVICE_SSID_MAX_LEN) {
+                event.ssid_len = WIFI_SERVICE_SSID_MAX_LEN;
+            }
+            memcpy(event.ssid, connected->ssid, event.ssid_len);
+        }
         if (event_id == WIFI_EVENT_STA_DISCONNECTED &&
             event_data != NULL) {
             const wifi_event_sta_disconnected_t *disconnected =
                 event_data;
             event.driver_reason = disconnected->reason;
+            event.has_station_info = true;
+            event.ssid_len = disconnected->ssid_len;
+            if (event.ssid_len > WIFI_SERVICE_SSID_MAX_LEN) {
+                event.ssid_len = WIFI_SERVICE_SSID_MAX_LEN;
+            }
+            memcpy(event.ssid, disconnected->ssid, event.ssid_len);
+            event.rssi_valid = true;
+            event.rssi = disconnected->rssi;
         }
     } else if (event_base == IP_EVENT) {
         event.kind = WIFI_SERVICE_INTERNAL_IP_EVENT;
@@ -1351,6 +1565,7 @@ static void wifi_service_event_handler(
         if (event_id == IP_EVENT_STA_GOT_IP && event_data != NULL) {
             const ip_event_got_ip_t *got_ip = event_data;
             event.has_ipv4 = true;
+            event.ip_changed = got_ip->ip_changed;
             event.ipv4[0] = esp_ip4_addr1(&got_ip->ip_info.ip);
             event.ipv4[1] = esp_ip4_addr2(&got_ip->ip_info.ip);
             event.ipv4[2] = esp_ip4_addr3(&got_ip->ip_info.ip);

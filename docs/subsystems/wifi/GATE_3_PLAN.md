@@ -1,0 +1,583 @@
+# YZ Internet Radio — Plano do Gate 3 da Issue #3
+
+**Data do diagnóstico:** 2026-12-20
+**Repositório:** `yz-internet-radio`
+**Hardware-alvo:** ESP32-S3-WROOM-1 N16R8
+**Framework obrigatório:** ESP-IDF 5.5.7
+**Escopo:** conectividade Wi-Fi real em modo Station, sem SoftAP funcional e sem AudioEngine.
+
+> Este documento registra o planejamento aprovado e a execução da Etapa 0.
+> O primeiro incremento funcional está em revisão após build; a validação física
+> ainda não foi executada.
+
+## 1. Resultado executivo
+
+O Gate 2 entregou corretamente a infraestrutura e o lifecycle do WiFiService.
+O primeiro incremento do Gate 3 já implementa a preparação e a tentativa
+assíncrona de conexão Station para um único perfil selecionado. Scan,
+fallback, retry, reconexão e cancelamento completo permanecem nos incrementos
+seguintes. Desconexão e troca de perfil ainda são deliberadamente
+`ESP_ERR_NOT_SUPPORTED` nesta etapa.
+
+O Gate 3 deve implementar a operação real somente no worker do WiFiService,
+mantendo:
+
+- ownership exclusivo de `esp_wifi`, `esp_netif` e handlers;
+- lifecycle `create → initialize → start → stop → deinitialize → destroy`;
+- Command Queue e Internal Event Queue independentes;
+- handlers ESP-IDF rápidos e não bloqueantes;
+- event sink desacoplado, por valor e sem reentrância;
+- ConfigManager como única fonte dos perfis persistidos;
+- credenciais fora de status, eventos e logs;
+- inicialização da UI independente do sucesso da conexão.
+
+Nenhuma funcionalidade de provisionamento, SoftAP, APSTA ou AudioEngine deve
+ser antecipada.
+
+## 2. Diagnóstico do Git
+
+### 2.1 Estado observado
+
+- Branch local: `feature/issue-3-wifi-service`.
+- `HEAD` local: `074573ffb995632768a09aa6ed91f2b122539f63`.
+- Working tree: limpa; não há alterações staged, unstaged ou arquivos não
+  rastreados.
+- `origin/master`: `a693f1c8890db6f16eda914e8dba13323cbb5384`.
+- `master` local: `c6a8aa0`; está um commit atrás de `origin/master`.
+- `origin/feature/issue-3-wifi-service`:
+  `05b652fd061bcadd9e06b5dfdc2990723eb059fb`.
+- A branch local está sete commits à frente de `origin/master`.
+- A branch local está um commit atrás do seu tracking branch remoto:
+  `05b652f`, documentação da validação física do Gate 2.
+- Não há commits locais não publicados nesta branch; há, entretanto, um
+  commit publicado no remoto que ainda não está no checkout local.
+
+### 2.2 Ação executada
+
+Sem resetar nem descartar alterações:
+
+1. `git status` confirmou working tree limpa antes da atualização;
+2. a branch local foi atualizada por fast-forward até `05b652f`;
+3. foi criada `feature/issue-3-wifi-gate-3-connectivity`;
+4. nenhuma alteração foi feita em `master`;
+5. nenhum merge foi realizado.
+
+Nome sugerido:
+`feature/issue-3-wifi-gate-3-connectivity`.
+
+## 3. Estado atual do código
+
+### 3.1 Já implementado
+
+Em `components/wifi_service` já existem:
+
+- lifecycle transacional e cooperativo;
+- criação/destruição de `esp_netif` Station e SoftAP;
+- ownership dos handlers de `WIFI_EVENT` e `IP_EVENT`;
+- `esp_wifi_init`, modo Station e `esp_wifi_start` no `start()`;
+- tarefa própria do serviço;
+- Command Queue e Internal Event Queue;
+- fallback reservado para eventos críticos;
+- coalescência e contadores de overflow;
+- snapshots protegidos por mutex;
+- distinção estrutural entre interface, associação e IPv4;
+- normalização inicial de motivos de desconexão;
+- event sink por valor;
+- getters de status, rede e perfis redigidos;
+- limpeza de configurações SoftAP temporárias;
+- cleanup cooperativo, timeout de parada e restart;
+- proteção contra credenciais em eventos e logs do serviço.
+
+O `wifi_service_config_t` já possui parâmetros para backoff, scan, timeout de
+tentativa e número máximo de tentativas por perfil, mas eles ainda não são
+usados.
+
+### 3.2 Lacunas reais
+
+1. `process_command()` trata `CONNECT`, `DISCONNECT` e
+   `PROFILE_CHANGE` como não suportados.
+2. Não há inclusão de `config_manager_credentials.h` nem chamada a
+   `config_manager_get_wifi_credential()`.
+3. Não há `wifi_config_t`, `esp_wifi_set_config()` ou
+   `esp_wifi_connect()`.
+4. Não há scan real nem uso de `WIFI_EVENT_SCAN_DONE`.
+5. `SCANNING`, `CONNECTING` e `RECONNECTING` não são alcançados pelo fluxo
+   normal.
+6. `active_profile_id`, `connection_attempt_count` e `reconnection_count`
+   nunca são atualizados.
+7. `WIFI_EVENT_STA_CONNECTED` muda o estado principal para `CONNECTED`, mas não
+   copia SSID/RSSI do evento para `network`.
+8. `IP_EVENT_STA_GOT_IP` não usa `ip_changed`; portanto não há emissão real de
+   `IP_CHANGED`.
+9. Eventos de autenticação e AP indisponível são declarados na API, mas uma
+   desconexão atualmente publica apenas `DISCONNECTED` e `STATE_CHANGED`.
+10. Não há timeout de associação nem timeout de obtenção de IPv4.
+11. Não há política de cancelamento de conexão/retry para `disconnect()` ou
+    troca de perfil.
+12. Não há limpeza de credencial Station temporária, pois o fluxo ainda não
+    existe.
+13. `app_main` inicia o serviço, mas não solicita conexão e o sink apenas
+    imprime um log.
+14. O sink atual não demonstra uma estratégia de publicação não bloqueante
+    para o Application Controller; logging direto deve ser tratado como
+    caminho de diagnóstico temporário e revisado.
+15. Há uma inconsistência contratual a resolver: o ConfigManager devolve os
+    perfis na ordem interna de armazenamento; o WiFiService faz uma ordenação
+    local por prioridade decrescente e `profile_id` crescente. A ordenação
+    não está documentada no SDD do ConfigManager nem garantida pela
+    implementação pública atual.
+
+## 4. ConfigManager confirmado
+
+As APIs disponíveis são:
+
+- `config_manager_get_wifi_profiles()` em `config_manager.h`;
+- `config_manager_get_wifi_credential()` em
+  `config_manager_credentials.h`.
+
+O contrato observado é:
+
+- até oito perfis;
+- SSID de 1 a 32 bytes;
+- senha de 0 bytes para OPEN ou 8 a 63 bytes para WPA2-PSK;
+- view pública sem senha;
+- todos os perfis persistidos são elegíveis;
+- não há `enabled`;
+- `profile_id` é estável;
+- `config_manager_get_wifi_credential()` copia para buffer do chamador e não
+  devolve ponteiro interno;
+- `credentials_encrypted` permanece `false`; a separação de headers não é
+  proteção criptográfica contra leitura física.
+
+O WiFiService deve consumir as duas APIs somente no contexto do seu worker,
+nunca no handler ESP-IDF.
+
+### Decisão aprovada sobre a ordenação
+
+A ordenação é regra de seleção do consumidor WiFiService, não requisito de
+ordenação física do ConfigManager. O WiFiService deve ordenar localmente por:
+
+1. prioridade decrescente;
+2. `profile_id` crescente em caso de empate.
+
+Essa regra deve ser registrada formalmente no contrato do WiFiService e
+testada com perfis empatados. Não haverá alteração do schema, da persistência
+ou da ordem interna do ConfigManager no Gate 3.
+
+## 5. Máquina de estados proposta
+
+O estado principal e as dimensões independentes devem permanecer separados.
+
+| Situação | Estado principal | Link Station | IPv4 |
+|---|---|---|---|
+| Serviço iniciado sem perfis | `NO_CONFIGURATION` | `DOWN` | `NONE` |
+| Scan em andamento | `SCANNING` | `DOWN` | `NONE` |
+| Configuração aplicada e tentativa em andamento | `CONNECTING` | `ASSOCIATING` | `NONE` |
+| Associação obtida | `CONNECTED` | `ASSOCIATED` | `ACQUIRING` |
+| Associação com DHCP concluído | `CONNECTED` | `ASSOCIATED` | `ASSIGNED` |
+| Associação mantida, IP perdido | `CONNECTED` | `ASSOCIATED` | `LOST` |
+| Falha de autenticação | `AUTHENTICATION_FAILED` | `DOWN` | `LOST` |
+| Nenhum AP elegível encontrado | `AP_UNAVAILABLE` | `DOWN` | `LOST` |
+| Queda após conexão | `DISCONNECTED` | `DOWN` | `LOST` |
+| Nova tentativa após backoff | `RECONNECTING` | `DOWN` ou `ASSOCIATING` | `NONE` |
+| parada confirmada | `STOPPED` | `DOWN` | `NONE` |
+| overflow crítico ou erro estrutural | `ERROR` | `DOWN` | `NONE` |
+
+`CONNECTED` continuará significando associação/autenticação no AP, nunca
+Internet. `IPV4_ASSIGNED` continuará significando somente endereço obtido;
+não haverá teste de Internet no Gate 3.
+
+### Eventos
+
+Fluxo inicial:
+
+1. `STARTED`;
+2. `CONNECTION_STARTED`;
+3. `STATE_CHANGED` para `SCANNING` ou `CONNECTING`;
+4. `CONNECTED` quando o driver reportar associação;
+5. `IP_ACQUIRED` quando houver `IP_EVENT_STA_GOT_IP`.
+
+Fluxo de falha:
+
+- autenticação: `AUTHENTICATION_FAILED`;
+- nenhum AP ou AP fora de alcance: `AP_UNAVAILABLE`;
+- queda genérica: `DISCONNECTED`;
+- perda de IPv4 após associação: `IP_LOST`;
+- alteração de IPv4 com associação mantida: `IP_CHANGED`;
+- nova rodada: `RECONNECTION_STARTED`;
+- recuperação após perda: `RECONNECTION_COMPLETED` e `IP_ACQUIRED`.
+
+Cada evento deve carregar o `profile_id` relacionado, motivo bruto do driver,
+motivo normalizado, erro da API quando houver e um snapshot por valor. Nenhum
+evento deve carregar SSID ou senha como credential field; o snapshot pode
+conter somente o SSID já permitido pelo contrato de diagnóstico.
+
+### Timeout de DHCP/IP
+
+Não é erro estrutural do serviço e não deve ativar o latch de `ERROR`. Se a
+associação ocorrer mas `IP_EVENT_STA_GOT_IP` não chegar dentro de
+`profile_attempt_timeout_ms`, o worker deve:
+
+- manter o lifecycle e a interface operacional do serviço;
+- registrar `ESP_ERR_TIMEOUT` em `last_error`;
+- marcar IPv4 como não pronto/perdido;
+- cancelar a tentativa e desconectar cooperativamente;
+- publicar a falha operacional correspondente;
+- seguir a política de próximo perfil/backoff.
+
+O serviço deve permanecer apto a recuperar conectividade em uma nova rodada.
+O latch de `ERROR` fica reservado para falha estrutural, overflow crítico ou
+inconsistência irrecuperável. Não criar novos estados/eventos públicos sem
+necessidade demonstrada durante a implementação.
+
+## 6. Política de seleção e conexão
+
+### 6.1 Ciclo de seleção
+
+1. Obter snapshot dos perfis.
+2. Ordenar por prioridade decrescente e `profile_id` crescente.
+3. Validar limites e tipo de segurança.
+4. Fazer scan assíncrono, com `show_hidden = true`, sem bloquear handler.
+5. Relacionar APs encontrados com SSIDs dos perfis por bytes e tamanho.
+6. Tentar candidatos elegíveis na ordem definida.
+7. Para SSID oculto não observado no scan, permitir tentativa de fallback pelo
+   SSID configurado.
+8. Nunca incluir senha em comandos, diagnósticos ou eventos.
+
+O scan deve ser iniciado com `esp_wifi_scan_start(..., false)` pelo worker.
+`WIFI_EVENT_SCAN_DONE` deve carregar por valor o status e a contagem do scan.
+A fila deve tratar esse evento como controle crítico da operação. O timeout
+de scan deve ser implementado pelo worker usando notificação com prazo, não
+por espera indefinida.
+
+### 6.2 Tentativa de um perfil
+
+No worker:
+
+1. zerar buffers locais anteriores;
+2. recuperar a view pública e confirmar o tipo de segurança;
+3. para WPA2, obter a senha em buffer temporário de tamanho máximo do
+   contrato mais espaço para a representação exigida pelo driver;
+4. montar `wifi_config_t` em RAM;
+5. configurar SSID, senha, método de scan e threshold compatível;
+6. chamar `esp_wifi_set_config(WIFI_IF_STA, ...)`;
+7. limpar os buffers temporários imediatamente após a cópia para o driver;
+8. incrementar `connection_attempt_count`;
+9. chamar `esp_wifi_connect()`;
+10. aguardar eventos de associação e IP, respeitando cancelamento e timeout.
+
+O buffer `wifi_config_t` deve ser zerado após o uso. O armazenamento interno
+do driver é responsabilidade do ESP-IDF e não deve ser apresentado como
+buffer do serviço. Ao trocar perfil, desconectar, parar, desinicializar ou
+destruir, o serviço deve limpar todas as cópias que possuir.
+
+Para perfil OPEN, não chamar a API de senha desnecessariamente e manter a
+senha zerada. Para WPA2, qualquer comprimento inválido deve ser rejeitado sem
+chamar o driver.
+
+## 7. Política de falha e reconexão
+
+### 7.1 Classificação
+
+- `WIFI_REASON_AUTH_FAIL`, falha de handshake e motivos equivalentes:
+  `AUTHENTICATION_FAILED`.
+- `NO_AP_FOUND` e variantes de AP incompatível/fora do threshold:
+  `AP_UNAVAILABLE`.
+- timeout de operação ou DHCP: `ESP_ERR_TIMEOUT` no diagnóstico, sem
+  declarar IP.
+- perda depois de associação: `ASSOCIATION_LOST`/`DISCONNECTED`.
+- `IP_EVENT_STA_LOST_IP` depois de IP atribuído: `IP_LOST`, mantendo link
+  associado se o driver não reportar desconexão.
+
+O motivo bruto deve sempre permanecer no status/evento para permitir análise
+sem depender de uma enumeração incompleta. Não classificar todo
+`WIFI_REASON_ASSOC_FAIL` como autenticação, como ocorre atualmente.
+
+### 7.2 Retry
+
+- `maximum_attempts_per_profile` limita tentativas consecutivas dentro de uma
+  rodada.
+- Um perfil que falha não bloqueia automaticamente perfis posteriores.
+- Após percorrer os perfis, o serviço entra em backoff exponencial:
+  `initial_backoff_ms`, dobrando até `maximum_backoff_ms`.
+- O serviço continua tentando em baixa frequência enquanto estiver iniciado,
+  para permitir recuperação do AP sem intervenção manual; isso é uma retry
+  contínua limitada por teto de 30 s, não um loop agressivo.
+- Ao obter IPv4, zerar o backoff e os contadores de uma nova rodada.
+- `disconnect()` cancela a rodada, limpa credenciais e não agenda retry.
+- `request_profile_change()` cancela a operação corrente, limpa credenciais e
+  inicia uma nova seleção a partir do perfil solicitado, mantendo a política
+  determinística para os demais.
+- `stop()` cancela scan, associação, DHCP aguardado e retry. Nenhum retry
+  deve ser agendado após `stop()`.
+- Comando `connect()` repetido durante uma rodada deve ser coalescido ou
+  respondido como operação já em andamento, sem criar concorrência de
+  tentativas.
+
+O backoff deve esperar por notificação do worker, permitindo que comando,
+evento crítico ou parada interrompa a espera. Não usar `vTaskDelay()` longo
+que torne `stop()` ou cancelamento lentos.
+
+## 8. Concorrência, cleanup e segurança
+
+### 8.1 Ownership
+
+Todas as chamadas normais a `esp_wifi_*`, inclusive `set_config`,
+`connect`, `disconnect`, `scan_stop` e o fechamento da rodada, devem ser
+serializadas pelo serviço. O handler ESP-IDF somente copia payload mínimo e
+publica na Internal Event Queue/fallback.
+
+O comportamento atual de `stop()` chama `esp_wifi_stop()` fora do worker
+enquanto o worker pode estar processando uma operação. Isso deve ser revisado
+antes da implementação funcional: o caminho recomendado é sinalizar parada,
+notificar o worker para interromper espera de evento/backoff, fazer o worker
+cancelar a operação e somente então finalizar o driver. A correção evita
+corrida entre `connect()` e `stop()`.
+
+O timeout cooperativo validado no Gate 2 permanece obrigatório. `stop()` deve
+aguardar a confirmação da tarefa até `cooperative_stop_timeout_ms`. Se uma
+operação estiver aguardando evento, a notificação de parada deve acordá-la. Em
+caso de timeout, o lifecycle permanece em `STOPPING`, o handle continua
+válido, nenhum recurso é destruído e uma chamada posterior a `stop()` deve
+poder concluir o encerramento antes de `deinitialize()`/`destroy()`.
+
+### 8.2 Eventos atrasados
+
+Eventos produzidos pelo driver durante `esp_wifi_stop()` não podem contaminar
+um restart posterior. O Gate 3 deve testar e, se necessário, introduzir uma
+época/generation de operação ou uma barreira equivalente para descartar
+eventos antigos depois do cleanup da fila.
+
+### 8.3 Credenciais
+
+Critérios obrigatórios:
+
+- não registrar senha;
+- não colocar senha em `wifi_service_event_t`;
+- não retornar senha em getter;
+- não manter senha em perfil público;
+- zerar buffers após `set_config`;
+- zerar credencial ao trocar perfil, cancelar, desconectar, parar,
+  desinicializar e destruir;
+- não imprimir o conteúdo de estruturas de erro do driver que possam conter
+  configuração;
+- manter explícito no SDD que a proteção contra leitura física da Flash não
+  está implementada nesta bancada.
+
+### 8.4 Event sink
+
+O callback deve continuar sem getters, comandos, lifecycle, espera longa ou
+ponteiros retidos. Para integração futura com Application Controller, copiar o
+evento por valor para uma fila não bloqueante do consumidor. No Gate 3, a
+saída serial pode ser um sink diagnóstico temporário, mas deve ser avaliada
+quanto ao custo de `ESP_LOG*`; a responsividade da UI não pode depender de
+logging síncrono do callback.
+
+## 9. Integração no firmware
+
+Manter a ordem existente:
+
+1. NVS padrão;
+2. ConfigManager;
+3. WiFiService;
+4. display;
+5. Application Controller, encoder e Input Service;
+6. UI.
+
+Depois de `wifi_service_start()` retornar `ESP_OK`, solicitar conexão com
+`wifi_service_connect()` sem aguardar resultado. O `start()` continua sem
+esperar conexão e a UI continua independente.
+
+Se `config_manager_init()` falhar, o firmware deve continuar localmente
+responsivo, mas não deve fingir que existe configuração disponível. O
+comportamento esperado é status degradado e diagnóstico controlado, sem
+reinicializar display, encoder ou Application Controller.
+
+Não integrar eventos ao Application Controller nesta etapa. O sink continua
+sendo fornecido pelo composition root e será apenas diagnóstico/ponte futura.
+
+## 10. Matriz de validação física
+
+Todos os testes exigem log serial, snapshot de status, eventos observados,
+diagnósticos e resultado observado na placa. Um teste não deve ser marcado
+como aprovado por compilação ou inspeção de código.
+
+| ID | Cenário e pré-condição | Procedimento | Resultado esperado / aceite |
+|---|---|---|---|
+| G3-01 | Perfil WPA2 válido, AP 2,4 GHz disponível e DHCP ativo | Gravar firmware com o perfil persistido e iniciar | `CONNECTION_STARTED`, `CONNECTED`, `IP_ACQUIRED`; link `ASSOCIATED`, IPv4 `ASSIGNED`, IP válido, UI/encoder responsivos |
+| G3-02 | Dois perfis elegíveis com prioridades diferentes | Disponibilizar ambos e observar tentativa | Ordem prioridade desc./ID asc.; `active_profile_id` correto; nenhuma senha em log |
+| G3-03 | Primeiro perfil indisponível, segundo disponível | Desligar o primeiro AP e manter o segundo ativo | Falha do primeiro diagnosticada; tentativa do segundo conforme política; conexão no segundo sem loop agressivo |
+| G3-04 | Senha incorreta | Persistir senha inválida para AP existente | `AUTHENTICATION_FAILED`, motivo bruto de autenticação, sem travamento; retry limitado por rodada |
+| G3-05 | AP desligado/fora de alcance | Desligar AP antes de iniciar ou afastar a placa | `SCANNING`/`CONNECTING` seguido de `AP_UNAVAILABLE`; backoff respeitado; UI continua ativa |
+| G3-06 | Associação rejeitada/timeout de associação | Usar AP controlado ou interromper associação | Motivo bruto preservado; estado final coerente; sem declarar `CONNECTED` sem evento real |
+| G3-07 | AP associa, mas DHCP não responde | Usar rede de teste sem DHCP ou bloquear DHCP | Timeout com `ESP_ERR_TIMEOUT`, IPv4 não pronto, desconexão cooperativa e retry documentado |
+| G3-08 | Perda de AP durante operação | Desligar AP após IP atribuído | `DISCONNECTED`/`RECONNECTION_STARTED`; link `DOWN`, IPv4 `LOST`; sem expor credencial |
+| G3-09 | AP restaurado | Ligar novamente após backoff | Nova associação e `IP_ACQUIRED`; `RECONNECTION_COMPLETED`; backoff reiniciado |
+| G3-10 | Perda temporária de sinal | Interromper comunicação RF de forma controlada | Estado e motivo atualizados; sem deadlock, watchdog ou corrupção de snapshot |
+| G3-11 | Retorno do sinal | Restaurar condições de rádio | Reconexão conforme teto de tentativas/backoff; estado final `ASSOCIATED`/`ASSIGNED` |
+| G3-12 | Perfil OPEN válido | Persistir AP aberto | Conexão sem consulta/despejo de senha; buffer de senha permanece zerado |
+| G3-13 | Stop durante scan/conexão/retry | Solicitar `wifi_service_stop()` em cada fase | Cancelamento cooperativo, `STOPPED`, sem novos callbacks após confirmação e restart limpo |
+| G3-14 | Comandos repetidos | Enviar connect/disconnect/profile change em sequência | Sem corrida ou conexão concorrente; overflow/coalescência contabilizados quando aplicável |
+| G3-15 | Ciclos repetidos | Executar conectar, desligar AP, recuperar e parar várias vezes | Sem crescimento observável de memória, filas presas, callbacks duplicados ou degradação da UI |
+| G3-16 | Estabilidade da integração | Girar encoder e observar display durante scan, retry e reconexão | Encoder, display, Application Controller e UI permanecem responsivos |
+
+### Ordem incremental de execução
+
+Os cenários serão executados em três conjuntos, sem ampliar a arquitetura:
+
+1. **Conexão básica:** G3-01 e G3-12, incluindo perfil WPA2, associação e
+   obtenção de IP.
+2. **Falhas e seleção:** G3-02 a G3-07, incluindo prioridade, senha,
+   indisponibilidade, timeout e perfil alternativo.
+3. **Reconexão e estabilidade:** G3-08 a G3-16, incluindo perda/retorno,
+   stop, filas, ciclos e responsividade da integração.
+
+Cada conjunto deve ser compilado, gravado e validado na placa antes de iniciar
+o conjunto seguinte. Uma falha bloqueia o avanço funcional até ser analisada.
+
+Antes da execução, documentar o método de carga dos perfis no NVS `config`.
+Usar fixture/harness de bancada ou perfil previamente persistido; não criar
+portal, SoftAP ou fluxo de provisionamento para viabilizar o teste.
+
+## 11. Critérios objetivos de aceite
+
+O Gate 3 será aprovado somente quando todos forem verdadeiros:
+
+- perfil e credencial são lidos pelas APIs corretas do ConfigManager;
+- seleção respeita prioridade e desempate por `profile_id`;
+- conexão Station real é observada no ESP32-S3;
+- associação e IPv4 são eventos/estados distintos;
+- ausência de Internet não é declarada como falha do Wi-Fi nem como sucesso
+  adicional;
+- senha inválida, AP ausente, associação rejeitada e DHCP sem resposta têm
+  diagnóstico reproduzível;
+- perda e retorno do AP/sinal são recuperados em hardware;
+- backoff, limite por perfil, cancelamento e stop são observáveis;
+- `stop()` não deixa retry ou callback ativo;
+- UI, encoder e Application Controller permanecem responsivos;
+- nenhum log, evento, getter ou diagnóstico contém senha;
+- contadores e snapshots permanecem consistentes;
+- não há overflow crítico latched, deadlock, watchdog ou degradação de
+  memória nos ciclos;
+- evidências físicas estão anexadas à Issue #3;
+- SDD e documentação de integração distinguem implementado, validado em
+  hardware, automatizado, pendente e fora de escopo.
+
+## 12. Etapas de implementação
+
+### Etapa 0 — Contrato e preparação — concluída
+
+- fast-forward para `05b652f`; concluído;
+- criar branch do Gate 3; concluído;
+- registrar a ordenação como regra de seleção do WiFiService;
+- registrar timeout de DHCP como falha operacional, sem latch estrutural;
+- preparar fixture de perfis e AP de teste; pendente de bancada;
+- registrar baseline de heap, filas e comportamento da UI; baseline de build
+  concluído, baseline físico pendente.
+
+### Etapa 1 — Modelo operacional interno
+
+- adicionar contexto de operação, perfil ativo, deadlines, backoff e
+  cancelamento;
+- estender o registro interno para scan, SSID/RSSI, `ip_changed` e dados
+  mínimos necessários;
+- corrigir classificação dos motivos do driver;
+- garantir estado e diagnósticos atômicos.
+
+### Etapa 2 — Perfil e credencial
+
+- consumir views e credencial restrita no worker;
+- ordenar e validar candidatos;
+- montar e aplicar `wifi_config_t`;
+- limpar buffers temporários em todos os caminhos de erro;
+- testar perfil OPEN e WPA2 sem conexão ainda.
+
+### Etapa 3 — Conexão e eventos Station/IP
+
+- implementar scan assíncrono;
+- implementar `esp_wifi_set_config`/`esp_wifi_connect`;
+- tratar associação, desconexão, IP adquirido, IP perdido e IP alterado;
+- publicar eventos com perfil, estado, motivo e erro corretos;
+- implementar timeouts de scan, associação e IP.
+
+### Etapa 4 — Retry, troca e cancelamento
+
+- implementar fallback para perfis;
+- backoff limitado e interrompível;
+- disconnect/profile change/stop cooperativos;
+- proteção contra eventos atrasados de restart;
+- atualizar contadores de tentativa/reconexão.
+
+### Etapa 5 — Integração e estabilidade
+
+- solicitar conexão de forma assíncrona no composition root;
+- manter UI/encoder independentes;
+- substituir ou limitar sink diagnóstico síncrono;
+- executar matriz física completa;
+- registrar heap, filas, watchdog e ciclos.
+
+### Etapa 6 — Documentação e fechamento
+
+- registrar evidências e resultados reais;
+- atualizar SDD e arquitetura somente quando contrato mudar;
+- publicar commits pequenos;
+- atualizar Issue #3;
+- não fazer merge automaticamente.
+
+Não introduzir novas abstrações arquiteturais nesta sequência. Qualquer
+mudança além do worker, filas, estado, integração existente e contratos
+necessários deve ser justificada por uma falha observada ou por requisito
+demonstrado.
+
+## 13. Estratégia de commits
+
+Sequência sugerida, sem misturar validação documental com mudança funcional:
+
+1. `feat(wifi): add station operation state and attempt context`
+2. `feat(wifi): load and apply config manager station profiles`
+3. `feat(wifi): process station and ip events`
+4. `feat(wifi): add bounded reconnect and cancellation policy`
+5. `test(wifi): add gate 3 diagnostic and hardware validation support`
+6. `docs(wifi): record gate 3 contract and hardware evidence`
+
+Cada commit deve compilar no baseline ESP-IDF 5.5.7. Nenhum commit deve
+registrar validação física antes de o teste ter sido executado.
+
+## 14. Documentação a atualizar
+
+Documento principal:
+
+- `docs/subsystems/wifi/GATE_3_PLAN.md` — plano aprovado para execução do Gate 3.
+
+Atualizações ao concluir a implementação:
+
+- `docs/subsystems/wifi/SDD.md`: estados, eventos, seleção, retry, timeout,
+  segurança, testes e matriz de evidências;
+- `docs/architecture/SDD.md`: somente se houver mudança de contrato,
+  integração ou ownership; caso contrário, apenas status de P-02/histórico;
+- `README.md`: somente se houver procedimento de integração ou status de
+  conectividade que deva ser exposto ao usuário;
+- ADR: somente se a política introduzir uma decisão arquitetural que não
+  esteja coberta pelo SDD atual.
+
+Toda seção de validação deve usar explicitamente as classificações:
+
+- implementado;
+- validado em hardware;
+- validado somente em teste automatizado;
+- pendente;
+- não aplicável / fora do Gate 3.
+
+## 15. Fora do escopo confirmado
+
+- portal Web;
+- provisionamento SoftAP;
+- APSTA;
+- gerenciamento de redes;
+- persistência de SoftAP;
+- integração com AudioEngine;
+- recuperação de reprodução;
+- HTTP/HTTPS, streaming e codecs;
+- teste de acesso à Internet;
+- alteração do schema de perfis;
+- merge automático.
