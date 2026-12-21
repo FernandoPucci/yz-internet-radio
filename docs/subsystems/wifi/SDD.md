@@ -8,13 +8,14 @@
 | Componente | `components/wifi_service` |
 | MCU | ESP32-S3-WROOM-1 N16R8 |
 | Framework | ESP-IDF 5.5.7 |
-| Estado | Lifecycle e ownership de encerramento implementados; conectividade funcional pendente |
-| Validação física | Boot integrado e lifecycle self-test aprovados em ESP32-S3 (commit `074573f`) |
+| Estado | Lifecycle, ownership, conexão Station G3-01 e retry/backoff implementados |
+| Validação física | Boot integrado, lifecycle self-test e `CONNECTED` + `IP_ACQUIRED` aprovados em ESP32-S3 |
 
-Este documento materializa o contrato aprovado para o WiFiService. A fundação
-atual implementa ownership, infraestrutura, filas, tarefa, lifecycle,
-diagnóstico e snapshots. Conexão Station, reconexão e SoftAP funcional
-continuam fora deste gate.
+Este documento materializa o contrato aprovado para o WiFiService. A
+implementação atual cobre ownership, infraestrutura, filas, tarefa, lifecycle,
+diagnóstico, snapshots, conexão Station do G3-01 e retry/backoff cooperativo.
+SoftAP funcional continua pendente; a política de reconexão ainda requer
+validação física específica.
 
 ## 2. Escopo
 
@@ -35,8 +36,6 @@ continuam fora deste gate.
 
 ### Fora desta etapa
 
-- conexão ou desconexão;
-- reconexão automática;
 - scan real;
 - SoftAP funcional;
 - integração com Application Controller;
@@ -44,9 +43,10 @@ continuam fora deste gate.
 - alteração do schema do ConfigManager;
 - integração funcional com AudioEngine.
 
-Os comandos públicos de conectividade continuam aceitos de forma assíncrona,
-mas não iniciam operações reais neste gate. O worker reporta
-`ESP_ERR_NOT_SUPPORTED` por evento de erro, sem simular sucesso.
+`connect()` inicia a conexão Station de forma assíncrona. Os comandos ainda não
+implementados, como `disconnect()` e alteração de perfil, são aceitos pela
+Command Queue e reportam `ESP_ERR_NOT_SUPPORTED` por evento de erro, sem
+simular sucesso.
 
 ## 3. Fronteiras arquiteturais
 
@@ -219,11 +219,16 @@ Nenhum teste externo de Internet será requisito para declarar o link Wi-Fi.
 `IP_LOST` altera o estado IPv4 para `LOST`, mas não implica perda da associação.
 A associação só é perdida após evento de desconexão do driver.
 
+Na normalização de desconexões, `WIFI_REASON_ASSOC_FAIL` produz
+`WIFI_SERVICE_DISCONNECT_REASON_ASSOCIATION_FAILED`; ele não é confundido com
+falha de autenticação. O motivo bruto do driver permanece disponível no
+snapshot e no evento.
+
 ## 7. Eventos e event sink
 
 Os eventos incluem inicialização, início de conexão, associação, falha de
-autenticação, AP indisponível, desconexão, reconexão, aquisição/alteração/
-perda de IP, alteração de estado e lifecycle SoftAP.
+autenticação, falha de associação, AP indisponível, desconexão, reconexão,
+aquisição/alteração/perda de IP, alteração de estado e lifecycle SoftAP.
 
 Cada evento contém:
 
@@ -388,6 +393,14 @@ em ordem; falha ou timeout deixa rollback pendente e impede destruição
 prematura. O lifecycle do serviço e o estado operacional do driver são
 domínios distintos.
 
+Quando `connect()` é solicitado, os perfis são ordenados por prioridade
+decrescente e `profile_id` crescente. Cada perfil respeita
+`maximum_attempts_per_profile`; depois de uma rodada sem sucesso, o worker
+agenda nova tentativa com backoff exponencial entre
+`initial_backoff_ms` e `maximum_backoff_ms`. A espera usa notificação do
+worker, portanto eventos, comandos e `stop()` podem interrompê-la sem
+`vTaskDelay()` longo. A obtenção de IPv4 zera o backoff da próxima rodada.
+
 Como SoftAP funcional está fora deste gate, um `STOP_SOFTAP` aceito pela
 Command Queue não altera o driver: a tarefa publica um evento de erro com
 `ESP_ERR_NOT_SUPPORTED`. A semântica pública assíncrona permanece inalterada.
@@ -455,12 +468,12 @@ AudioOutput.
 
 ## 13. Testes pendentes
 
-Ainda não são possíveis nesta etapa:
+Ainda permanecem pendentes nesta etapa:
 
-- conexão Station;
-- falha de autenticação;
-- AP indisponível;
-- reconexão;
+- validação física da política de retry/backoff e reconexão automática;
+- falha forçada no rollback de `start()`;
+- timeouts controlados de `stop()` e `deinitialize()`;
+- falhas forçadas de `esp_wifi_stop()` e `esp_wifi_deinit()`;
 - SoftAP;
 - recuperação durante reprodução.
 
@@ -483,10 +496,10 @@ com ESP-IDF 5.5.7, foram executadas duas inicializações no mesmo boot:
 O mesmo boot confirmou PSRAM de 8 MB com `SPI SRAM memory test OK`, display
 ILI9341 320×240, Application Controller, encoder, Input Service, LVGL e Main
 UI operacionais. O WiFiService iniciou em modo Station, mas nenhuma conexão
-com Access Point foi solicitada. Portanto, esta evidência valida o lifecycle
-exercitado pelo smoke test e o boot integrado; não valida conexão Station,
-reconexão, SoftAP funcional, falhas forçadas de cleanup ou cenários de
-timeout/overflow.
+com Access Point foi solicitada nessa captura específica. Portanto, essa
+evidência valida o lifecycle exercitado pelo smoke test e o boot integrado; a
+validação de conexão Station está registrada separadamente no resultado físico
+de G3-01.
 
 Após a correção de ownership, o lifecycle foi repetido em hardware com
 ESP-IDF 5.5.7 e `CONFIG_WIFI_SERVICE_RUN_LIFECYCLE_SELF_TEST=y`. O log
@@ -495,6 +508,12 @@ idempotente, restart, deinitialize e destroy. Essa evidência valida o
 lifecycle e a execução básica do worker no hardware; falhas injetadas e
 cenários de timeout continuam pendentes. A captura está registrada em
 `docs/subsystems/wifi/evidence/G3-OWNERSHIP-2026-12-21-selftest.log`.
+
+O G3-01 foi validado fisicamente em execução posterior: o serviço leu o perfil
+persistido, associou-se ao Access Point e produziu `CONNECTED` seguido de
+`IP_ACQUIRED`, com SSID, RSSI e IPv4 observados na tela de diagnóstico. Essa
+validação cobre a conexão Station básica, mas não a política de retry/backoff
+nem a reconexão automática.
 
 Como o driver Wi-Fi passou a ser linkado pelo firmware integrado, a partição
 `factory` foi ampliada de 1 MiB para 2 MiB. O binário atual ocupa

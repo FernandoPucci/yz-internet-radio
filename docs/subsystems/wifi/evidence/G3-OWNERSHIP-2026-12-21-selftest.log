@@ -20,3 +20,17 @@ The self-test exercised create, initialize, duplicate initialize rejection,
 start, duplicate start rejection, stop, idempotent stop, restart, stop,
 deinitialize and destroy. The board booted the integrated application after
 the self-test and remained responsive through UI initialization.
+
+Follow-up physical run after the retry/backoff and disconnect-reason changes:
+
+```text
+I (1509) yz_firmware: WiFiService lifecycle self-test: ESP_OK
+I (4239) wifi_service: event=3 state=5 profile=1 disconnect=0 link=2 ipv4=1 ipv4_ready=false error=ESP_OK
+I (5279) wifi_service: event=9 state=5 profile=1 disconnect=0 link=2 ipv4=2 ipv4_ready=true error=ESP_OK
+```
+
+The follow-up also confirmed `CONNECTED` and `IP_ACQUIRED` on the persisted
+Station profile and restored the normal firmware image afterward. Controlled
+injection of rollback, timeout, `esp_wifi_stop()` and `esp_wifi_deinit()`
+failures was not executed because the current firmware has no fault-injection
+seam; those cases remain explicitly unvalidated.

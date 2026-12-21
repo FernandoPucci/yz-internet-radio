@@ -148,6 +148,15 @@ struct wifi_service {
     esp_err_t rollback_result;
     esp_err_t deinitialize_result;
     volatile uint32_t handlers_in_flight;
+    bool connection_requested;
+    bool retry_pending;
+    bool reconnecting_attempt;
+    size_t retry_profile_index;
+    size_t retry_profile_count;
+    uint8_t retry_attempts_for_profile;
+    uint32_t retry_backoff_ms;
+    TickType_t retry_deadline;
+    TickType_t profile_attempt_deadline;
 
     wifi_service_softap_request_t *softap_requests;
     size_t softap_request_count;
@@ -185,6 +194,16 @@ static esp_err_t perform_driver_deinitialize(
 static void notify_service_task(wifi_service_t *service);
 static void lock_driver(wifi_service_t *service);
 static void unlock_driver(wifi_service_t *service);
+static void schedule_connection_retry(wifi_service_t *service);
+static esp_err_t connect_selected_profile(
+    wifi_service_t *service,
+    size_t profile_index,
+    bool reconnecting);
+static void handle_connection_attempt_failure(
+    wifi_service_t *service,
+    esp_err_t error);
+static void process_connection_retry(wifi_service_t *service);
+static bool connection_attempt_timed_out(wifi_service_t *service);
 
 static TickType_t milliseconds_to_ticks(uint32_t milliseconds)
 {
@@ -982,8 +1001,73 @@ static wifi_service_event_type_t event_type_for_internal(
     }
 }
 
+static void schedule_connection_retry(wifi_service_t *service)
+{
+    if (!service->connection_requested) {
+        return;
+    }
+
+    uint32_t delay_ms = service->retry_backoff_ms;
+    if (delay_ms == 0U) {
+        delay_ms = service->config.initial_backoff_ms;
+        service->retry_backoff_ms = delay_ms;
+    }
+    service->retry_pending = true;
+    service->retry_deadline =
+        xTaskGetTickCount() + milliseconds_to_ticks(delay_ms);
+}
+
+static void handle_connection_attempt_failure(
+    wifi_service_t *service,
+    esp_err_t error)
+{
+    service->profile_attempt_deadline = 0;
+    if (!service->connection_requested) {
+        return;
+    }
+
+    if (error != ESP_OK) {
+        set_last_error(service, error);
+    }
+    const bool profile_exhausted =
+        service->retry_profile_count == 0U ||
+        service->retry_attempts_for_profile >=
+            service->config.maximum_attempts_per_profile;
+    if (profile_exhausted) {
+        if (service->retry_profile_count > 0U &&
+            service->retry_profile_index + 1U <
+                service->retry_profile_count) {
+            ++service->retry_profile_index;
+            service->retry_attempts_for_profile = 0U;
+            service->retry_backoff_ms = service->config.initial_backoff_ms;
+            schedule_connection_retry(service);
+            return;
+        }
+
+        service->retry_profile_index = 0U;
+        service->retry_attempts_for_profile = 0U;
+        schedule_connection_retry(service);
+        uint32_t next_backoff = service->retry_backoff_ms;
+        if (next_backoff < service->config.maximum_backoff_ms) {
+            if (next_backoff >
+                service->config.maximum_backoff_ms / 2U) {
+                next_backoff = service->config.maximum_backoff_ms;
+            } else {
+                next_backoff *= 2U;
+            }
+        }
+        service->retry_backoff_ms = next_backoff;
+        return;
+    }
+
+    service->retry_backoff_ms = service->config.initial_backoff_ms;
+    schedule_connection_retry(service);
+}
+
 static esp_err_t connect_selected_profile(
-    wifi_service_t *service)
+    wifi_service_t *service,
+    size_t profile_index,
+    bool reconnecting)
 {
     config_manager_wifi_profile_view_t profiles[
         WIFI_SERVICE_MAX_PROFILES];
@@ -993,10 +1077,12 @@ static esp_err_t connect_selected_profile(
         WIFI_SERVICE_MAX_PROFILES,
         &profile_count);
     if (err != ESP_OK) {
+        service->retry_profile_count = 0U;
         set_last_error(service, err);
         return err;
     }
     if (profile_count == 0U) {
+        service->retry_profile_count = 0U;
         set_last_error(service, ESP_ERR_NOT_FOUND);
         return ESP_ERR_NOT_FOUND;
     }
@@ -1007,7 +1093,13 @@ static esp_err_t connect_selected_profile(
         sizeof(profiles[0]),
         compare_profiles);
 
-    const config_manager_wifi_profile_view_t *profile = &profiles[0];
+    service->retry_profile_count = profile_count;
+    if (profile_index >= profile_count) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    const config_manager_wifi_profile_view_t *profile =
+        &profiles[profile_index];
+    ++service->retry_attempts_for_profile;
     if (profile->ssid_len == 0U ||
         profile->ssid_len > WIFI_SERVICE_SSID_MAX_LEN ||
         (profile->security_type != CONFIG_MANAGER_WIFI_SECURITY_OPEN &&
@@ -1072,6 +1164,10 @@ static esp_err_t connect_selected_profile(
         return err;
     }
 
+    service->reconnecting_attempt = reconnecting;
+    service->profile_attempt_deadline =
+        xTaskGetTickCount() +
+        milliseconds_to_ticks(service->config.profile_attempt_timeout_ms);
     wifi_service_state_t previous_state;
     if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
@@ -1079,7 +1175,9 @@ static esp_err_t connect_selected_profile(
     previous_state = service->status.state;
     service->status.active_profile_id = profile->profile_id;
     service->status.active_profile_valid = true;
-    service->status.state = WIFI_SERVICE_STATE_CONNECTING;
+    service->status.state = reconnecting
+        ? WIFI_SERVICE_STATE_RECONNECTING
+        : WIFI_SERVICE_STATE_CONNECTING;
     service->status.station_link = WIFI_SERVICE_LINK_ASSOCIATING;
     service->status.station_ipv4 = WIFI_SERVICE_IPV4_NONE;
     service->status.ipv4_ready = false;
@@ -1089,25 +1187,35 @@ static esp_err_t connect_selected_profile(
     service->status.last_driver_disconnect_reason = 0U;
     service->status.last_error = ESP_OK;
     ++service->status.connection_attempt_count;
+    if (reconnecting) {
+        ++service->status.reconnection_count;
+    }
     service->status.state_changed_timestamp_us = now_us();
     xSemaphoreGive(service->state_mutex);
 
     publish_event(
         service,
-        WIFI_SERVICE_EVENT_CONNECTION_STARTED,
+        reconnecting
+            ? WIFI_SERVICE_EVENT_RECONNECTION_STARTED
+            : WIFI_SERVICE_EVENT_CONNECTION_STARTED,
         previous_state,
-        WIFI_SERVICE_STATE_CONNECTING,
+        reconnecting
+            ? WIFI_SERVICE_STATE_RECONNECTING
+            : WIFI_SERVICE_STATE_CONNECTING,
         profile->profile_id,
         WIFI_SERVICE_DISCONNECT_REASON_NONE,
         0U,
         ESP_OK,
         false);
-    if (previous_state != WIFI_SERVICE_STATE_CONNECTING) {
+    const wifi_service_state_t connecting_state = reconnecting
+        ? WIFI_SERVICE_STATE_RECONNECTING
+        : WIFI_SERVICE_STATE_CONNECTING;
+    if (previous_state != connecting_state) {
         publish_event(
             service,
             WIFI_SERVICE_EVENT_STATE_CHANGED,
             previous_state,
-            WIFI_SERVICE_STATE_CONNECTING,
+            connecting_state,
             profile->profile_id,
             WIFI_SERVICE_DISCONNECT_REASON_NONE,
             0U,
@@ -1122,10 +1230,11 @@ static wifi_service_disconnect_reason_t normalize_disconnect_reason(
 {
     switch (reason) {
     case WIFI_REASON_AUTH_FAIL:
-    case WIFI_REASON_ASSOC_FAIL:
     case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
     case WIFI_REASON_HANDSHAKE_TIMEOUT:
         return WIFI_SERVICE_DISCONNECT_REASON_AUTHENTICATION;
+    case WIFI_REASON_ASSOC_FAIL:
+        return WIFI_SERVICE_DISCONNECT_REASON_ASSOCIATION_FAILED;
     case WIFI_REASON_NO_AP_FOUND:
     case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY:
     case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD:
@@ -1418,6 +1527,8 @@ static void process_internal_event(
     wifi_service_disconnect_reason_t disconnect_reason =
         WIFI_SERVICE_DISCONNECT_REASON_NONE;
     bool state_changed = false;
+    bool schedule_retry = false;
+    bool reconnection_completed = false;
 
     if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) != pdTRUE) {
         return;
@@ -1513,6 +1624,14 @@ static void process_internal_event(
             service->status.station_ipv4 =
                 WIFI_SERVICE_IPV4_ASSIGNED;
             service->status.ipv4_ready = true;
+            reconnection_completed = service->reconnecting_attempt;
+            service->reconnecting_attempt = false;
+            service->retry_pending = false;
+            service->retry_backoff_ms =
+                service->config.initial_backoff_ms;
+            service->retry_profile_index = 0U;
+            service->retry_attempts_for_profile = 0U;
+            service->profile_attempt_deadline = 0;
             if (had_ipv4 && event->ip_changed) {
                 event_type = WIFI_SERVICE_EVENT_IP_CHANGED;
             }
@@ -1552,6 +1671,28 @@ static void process_internal_event(
             profile_id,
             disconnect_reason,
             event->driver_reason,
+            ESP_OK,
+            false);
+    }
+    if (event->kind == WIFI_SERVICE_INTERNAL_WIFI_EVENT &&
+        event->event_id == WIFI_EVENT_STA_DISCONNECTED &&
+        service->connection_requested &&
+        !service->stop_requested &&
+        !service->retry_pending) {
+        schedule_retry = true;
+    }
+    if (schedule_retry) {
+        handle_connection_attempt_failure(service, ESP_OK);
+    }
+    if (reconnection_completed) {
+        publish_event(
+            service,
+            WIFI_SERVICE_EVENT_RECONNECTION_COMPLETED,
+            current_state,
+            current_state,
+            profile_id,
+            WIFI_SERVICE_DISCONNECT_REASON_NONE,
+            0U,
             ESP_OK,
             false);
     }
@@ -1596,6 +1737,15 @@ static void clear_pending_work(wifi_service_t *service)
 {
     xQueueReset(service->command_queue);
     xQueueReset(service->internal_event_queue);
+    service->connection_requested = false;
+    service->retry_pending = false;
+    service->reconnecting_attempt = false;
+    service->retry_profile_index = 0U;
+    service->retry_profile_count = 0U;
+    service->retry_attempts_for_profile = 0U;
+    service->retry_backoff_ms = service->config.initial_backoff_ms;
+    service->retry_deadline = 0;
+    service->profile_attempt_deadline = 0;
     portENTER_CRITICAL(&service->event_mux);
     service->critical_fallback_head = 0U;
     service->critical_fallback_tail = 0U;
@@ -1651,7 +1801,20 @@ static void process_command(
     switch (command->type) {
     case WIFI_SERVICE_COMMAND_CONNECT:
         {
-            esp_err_t err = connect_selected_profile(service);
+            if (service->connection_requested) {
+                break;
+            }
+            service->connection_requested = true;
+            service->retry_pending = false;
+            service->retry_profile_index = 0U;
+            service->retry_profile_count = 0U;
+            service->retry_attempts_for_profile = 0U;
+            service->retry_backoff_ms =
+                service->config.initial_backoff_ms;
+            esp_err_t err = connect_selected_profile(
+                service,
+                service->retry_profile_index,
+                false);
             if (err != ESP_OK) {
                 wifi_service_state_t state;
                 if (xSemaphoreTake(
@@ -1661,6 +1824,7 @@ static void process_command(
                 }
                 state = service->status.state;
                 xSemaphoreGive(service->state_mutex);
+                handle_connection_attempt_failure(service, err);
                 publish_event(
                     service,
                     WIFI_SERVICE_EVENT_ERROR,
@@ -1685,6 +1849,53 @@ static void process_command(
     default:
         break;
     }
+}
+
+static bool connection_attempt_timed_out(wifi_service_t *service)
+{
+    if (!service->connection_requested ||
+        service->retry_pending ||
+        service->profile_attempt_deadline == 0) {
+        return false;
+    }
+    return (int32_t)(
+               xTaskGetTickCount() - service->profile_attempt_deadline) >= 0;
+}
+
+static void process_connection_retry(wifi_service_t *service)
+{
+    if (!service->retry_pending ||
+        (int32_t)(
+            xTaskGetTickCount() - service->retry_deadline) < 0) {
+        return;
+    }
+
+    service->retry_pending = false;
+    const esp_err_t err = connect_selected_profile(
+        service,
+        service->retry_profile_index,
+        true);
+    if (err == ESP_OK) {
+        return;
+    }
+
+    handle_connection_attempt_failure(service, err);
+    wifi_service_state_t state;
+    if (xSemaphoreTake(service->state_mutex, portMAX_DELAY) != pdTRUE) {
+        return;
+    }
+    state = service->status.state;
+    xSemaphoreGive(service->state_mutex);
+    publish_event(
+        service,
+        WIFI_SERVICE_EVENT_ERROR,
+        state,
+        state,
+        0U,
+        WIFI_SERVICE_DISCONNECT_REASON_NONE,
+        0U,
+        err,
+        false);
 }
 
 static void copy_status_diagnostics(
@@ -1877,6 +2088,38 @@ static void wifi_service_task(void *argument)
             continue;
         }
 
+        bool processed = false;
+        if (connection_attempt_timed_out(service)) {
+            lock_driver(service);
+            (void)esp_wifi_disconnect();
+            unlock_driver(service);
+            handle_connection_attempt_failure(service, ESP_ERR_TIMEOUT);
+            wifi_service_state_t state;
+            if (xSemaphoreTake(
+                    service->state_mutex,
+                    portMAX_DELAY) == pdTRUE) {
+                state = service->status.state;
+                xSemaphoreGive(service->state_mutex);
+                publish_event(
+                    service,
+                    WIFI_SERVICE_EVENT_ERROR,
+                    state,
+                    state,
+                    0U,
+                    WIFI_SERVICE_DISCONNECT_REASON_NONE,
+                    0U,
+                    ESP_ERR_TIMEOUT,
+                    false);
+            }
+            processed = true;
+        }
+        if (service->retry_pending &&
+            (int32_t)(
+                xTaskGetTickCount() - service->retry_deadline) >= 0) {
+            process_connection_retry(service);
+            processed = true;
+        }
+
         const TickType_t now = xTaskGetTickCount();
         if ((int32_t)(now - next_rssi_refresh) >= 0) {
             refresh_station_rssi(service);
@@ -1885,7 +2128,6 @@ static void wifi_service_task(void *argument)
                           WIFI_SERVICE_RSSI_REFRESH_INTERVAL_MS);
         }
 
-        bool processed = false;
         while (pop_critical_event(service, &internal_event)) {
             process_internal_event(service, &internal_event);
             processed = true;
@@ -1908,7 +2150,24 @@ static void wifi_service_task(void *argument)
         }
 
         if (!processed) {
-            ulTaskNotifyTake(pdTRUE, milliseconds_to_ticks(50U));
+            TickType_t wait_ticks = milliseconds_to_ticks(50U);
+            if (service->retry_pending) {
+                const TickType_t remaining =
+                    remaining_ticks(service->retry_deadline);
+                if (remaining < wait_ticks) {
+                    wait_ticks = remaining;
+                }
+            }
+            if (service->profile_attempt_deadline != 0) {
+                const TickType_t remaining =
+                    remaining_ticks(service->profile_attempt_deadline);
+                if (remaining < wait_ticks) {
+                    wait_ticks = remaining;
+                }
+            }
+            if (wait_ticks > 0U) {
+                ulTaskNotifyTake(pdTRUE, wait_ticks);
+            }
         }
     }
 

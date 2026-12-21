@@ -6,18 +6,18 @@
 **Framework obrigatório:** ESP-IDF 5.5.7
 **Escopo:** conectividade Wi-Fi real em modo Station, sem SoftAP funcional e sem AudioEngine.
 
-> Este documento registra o planejamento aprovado e a execução da Etapa 0.
-> O primeiro incremento funcional está em revisão após build; a validação física
-> ainda não foi executada.
+> Este documento registra o planejamento aprovado e a execução do Gate 3.
+> A conexão Station G3-01 e o lifecycle/ownership de encerramento já foram
+> validados em build e hardware; retry/reconexão ainda requer validação física
+> específica.
 
 ## 1. Resultado executivo
 
 O Gate 2 entregou corretamente a infraestrutura e o lifecycle do WiFiService.
-O primeiro incremento do Gate 3 já implementa a preparação e a tentativa
-assíncrona de conexão Station para um único perfil selecionado. Scan,
-fallback, retry, reconexão e cancelamento completo permanecem nos incrementos
-seguintes. Desconexão e troca de perfil ainda são deliberadamente
-`ESP_ERR_NOT_SUPPORTED` nesta etapa.
+O Gate 3 implementa a conexão Station assíncrona, seleção ordenada de perfis,
+tentativas limitadas por perfil e backoff crescente para novas rodadas.
+Desconexão e troca de perfil ainda são deliberadamente `ESP_ERR_NOT_SUPPORTED`
+nesta etapa; SoftAP funcional permanece fora do escopo.
 
 O Gate 3 deve implementar a operação real somente no worker do WiFiService,
 mantendo:
@@ -88,11 +88,15 @@ Em `components/wifi_service` já existem:
 - cleanup cooperativo, timeout de parada e restart;
 - proteção contra credenciais em eventos e logs do serviço.
 
-O `wifi_service_config_t` já possui parâmetros para backoff, scan, timeout de
-tentativa e número máximo de tentativas por perfil, mas eles ainda não são
-usados.
+O `wifi_service_config_t` possui parâmetros para backoff, scan, timeout de
+tentativa e número máximo de tentativas por perfil. Os parâmetros de backoff,
+timeout de tentativa e tentativas por perfil são usados pelo worker; o scan
+explícito permanece reservado para incremento posterior.
 
-### 3.2 Lacunas reais
+### 3.2 Lacunas do diagnóstico inicial
+
+Os itens abaixo registram o baseline encontrado antes da implementação do Gate
+3 e não descrevem o comportamento atual:
 
 1. `process_command()` trata `CONNECT`, `DISCONNECT` e
    `PROFILE_CHANGE` como não suportados.
@@ -281,6 +285,7 @@ chamar o driver.
 
 - `WIFI_REASON_AUTH_FAIL`, falha de handshake e motivos equivalentes:
   `AUTHENTICATION_FAILED`.
+- `WIFI_REASON_ASSOC_FAIL`: `ASSOCIATION_FAILED`, separado de autenticação;
 - `NO_AP_FOUND` e variantes de AP incompatível/fora do threshold:
   `AP_UNAVAILABLE`.
 - timeout de operação ou DHCP: `ESP_ERR_TIMEOUT` no diagnóstico, sem
@@ -289,9 +294,9 @@ chamar o driver.
 - `IP_EVENT_STA_LOST_IP` depois de IP atribuído: `IP_LOST`, mantendo link
   associado se o driver não reportar desconexão.
 
-O motivo bruto deve sempre permanecer no status/evento para permitir análise
-sem depender de uma enumeração incompleta. Não classificar todo
-`WIFI_REASON_ASSOC_FAIL` como autenticação, como ocorre atualmente.
+O motivo bruto permanece no status/evento para permitir análise sem depender de
+uma enumeração incompleta. `WIFI_REASON_ASSOC_FAIL` não é classificado como
+autenticação.
 
 ### 7.2 Retry
 
@@ -304,10 +309,8 @@ sem depender de uma enumeração incompleta. Não classificar todo
   para permitir recuperação do AP sem intervenção manual; isso é uma retry
   contínua limitada por teto de 30 s, não um loop agressivo.
 - Ao obter IPv4, zerar o backoff e os contadores de uma nova rodada.
-- `disconnect()` cancela a rodada, limpa credenciais e não agenda retry.
-- `request_profile_change()` cancela a operação corrente, limpa credenciais e
-  inicia uma nova seleção a partir do perfil solicitado, mantendo a política
-  determinística para os demais.
+- `disconnect()` e `request_profile_change()` permanecem fora deste incremento;
+  seus comandos reportam `ESP_ERR_NOT_SUPPORTED` e não alteram a rodada.
 - `stop()` cancela scan, associação, DHCP aguardado e retry. Nenhum retry
   deve ser agendado após `stop()`.
 - Comando `connect()` repetido durante uma rodada deve ser coalescido ou
@@ -759,23 +762,26 @@ A revisão posterior confirmou:
   Controller e WiFiService, mas não observa dados parcialmente escritos dentro
   de cada serviço.
 
-Após esta implementação, permanecem pendentes a validação automatizada e
-física desta correção. Os pontos arquiteturais tratados nesta etapa são:
+Após esta implementação, a validação automatizada e física básica desta
+correção foi concluída. Os pontos arquiteturais tratados nesta etapa e as
+pendências residuais são:
 
 1. `esp_wifi_stop()` e `esp_wifi_deinit()` foram removidos dos caminhos
    públicos de `stop()`, rollback de `start()` e `deinitialize()`: ownership
    exclusivo do worker implementado; build e self-test automatizado/físico
    aprovados. Timeout, falhas injetadas e ciclos físicos adicionais continuam
    pendentes.
-2. `WIFI_REASON_ASSOC_FAIL` ainda é agrupado com autenticação em
-   `normalize_disconnect_reason()`. A política documentada deve classificá-lo
-   separadamente de `AUTH_FAIL`/timeouts de handshake.
-3. Os parâmetros de retry/backoff continuam configurados, mas ainda não
-   implementam uma política de reconexão automática.
+2. `WIFI_REASON_ASSOC_FAIL` agora é classificado como
+   `ASSOCIATION_FAILED`, separado de `AUTH_FAIL` e dos timeouts de handshake;
+   validação física específica desse motivo continua pendente.
+3. Os parâmetros de retry/backoff agora são usados pelo worker para tentativas
+   limitadas por perfil e novas rodadas com backoff interrompível; a matriz
+   física de reconexão ainda não foi executada.
 
-Os itens 2 e 3 permanecem fora desta etapa. A correção de ownership não altera
-o resultado funcional de G3-01, mas não deve ser declarada validada em hardware
-antes da execução da matriz abaixo.
+Os itens de validação física específicos permanecem pendentes para os próximos
+incrementos. A correção de ownership está validada nos cenários cobertos pelo build e pelo self-test;
+rollback, timeouts e falhas forçadas continuam explicitamente fora da
+validação já executada.
 
 ### Matriz de validação desta etapa
 
@@ -789,9 +795,16 @@ antes da execução da matriz abaixo.
 | deinitialize | implementado; validado somente em hardware pelo self-test | `DEINITIALIZED` somente após worker terminar |
 | destroy | implementado; validado somente em hardware pelo self-test | ausência de task/handles após destroy |
 | timeout de stop/deinitialize | implementado; validação aplicável pendente | handle preservado e nova chamada concluindo |
+| retry/backoff/reconexão | implementado; validação física pendente | tentativas limitadas, backoff interrompível e recuperação |
 
 Evidência do self-test:
 [`evidence/G3-OWNERSHIP-2026-12-21-selftest.log`](evidence/G3-OWNERSHIP-2026-12-21-selftest.log).
+
+As falhas forçadas de rollback, timeout e das APIs de stop/deinitialize não
+foram executadas: o firmware atual não possui um seam de fault injection
+controlado, e provocar essas falhas por chamadas externas alteraria o
+ownership que esta etapa está validando. Elas permanecem sem evidência
+automatizada ou física.
 
 ## 16. Fora do escopo confirmado
 
