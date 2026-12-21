@@ -1252,6 +1252,13 @@ static void process_internal_event(
         case WIFI_EVENT_STA_DISCONNECTED:
             disconnect_reason =
                 normalize_disconnect_reason(event->driver_reason);
+            if (disconnect_reason ==
+                WIFI_SERVICE_DISCONNECT_REASON_AUTHENTICATION) {
+                event_type = WIFI_SERVICE_EVENT_AUTHENTICATION_FAILED;
+            } else if (disconnect_reason ==
+                       WIFI_SERVICE_DISCONNECT_REASON_AP_UNAVAILABLE) {
+                event_type = WIFI_SERVICE_EVENT_AP_UNAVAILABLE;
+            }
             service->status.station_link = WIFI_SERVICE_LINK_DOWN;
             service->status.station_ipv4 = WIFI_SERVICE_IPV4_LOST;
             service->status.ipv4_ready = false;
@@ -1266,7 +1273,10 @@ static void process_internal_event(
                 disconnect_reason ==
                         WIFI_SERVICE_DISCONNECT_REASON_AUTHENTICATION
                     ? WIFI_SERVICE_STATE_AUTHENTICATION_FAILED
-                    : WIFI_SERVICE_STATE_DISCONNECTED;
+                    : disconnect_reason ==
+                              WIFI_SERVICE_DISCONNECT_REASON_AP_UNAVAILABLE
+                        ? WIFI_SERVICE_STATE_AP_UNAVAILABLE
+                        : WIFI_SERVICE_STATE_DISCONNECTED;
             break;
         case WIFI_EVENT_AP_START:
             service->status.mode = WIFI_SERVICE_MODE_SOFTAP;
