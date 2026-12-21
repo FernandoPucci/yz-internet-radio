@@ -9,7 +9,7 @@
 | MCU | ESP32-S3-WROOM-1 N16R8 |
 | Framework | ESP-IDF 5.5.7 |
 | Estado | Fundação de lifecycle implementada; conectividade funcional pendente |
-| Validação física | Boot, driver e self-test de lifecycle validados em ESP32-S3 |
+| Validação física | Boot integrado e lifecycle self-test aprovados em ESP32-S3 (commit `074573f`) |
 
 Este documento materializa o contrato aprovado para o WiFiService. A fundação
 atual implementa ownership, infraestrutura, filas, tarefa, lifecycle,
@@ -446,13 +446,26 @@ Ainda não são possíveis nesta etapa:
 O build desta etapa valida a integração do componente funcional, símbolos
 públicos e consistência de dependências e documentação.
 
-Em validação física no ESP32-S3, a variante normal inicializou o driver,
-emitiu os eventos `INITIALIZED`/`STARTED` e manteve a UI/encoder operacionais
-sem associação a um AP. A variante com
-`CONFIG_WIFI_SERVICE_RUN_LIFECYCLE_SELF_TEST=y` confirmou
-`create → destroy`, rejeição de inicialização/início duplicados,
-`stop()` idempotente, restart, deinitialize e destroy. A variante normal foi
-gravada novamente ao final.
+Em validação física no ESP32-S3, commit `074573ffb995632768a09aa6ed91f2b122539f63`,
+com ESP-IDF 5.5.7, foram executadas duas inicializações no mesmo boot:
+
+1. A variante de teste com
+   `CONFIG_WIFI_SERVICE_RUN_LIFECYCLE_SELF_TEST=y` registrou
+   `WiFiService lifecycle self-test: ESP_OK`. O teste confirmou
+   `create → destroy`, `create → initialize`, rejeição de inicialização
+   duplicada, `start`, rejeição de partida duplicada, `stop()`,
+   `stop()` idempotente, restart, novo `stop()`, `deinitialize` e
+   `destroy`.
+2. Imediatamente após o self-test, a instância normal do WiFiService foi
+   criada, inicializada e iniciada pelo firmware integrado, sem erro aparente.
+
+O mesmo boot confirmou PSRAM de 8 MB com `SPI SRAM memory test OK`, display
+ILI9341 320×240, Application Controller, encoder, Input Service, LVGL e Main
+UI operacionais. O WiFiService iniciou em modo Station, mas nenhuma conexão
+com Access Point foi solicitada. Portanto, esta evidência valida o lifecycle
+exercitado pelo smoke test e o boot integrado; não valida conexão Station,
+reconexão, SoftAP funcional, falhas forçadas de cleanup ou cenários de
+timeout/overflow.
 
 Como o driver Wi-Fi passou a ser linkado pelo firmware integrado, a partição
 `factory` foi ampliada de 1 MiB para 2 MiB. O binário atual ocupa
