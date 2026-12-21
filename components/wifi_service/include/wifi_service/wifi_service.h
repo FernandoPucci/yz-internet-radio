@@ -296,6 +296,11 @@ esp_err_t wifi_service_destroy(wifi_service_t *service);
  * These operations enqueue non-blocking requests. Their return value reports
  * whether the request was accepted, not whether the Wi-Fi operation
  * completed. Completion and failure are reported through the event sink.
+ *
+ * disconnect() cancels the active Station attempt, retry and backoff. A
+ * requested disconnect is reported with
+ * WIFI_SERVICE_DISCONNECT_REASON_REQUESTED and does not schedule automatic
+ * reconnection. A later connect() starts a new automatic profile selection.
  */
 esp_err_t wifi_service_connect(wifi_service_t *service);
 esp_err_t wifi_service_disconnect(wifi_service_t *service);
