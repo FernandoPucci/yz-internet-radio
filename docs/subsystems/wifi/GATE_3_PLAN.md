@@ -597,6 +597,24 @@ O cenário G3-05 está aprovado para esta execução. O cenário G3-01
 (`CONNECTED` + `IP_ACQUIRED`) permanece pendente; retry, fallback de perfis e
 reconexão não devem ser avaliados antes da primeira conexão válida.
 
+### Retomada da execução
+
+Próximo passo:
+
+1. disponibilizar o AP correspondente ao perfil `1`, em 2,4 GHz, WPA2-PSK e
+   DHCP ativo;
+2. gravar o firmware atual e executar `idf.py monitor`;
+3. validar a sequência `CONNECTED` (`event=3`, `state=5`) e
+   `IP_ACQUIRED` (`event=9`, `ipv4=2`, `ipv4_ready=true`);
+4. confirmar que display, UI, encoder e Application Controller continuam
+   responsivos;
+5. registrar o log serial e somente então avançar para falhas adicionais,
+   seleção de perfis e retry.
+
+O último firmware funcional é `e6a0fe9`; o commit posterior `9334767` contém
+somente a documentação do resultado G3-05. Não iniciar retry/reconexão antes
+da aprovação do G3-01.
+
 ## 16. Fora do escopo confirmado
 
 - portal Web;
