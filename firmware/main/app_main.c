@@ -176,6 +176,90 @@ static esp_err_t run_wifi_service_lifecycle_self_test(void)
 }
 #endif
 
+#if CONFIG_WIFI_SERVICE_RUN_DISCONNECT_SELF_TEST
+static esp_err_t run_wifi_service_disconnect_self_test(void)
+{
+    wifi_service_config_t config;
+    wifi_service_config_default(&config);
+    config.event_sink = wifi_event_sink;
+    wifi_service_t *service = NULL;
+    bool initialized = false;
+    bool started = false;
+    esp_err_t result = wifi_service_create(&service, &config);
+    if (result != ESP_OK) {
+        return result;
+    }
+
+    result = wifi_service_initialize(service);
+    if (result != ESP_OK) {
+        goto cleanup;
+    }
+    initialized = true;
+    result = wifi_service_start(service);
+    if (result != ESP_OK) {
+        goto cleanup;
+    }
+    started = true;
+    result = wifi_service_connect(service);
+    if (result != ESP_OK) {
+        goto cleanup;
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(3000U));
+    result = wifi_service_disconnect(service);
+    if (result != ESP_OK) {
+        goto cleanup;
+    }
+
+    const TickType_t deadline =
+        xTaskGetTickCount() + pdMS_TO_TICKS(5000U);
+    bool requested_disconnect_observed = false;
+    while ((int32_t)(xTaskGetTickCount() - deadline) < 0) {
+        wifi_service_status_t status;
+        result = wifi_service_get_status(service, &status);
+        if (result != ESP_OK) {
+            goto cleanup;
+        }
+        if (status.state == WIFI_SERVICE_STATE_DISCONNECTED &&
+            status.last_disconnect_reason ==
+                WIFI_SERVICE_DISCONNECT_REASON_REQUESTED &&
+            status.station_link == WIFI_SERVICE_LINK_DOWN &&
+            status.station_ipv4 == WIFI_SERVICE_IPV4_LOST) {
+            requested_disconnect_observed = true;
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(50U));
+    }
+    result = requested_disconnect_observed ? ESP_OK : ESP_ERR_TIMEOUT;
+
+cleanup:
+    if (started) {
+        const esp_err_t stop_result = wifi_service_stop(service);
+        if (result == ESP_OK && stop_result != ESP_OK) {
+            result = stop_result;
+        }
+    }
+    if (initialized) {
+        const esp_err_t deinitialize_result =
+            wifi_service_deinitialize(service);
+        if (result == ESP_OK && deinitialize_result != ESP_OK) {
+            result = deinitialize_result;
+        }
+    }
+    if (service != NULL) {
+        const esp_err_t destroy_result = wifi_service_destroy(service);
+        if (result == ESP_OK && destroy_result != ESP_OK) {
+            result = destroy_result;
+        }
+    }
+    ESP_LOGI(
+        TAG,
+        "WiFiService disconnect self-test: %s",
+        esp_err_to_name(result));
+    return result;
+}
+#endif
+
 static ui_wifi_state_t ui_wifi_state_from_service(
     wifi_service_state_t state)
 {
@@ -487,6 +571,16 @@ void app_main(void)
         ESP_LOGW(
             TAG,
             "Wi-Fi lifecycle self-test failed; continuing: %s",
+            esp_err_to_name(err));
+    }
+#endif
+
+#if CONFIG_WIFI_SERVICE_RUN_DISCONNECT_SELF_TEST
+    err = run_wifi_service_disconnect_self_test();
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "Wi-Fi disconnect self-test failed; continuing: %s",
             esp_err_to_name(err));
     }
 #endif
