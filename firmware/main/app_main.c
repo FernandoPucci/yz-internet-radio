@@ -58,9 +58,16 @@ static void wifi_event_sink(
     }
     ESP_LOGI(
         "wifi_service",
-        "event=%d state=%d error=%s",
+        "event=%d state=%d profile=%lu disconnect=%d driver_reason=%u "
+        "link=%d ipv4=%d ipv4_ready=%s error=%s",
         (int)event->type,
         (int)event->current_state,
+        (unsigned long)event->profile_id,
+        (int)event->disconnect_reason,
+        (unsigned)event->driver_reason,
+        (int)event->status.station_link,
+        (int)event->status.station_ipv4,
+        event->status.ipv4_ready ? "true" : "false",
         esp_err_to_name(event->error));
 }
 
