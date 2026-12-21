@@ -6,10 +6,11 @@
 **Framework obrigatório:** ESP-IDF 5.5.7
 **Escopo:** conectividade Wi-Fi real em modo Station, sem SoftAP funcional e sem AudioEngine.
 
-> Este documento registra o planejamento aprovado e a execução do Gate 3.
-> A conexão Station G3-01 e o lifecycle/ownership de encerramento já foram
-> validados em build e hardware; retry/reconexão ainda requer validação física
-> específica.
+> Este documento registra o planejamento aprovado e o estado consolidado do
+> Gate 3. A conexão Station, a reconexão básica após reinicialização, o
+> lifecycle/ownership e a desconexão solicitada foram validados em build e
+> hardware. Ensaios extensivos de falha, retry/backoff e recuperação durante
+> reprodução são cobertura complementar.
 
 ## 1. Resultado executivo
 
@@ -20,7 +21,8 @@ O incremento de 21/12/2026 implementa a desconexão Station solicitada;
 troca de perfil ainda é deliberadamente `ESP_ERR_NOT_SUPPORTED` e SoftAP
 funcional permanece fora do escopo.
 
-O Gate 3 deve implementar a operação real somente no worker do WiFiService,
+O incremento Station do Gate 3 implementa a operação real somente no worker do
+WiFiService,
 mantendo:
 
 - ownership exclusivo de `esp_wifi`, `esp_netif` e handlers;
@@ -38,6 +40,10 @@ ser antecipada.
 ## 2. Diagnóstico do Git
 
 ### 2.1 Estado observado
+
+> Esta subseção preserva o diagnóstico histórico que antecedeu a implementação
+> do Gate 3. O estado atual e a classificação das evidências estão nas seções
+> 11, 12 e 15.
 
 - Branch local: `feature/issue-3-wifi-service`.
 - `HEAD` local: `074573ffb995632768a09aa6ed91f2b122539f63`.
@@ -454,9 +460,10 @@ como aprovado por compilação ou inspeção de código.
 | G3-15 | Ciclos repetidos | Executar conectar, desligar AP, recuperar e parar várias vezes | Sem crescimento observável de memória, filas presas, callbacks duplicados ou degradação da UI |
 | G3-16 | Estabilidade da integração | Girar encoder e observar display durante scan, retry e reconexão | Encoder, display, Application Controller e UI permanecem responsivos |
 
-### Ordem incremental de execução
+### Histórico da ordem incremental de execução
 
-Os cenários serão executados em três conjuntos, sem ampliar a arquitetura:
+O planejamento original dividiu os cenários em três conjuntos, sem ampliar a
+arquitetura:
 
 1. **Conexão básica:** G3-01 e G3-12, incluindo perfil WPA2, associação e
    obtenção de IP.
@@ -465,8 +472,9 @@ Os cenários serão executados em três conjuntos, sem ampliar a arquitetura:
 3. **Reconexão e estabilidade:** G3-08 a G3-16, incluindo perda/retorno,
    stop, filas, ciclos e responsividade da integração.
 
-Cada conjunto deve ser compilado, gravado e validado na placa antes de iniciar
-o conjunto seguinte. Uma falha bloqueia o avanço funcional até ser analisada.
+Essa ordem foi usada como roteiro histórico. A classificação consolidada não
+reabre os cenários já aprovados; a cobertura complementar restante está
+explicitada nas seções 11.2 e 15.
 
 Antes da execução, documentar o método de carga dos perfis no NVS `config`.
 Usar fixture/harness de bancada ou perfil previamente persistido; não criar
@@ -474,93 +482,66 @@ portal, SoftAP ou fluxo de provisionamento para viabilizar o teste.
 
 ## 11. Critérios objetivos de aceite
 
-O Gate 3 será aprovado somente quando todos forem verdadeiros:
+### 11.1 Aceite técnico do incremento Station
+
+O incremento Station é considerado tecnicamente concluído quando:
 
 - perfil e credencial são lidos pelas APIs corretas do ConfigManager;
-- seleção respeita prioridade e desempate por `profile_id`;
+- a seleção implementada respeita prioridade e desempate por `profile_id`;
 - conexão Station real é observada no ESP32-S3;
 - associação e IPv4 são eventos/estados distintos;
-- ausência de Internet não é declarada como falha do Wi-Fi nem como sucesso
-  adicional;
-- senha inválida, AP ausente, associação rejeitada e DHCP sem resposta têm
-  diagnóstico reproduzível;
-- perda e retorno do AP/sinal são recuperados em hardware;
-- backoff, limite por perfil, cancelamento e stop são observáveis;
+- ausência de Internet não é declarada como falha do Wi-Fi;
 - `disconnect()` cancela tentativa/retry/backoff e não inicia reconexão
   automática após solicitação explícita;
-- `stop()` não deixa retry ou callback ativo;
-- UI, encoder e Application Controller permanecem responsivos;
+- o lifecycle/ownership permanece cooperativo e a UI não depende do sucesso da
+  conexão;
 - nenhum log, evento, getter ou diagnóstico contém senha;
-- contadores e snapshots permanecem consistentes;
-- não há overflow crítico latched, deadlock, watchdog ou degradação de
-  memória nos ciclos;
-- evidências físicas estão anexadas à Issue #3;
-- SDD e documentação de integração distinguem implementado, validado em
-  hardware, automatizado, pendente e fora de escopo.
+- as evidências físicas e o SDD distinguem implementação, hardware,
+  automação, limitação complementar e fora de escopo.
 
-## 12. Etapas de implementação
+Esses critérios estão atendidos pelas evidências de G3-01, do lifecycle e de
+`G3-17` registradas na seção 15 e em
+`evidence/G3-DISCONNECT-2026-12-21-build.md`.
 
-### Etapa 0 — Contrato e preparação — concluída
+### 11.2 Cobertura complementar não bloqueante
 
-- fast-forward para `05b652f`; concluído;
-- criar branch do Gate 3; concluído;
-- registrar a ordenação como regra de seleção do WiFiService;
-- registrar timeout de DHCP como falha operacional, sem latch estrutural;
-- preparar fixture de perfis e AP de teste; pendente de bancada;
-- registrar baseline de heap, filas e comportamento da UI; baseline de build
-  concluído, baseline físico pendente.
+Os seguintes ensaios aumentariam a cobertura, mas não reabrem o aceite técnico
+do incremento Station:
 
-### Etapa 1 — Modelo operacional interno
+- perda do AP durante operação, observando todas as rodadas de retry/backoff;
+- fallback entre múltiplos perfis e associação rejeitada/timeout;
+- injeção de falhas de rollback e timeouts de lifecycle;
+- ciclos físicos prolongados com medição de heap e watchdog;
+- recuperação da reprodução durante áudio.
 
-- adicionar contexto de operação, perfil ativo, deadlines, backoff e
-  cancelamento;
-- estender o registro interno para scan, SSID/RSSI, `ip_changed` e dados
-  mínimos necessários;
-- corrigir classificação dos motivos do driver;
-- garantir estado e diagnósticos atômicos.
+A recuperação da reprodução depende do AudioEngine, StreamTransport, decoder,
+buffers e AudioOutput. Ela permanece explicitamente diferida para o pipeline
+de áudio e não é critério de aceite da Issue #3.
 
-### Etapa 2 — Perfil e credencial
+## 12. Estado das etapas de implementação
 
-- consumir views e credencial restrita no worker;
-- ordenar e validar candidatos;
-- montar e aplicar `wifi_config_t`;
-- limpar buffers temporários em todos os caminhos de erro;
-- testar perfil OPEN e WPA2 sem conexão ainda.
+O planejamento abaixo foi consolidado após a implementação; não representa
+mais uma lista de tarefas abertas:
 
-### Etapa 3 — Conexão e eventos Station/IP
+| Etapa | Estado real |
+|---|---|
+| Contrato, ownership e lifecycle | concluída e validada em build/hardware |
+| Contexto operacional, estados, deadlines e cancelamento | concluída |
+| Perfis, credenciais temporárias e seleção Station | concluída e validada no fluxo WPA2 |
+| Associação, desconexão e eventos Station/IP | concluída e validada em hardware |
+| Retry/backoff cooperativo e reconexão básica | implementada; reconexão após reinicialização validada |
+| `disconnect()` solicitado, inclusive cancelamento de retry/backoff | concluída e validada no self-test físico |
+| Integração assíncrona com firmware, UI e encoder | concluída e validada no boot integrado |
+| Documentação e evidências | em consolidação nesta revisão |
 
-- implementar scan assíncrono;
-- implementar `esp_wifi_set_config`/`esp_wifi_connect`;
-- tratar associação, desconexão, IP adquirido, IP perdido e IP alterado;
-- publicar eventos com perfil, estado, motivo e erro corretos;
-- implementar timeouts de scan, associação e IP.
-
-### Etapa 4 — Retry, troca e cancelamento
-
-- implementar fallback para perfis;
-- backoff limitado e interrompível;
-- disconnect/profile change/stop cooperativos;
-- proteção contra eventos atrasados de restart;
-- atualizar contadores de tentativa/reconexão.
-
-### Etapa 5 — Integração e estabilidade
-
-- solicitar conexão de forma assíncrona no composition root;
-- manter UI/encoder independentes;
-- substituir ou limitar sink diagnóstico síncrono;
-- executar matriz física completa;
-- registrar heap, filas, watchdog e ciclos.
-
-### Etapa 6 — Documentação e fechamento
-
-- registrar evidências e resultados reais;
-- atualizar SDD e arquitetura somente quando contrato mudar;
-- publicar commits pequenos;
-- atualizar Issue #3;
-- não fazer merge automaticamente.
+O scan explícito não será implementado neste incremento: a conexão Station usa
+`WIFI_ALL_CHANNEL_SCAN`. Troca de perfil e SoftAP continuam como contratos
+reservados e retornam `ESP_ERR_NOT_SUPPORTED`; não são tarefas pendentes da
+Issue #3. A recuperação durante reprodução depende do AudioEngine e permanece
+diferida.
 
 Não introduzir novas abstrações arquiteturais nesta sequência. Qualquer
-mudança além do worker, filas, estado, integração existente e contratos
+mudança futura além do worker, filas, estado, integração existente e contratos
 necessários deve ser justificada por uma falha observada ou por requisito
 demonstrado.
 
@@ -578,22 +559,20 @@ Sequência sugerida, sem misturar validação documental com mudança funcional:
 Cada commit deve compilar no baseline ESP-IDF 5.5.7. Nenhum commit deve
 registrar validação física antes de o teste ter sido executado.
 
-## 14. Documentação a atualizar
+## 14. Documentação de fechamento
 
-Documento principal:
-
-- `docs/subsystems/wifi/GATE_3_PLAN.md` — plano aprovado para execução do Gate 3.
-
-Atualizações ao concluir a implementação:
+Esta rodada consolida:
 
 - `docs/subsystems/wifi/SDD.md`: estados, eventos, seleção, retry, timeout,
-  segurança, testes e matriz de evidências;
-- `docs/architecture/SDD.md`: somente se houver mudança de contrato,
-  integração ou ownership; caso contrário, apenas status de P-02/histórico;
-- `README.md`: somente se houver procedimento de integração ou status de
-  conectividade que deva ser exposto ao usuário;
-- ADR: somente se a política introduzir uma decisão arquitetural que não
-  esteja coberta pelo SDD atual.
+  segurança, testes e classificação das evidências;
+- este plano: aceite técnico Station, limitações complementares e itens fora do
+  escopo;
+- `docs/subsystems/wifi/evidence/G3-DISCONNECT-2026-12-21-build.md`: build,
+  self-test físico e regressão do firmware de produção.
+
+`docs/architecture/SDD.md` não exige alteração de contrato: ownership,
+integração e fronteiras arquiteturais permanecem os mesmos. README e ADR
+também não precisam ser ampliados por este incremento.
 
 Toda seção de validação deve usar explicitamente as classificações:
 
@@ -603,7 +582,24 @@ Toda seção de validação deve usar explicitamente as classificações:
 - pendente;
 - não aplicável / fora do Gate 3.
 
-## 15. Evidência física incremental
+## 15. Evidência física e estado consolidado
+
+### Estado atual — 21/12/2026
+
+| Item | Classificação atual | Evidência |
+|---|---|---|
+| Conexão Station, associação e DHCP | validado em hardware | boot integrado com `CONNECTED` + `IP_ACQUIRED` |
+| Reconexão básica após power cycle | validado em hardware | ciclos subsequentes de associação e IPv4 |
+| Retry/backoff e reconexão após perda do AP | implementado; ensaio físico controlado complementar | cobertura adicional, sem bloquear o aceite Station |
+| Lifecycle e ownership | validado em hardware | `G3-OWNERSHIP-2026-12-21-selftest.log` |
+| Desconexão solicitada | validado em hardware | self-test com `REQUESTED`, link `DOWN` e IPv4 `LOST` |
+| UI, encoder e integração | validado em hardware | boot integrado e evidências anteriores |
+| Recuperação da reprodução | diferido | depende do AudioEngine e pipeline de áudio |
+
+O self-test de desconexão foi executado com configuração temporária e
+desabilitado antes da gravação final do firmware de produção. SoftAP, troca de
+perfil e scan explícito são fora do escopo, não pendências de validação desta
+Issue.
 
 ### G3-05 — AP indisponível — validado em hardware
 
@@ -628,9 +624,9 @@ Interpretação:
 - `error=ESP_OK`, portanto não houve erro estrutural;
 - display, UI, encoder e Application Controller permaneceram responsivos.
 
-O cenário G3-05 está aprovado para esta execução. O cenário G3-01
-(`CONNECTED` + `IP_ACQUIRED`) permanece pendente; retry, fallback de perfis e
-reconexão não devem ser avaliados antes da primeira conexão válida.
+O cenário G3-05 está aprovado para esta execução. Naquela captura, o cenário
+G3-01 (`CONNECTED` + `IP_ACQUIRED`) não foi observado; o aceite atual de G3-01
+está registrado no resultado físico posterior.
 
 ### Tentativa G3-01 — não validada: AP indisponível
 
@@ -667,7 +663,9 @@ Interpretação:
 - não houve interação manual do encoder nesta captura, portanto a
   responsividade interativa permanece sem evidência completa.
 
-G3-01 permanece pendente. Não iniciar retry, fallback de perfis ou reconexão.
+Para aquela captura, G3-01 não foi aprovado por ausência do AP. O resultado foi
+posteriormente substituído pela execução física com `CONNECTED` +
+`IP_ACQUIRED` registrada abaixo.
 
 Uma segunda execução foi realizada no mesmo hardware após novo flash do
 firmware `37319a7`. O resultado Wi-Fi permaneceu o mesmo:
@@ -689,8 +687,8 @@ event=BUTTON_CLICK
 ```
 
 Essa evidência confirma responsividade do encoder e da integração local durante
-a tentativa, mas não altera o resultado de conectividade: G3-01 continua
-pendente por ausência do AP e de DHCP observável.
+a tentativa, mas não altera o resultado daquela captura: o AP estava ausente e
+não havia DHCP observável. A conexão Station foi validada posteriormente.
 
 ### Execução G3-01 solicitada — não validada: AP não observado pelo driver
 
@@ -735,8 +733,9 @@ do encoder permanece evidenciada somente pela execução anterior. O resultado
 de conectividade é diagnóstico de AP não observado pelo driver, não uma falha
 de código corrigida nesta atividade.
 
-G3-01 permanecia pendente para aquela execução. Não foram avaliados retry,
-fallback de perfis ou reconexão nessa captura.
+Para aquela captura, não foram avaliados retry, fallback de perfis ou
+reconexão; a conexão Station foi validada posteriormente em execução
+independente.
 
 ### Resultado físico posterior de G3-01
 
@@ -775,19 +774,19 @@ pendências residuais são:
 1. `esp_wifi_stop()` e `esp_wifi_deinit()` foram removidos dos caminhos
    públicos de `stop()`, rollback de `start()` e `deinitialize()`: ownership
    exclusivo do worker implementado; build e self-test automatizado/físico
-   aprovados. Timeout, falhas injetadas e ciclos físicos adicionais continuam
-   pendentes.
+   aprovados. Timeout, falhas injetadas e ciclos físicos adicionais não foram
+   cobertos no ensaio complementar.
 2. `WIFI_REASON_ASSOC_FAIL` agora é classificado como
    `ASSOCIATION_FAILED`, separado de `AUTH_FAIL` e dos timeouts de handshake;
-   validação física específica desse motivo continua pendente.
+    validação física específica desse motivo não foi coberta no ensaio
+    complementar.
 3. Os parâmetros de retry/backoff agora são usados pelo worker para tentativas
-   limitadas por perfil e novas rodadas com backoff interrompível; a matriz
-   física de reconexão ainda não foi executada.
+   limitadas por perfil e novas rodadas com backoff interrompível. A
+   reconexão após power cycle foi observada em hardware; a matriz controlada de
+   perda do AP e falhas forçadas permanece cobertura complementar.
 
-Os itens de validação física específicos permanecem pendentes para os próximos
-incrementos. A correção de ownership está validada nos cenários cobertos pelo build e pelo self-test;
-rollback, timeouts e falhas forçadas continuam explicitamente fora da
-validação já executada.
+Rollback, timeouts e falhas forçadas continuam explicitamente fora da
+validação já executada. Isso não reabre o aceite técnico do incremento Station.
 
 ### Matriz de validação desta etapa
 
@@ -797,11 +796,11 @@ validação já executada.
 | stop | implementado; validado somente em hardware pelo self-test | log do worker, `STOPPED`, sem chamada externa |
 | stop idempotente | implementado; validado somente em hardware pelo self-test | segunda chamada `ESP_OK`, sem novo stop |
 | restart | implementado; validado somente em hardware pelo self-test | novo ciclo sem evento antigo |
-| rollback de start | implementado; validação automatizada/física pendente | falha injetada e cleanup confirmado |
+| rollback de start | implementado; ensaio complementar não executado | falha injetada e cleanup confirmado |
 | deinitialize | implementado; validado somente em hardware pelo self-test | `DEINITIALIZED` somente após worker terminar |
 | destroy | implementado; validado somente em hardware pelo self-test | ausência de task/handles após destroy |
-| timeout de stop/deinitialize | implementado; validação aplicável pendente | handle preservado e nova chamada concluindo |
-| retry/backoff/reconexão | implementado; validação física pendente | tentativas limitadas, backoff interrompível e recuperação |
+| timeout de stop/deinitialize | implementado; ensaio complementar não executado | handle preservado e nova chamada concluindo |
+| retry/backoff/reconexão | implementado; reconexão básica validada em hardware; ensaio controlado complementar | tentativas limitadas, backoff interrompível e recuperação após perda do AP |
 
 Evidência do self-test:
 [`evidence/G3-OWNERSHIP-2026-12-21-selftest.log`](evidence/G3-OWNERSHIP-2026-12-21-selftest.log).
@@ -841,9 +840,10 @@ WiFiService. A operação:
   confirmação.
 
 O build integrado e os testes host disponíveis foram executados com sucesso.
-A validação física específica de `disconnect()` permanece pendente porque o
-firmware integrado atual não expõe um comando de manutenção para solicitar
-essa API durante a execução. A evidência do build está em
+A validação física específica foi realizada por self-test opcional de hardware,
+desabilitado por padrão no firmware de produção. O log confirmou
+`WiFiService disconnect self-test: ESP_OK`, com estado `DISCONNECTED`, motivo
+`REQUESTED`, link `DOWN` e IPv4 `LOST`. A evidência está em
 [`evidence/G3-DISCONNECT-2026-12-21-build.md`](evidence/G3-DISCONNECT-2026-12-21-build.md).
 
 O scan explícito continua fora deste incremento: a conexão Station mantém

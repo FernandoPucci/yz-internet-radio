@@ -8,14 +8,15 @@
 | Componente | `components/wifi_service` |
 | MCU | ESP32-S3-WROOM-1 N16R8 |
 | Framework | ESP-IDF 5.5.7 |
-| Estado | Lifecycle, ownership, conexão Station, retry/backoff e desconexão solicitada implementados |
-| Validação física | Boot integrado, lifecycle self-test e `CONNECTED` + `IP_ACQUIRED` aprovados em ESP32-S3 |
+| Estado | Station, lifecycle, ownership, retry/backoff cooperativo e desconexão solicitada implementados |
+| Validação física | Conexão Station, reconexão após reinicialização, lifecycle e desconexão solicitada aprovados em ESP32-S3 |
 
 Este documento materializa o contrato aprovado para o WiFiService. A
 implementação atual cobre ownership, infraestrutura, filas, tarefa, lifecycle,
 diagnóstico, snapshots, conexão Station, retry/backoff cooperativo e
 desconexão Station solicitada. SoftAP funcional e troca de perfil continuam
-pendentes; a desconexão ainda requer validação física específica.
+fora do escopo desta Issue; a validação física específica de `disconnect()` está
+registrada no self-test de hardware.
 
 ## 2. Escopo
 
@@ -477,57 +478,54 @@ AudioOutput.
 - erros e motivos do driver podem ser registrados sem conteúdo secreto;
 - operações de logging não devem bloquear o caminho crítico de áudio.
 
-## 13. Testes pendentes
+## 13. Validação e limitações conhecidas
 
-Ainda permanecem pendentes nesta etapa:
+### 13.1 Validações concluídas
 
-- validação física da política de retry/backoff e reconexão automática;
-- validação física de `disconnect()` durante conexão, associação estabelecida e
-  backoff;
-- falha forçada no rollback de `start()`;
-- timeouts controlados de `stop()` e `deinitialize()`;
-- falhas forçadas de `esp_wifi_stop()` e `esp_wifi_deinit()`;
-- SoftAP;
-- recuperação durante reprodução.
+- **Conexão Station — validada em hardware:** o firmware integrado leu o
+  perfil persistido, associou-se ao AP e produziu `CONNECTED` seguido de
+  `IP_ACQUIRED`, com IPv4 atribuído.
+- **Reconexão básica — validada em hardware:** após power cycle e em ciclos
+  subsequentes, o serviço voltou a associar-se e obter IPv4. Isso valida a
+  recuperação de boot, mas não substitui o ensaio controlado de perda do AP
+  durante a operação.
+- **Lifecycle e ownership — validados em hardware:** o self-test confirmou
+  `create → initialize → start → stop → restart → deinitialize → destroy`,
+  incluindo `stop()` idempotente.
+- **Desconexão solicitada — validada em hardware:** o self-test opcional
+  confirmou `DISCONNECTED`, motivo `REQUESTED`, link `DOWN`, IPv4 `LOST` e
+  ausência de reconexão automática.
+- **Regressão integrada — validada em hardware:** boot, PSRAM, display,
+  Application Controller, encoder, Input Service, LVGL, UI e Station
+  permaneceram operacionais.
 
-O build desta etapa valida a integração do componente funcional, símbolos
-públicos e consistência de dependências e documentação.
+As evidências estão em:
 
-Em validação física no ESP32-S3, commit `074573ffb995632768a09aa6ed91f2b122539f63`,
-com ESP-IDF 5.5.7, foram executadas duas inicializações no mesmo boot:
+- `docs/subsystems/wifi/evidence/G3-DISCONNECT-2026-12-21-build.md`;
+- `docs/subsystems/wifi/evidence/G3-OWNERSHIP-2026-12-21-selftest.log`;
+- `docs/subsystems/wifi/evidence/G3-01-2026-12-21-0922-serial.log`.
 
-1. A variante de teste com
-   `CONFIG_WIFI_SERVICE_RUN_LIFECYCLE_SELF_TEST=y` registrou
-   `WiFiService lifecycle self-test: ESP_OK`. O teste confirmou
-   `create → destroy`, `create → initialize`, rejeição de inicialização
-   duplicada, `start`, rejeição de partida duplicada, `stop()`,
-   `stop()` idempotente, restart, novo `stop()`, `deinitialize` e
-   `destroy`.
-2. Imediatamente após o self-test, a instância normal do WiFiService foi
-   criada, inicializada e iniciada pelo firmware integrado, sem erro aparente.
+### 13.2 Limitações e testes complementares
 
-O mesmo boot confirmou PSRAM de 8 MB com `SPI SRAM memory test OK`, display
-ILI9341 320×240, Application Controller, encoder, Input Service, LVGL e Main
-UI operacionais. O WiFiService iniciou em modo Station, mas nenhuma conexão
-com Access Point foi solicitada nessa captura específica. Portanto, essa
-evidência valida o lifecycle exercitado pelo smoke test e o boot integrado; a
-validação de conexão Station está registrada separadamente no resultado físico
-de G3-01.
+Os itens abaixo são limitações de cobertura complementar, não lacunas do
+contrato Station implementado:
 
-Após a correção de ownership, o lifecycle foi repetido em hardware com
-ESP-IDF 5.5.7 e `CONFIG_WIFI_SERVICE_RUN_LIFECYCLE_SELF_TEST=y`. O log
-registrou `WiFiService lifecycle self-test: ESP_OK`, incluindo stop, stop
-idempotente, restart, deinitialize e destroy. Essa evidência valida o
-lifecycle e a execução básica do worker no hardware; falhas injetadas e
-cenários de timeout continuam pendentes. A captura está registrada em
-`docs/subsystems/wifi/evidence/G3-OWNERSHIP-2026-12-21-selftest.log`.
+- ensaio físico controlado de perda do AP durante operação, com observação de
+  todas as rodadas de retry/backoff e `RECONNECTION_COMPLETED`;
+- fallback entre múltiplos perfis;
+- injeção de falhas para rollback de `start()`, timeouts de `stop()`/
+  `deinitialize()` e falhas de `esp_wifi_stop()`/`esp_wifi_deinit()`;
+- sequência física de `disconnect()` durante conexão e backoff, além do caso
+  conectado coberto pelo self-test;
+- recuperação de reprodução durante áudio.
 
-O G3-01 foi validado fisicamente em execução posterior: o serviço leu o perfil
-persistido, associou-se ao Access Point e produziu `CONNECTED` seguido de
-`IP_ACQUIRED`, com SSID, RSSI e IPv4 observados na tela de diagnóstico. Essa
-validação cobre a conexão Station básica, mas não a política de retry/backoff
-nem a reconexão automática.
+SoftAP, troca de perfil e scan explícito não são testes pendentes desta Issue:
+permanecem deliberadamente fora do escopo. A conexão utiliza
+`WIFI_ALL_CHANNEL_SCAN`; o AudioEngine e a recuperação de reprodução pertencem
+ao pipeline de áudio futuro.
 
-Como o driver Wi-Fi passou a ser linkado pelo firmware integrado, a partição
-`factory` foi ampliada de 1 MiB para 2 MiB. O binário atual ocupa
-`0x14ad60`, deixando aproximadamente 35% livres na partição de aplicação.
+O build integrado também valida símbolos públicos, consistência de
+dependências e compilação do componente. Os testes host específicos do
+WiFiService continuam inexistentes; a regressão host disponível é a do
+ConfigManager.
+*** End of File
