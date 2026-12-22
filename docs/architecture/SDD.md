@@ -189,7 +189,7 @@ components/
 ├── stream_transport/      # etapa futura
 ├── audio_engine/          # etapa futura
 ├── audio_decoder/         # etapa futura
-├── audio_output_i2s/      # etapa futura
+├── audio_output_i2s/      # Issue #5; diagnóstico PCM local inicial
 ├── station_manager/       # etapa futura
 ├── sensor_bme280/         # etapa futura
 ├── config_manager/        # Issue #2; implementação inicial
@@ -298,8 +298,9 @@ regulatório ou uma faixa universal de canais.
 
 ### 7.6 Arquitetura de áudio
 
-- **Estado:** PROPOSED; PCM5102A e caminho de áudio pendentes de validação.
-- **SDD específico:** a criar.
+- **Estado:** PROVISIONAL; diagnóstico PCM local implementado, PCM5102A e caminho
+  de áudio ainda pendentes de validação.
+- **SDD específico:** [subsystems/audio/SDD.md](../subsystems/audio/SDD.md).
 - **Referência funcional:** [WEB_RADIO_ARCHITECTURE.md](../WEB_RADIO_ARCHITECTURE.md).
 
 O áudio é dividido em componentes com fronteiras explícitas:

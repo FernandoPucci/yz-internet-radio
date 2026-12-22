@@ -335,6 +335,7 @@ As referências abaixo foram reunidas para apoiar a pesquisa e as decisões de i
 ### Áudio digital e DAC
 
 - [PCM5102A — Texas Instruments (datasheet)](https://www.ti.com/lit/ds/symlink/pcm5102a.pdf)
+- [I²S bus specification — Philips Semiconductors / NXP (UM11732)](https://www.nxp.com/docs/en/user-manual/UM11732.pdf)
 - [What is the I²S communication protocol? — DigiKey](https://www.digikey.com.br/en/maker/tutorials/2023/what-is-the-i2s-communication-protocol)
 - [ESP32 Audio Project — Internet Radio with I²S DAC](https://www.digikey.com.br/en/maker/projects/esp32-audio-project-part-i-internet-radio-with-is-dac/b8378782c8524ab78bc1335a2ddb57cb)
 

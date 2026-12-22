@@ -1,0 +1,11 @@
+menu "Audio Output I2S"
+
+config YZ_AUDIO_I2S_DIAGNOSTIC
+    bool "Enable PCM5102A I2S diagnostic mode"
+    default n
+    help
+        Enables the integrated deterministic PCM5102A I2S diagnostic mode.
+        Wi-Fi is skipped in this mode, but the audio test still starts only
+        after an explicit command from the audio diagnostic screen.
+
+endmenu

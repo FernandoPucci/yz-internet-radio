@@ -54,12 +54,27 @@ static void update_state(
     case APPLICATION_EVENT_INPUT_BUTTON_CLICK:
         ++controller->state.button_click_count;
         break;
+    case APPLICATION_EVENT_AUDIO_TEST_TOGGLE:
+        break;
     case APPLICATION_EVENT_NONE:
     default:
         break;
     }
 
     xSemaphoreGive(controller->state_mutex);
+
+    if (event->type == APPLICATION_EVENT_AUDIO_TEST_TOGGLE &&
+        controller->config.command_sink != NULL) {
+        const esp_err_t err = controller->config.command_sink(
+            event,
+            controller->config.command_sink_context);
+        if (err != ESP_OK) {
+            ESP_LOGW(
+                TAG,
+                "audio test command failed: %s",
+                esp_err_to_name(err));
+        }
+    }
 }
 
 static void application_task(void *context)
