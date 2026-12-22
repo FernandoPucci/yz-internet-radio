@@ -1,5 +1,7 @@
 # ESP32-S3 Encoder HW-040
 
+[← Inventário central de Hardware Tests](../README.md)
+
 Projeto de hardware test independente para o primeiro encoder HW-040.
 
 ## Pinagem
