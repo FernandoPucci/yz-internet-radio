@@ -4,7 +4,7 @@
 **Branch:** `feature/issue-5-i2s-pcm5102a`  
 **Baseline:** ESP-IDF 5.5.7 / ESP32-S3  
 **GPIOs:** GPIO38=BCLK, GPIO2=WS/LRCK, GPIO1=DOUT — todos `validated`
-**Estado:** validação física concluída
+**Estado:** validação física concluída; teste contínuo de 60 minutos aprovado
 
 ## Builds
 
@@ -71,6 +71,7 @@ perfeitamente.
 | Separação correta dos canais | PASS |
 | Saída analógica do PCM5102A | PASS |
 | Funcionamento físico do caminho I²S → DAC | PASS |
+| Estabilidade contínua por 60 minutos, sem interrupções audíveis ou erros I²S | PASS |
 
 A validação foi realizada sem osciloscópio ou analisador lógico. A reprodução
 efetiva dos sinais de diagnóstico foi utilizada como evidência funcional do
@@ -90,7 +91,5 @@ não fornece essa medição diretamente nesta implementação.
 ## Limitações e pendências
 
 - não conectar o KZ EDX Pro sem confirmar que a P2 suporta carga de 24 Ω;
-- executar estabilidade por 60 minutos, inicialmente sem carga analógica se a
-  saída segura não for identificada;
 - sem osciloscópio/analisador lógico, não medir frequência real, integridade,
   jitter, ruído, THD ou resposta analógica.
