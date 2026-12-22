@@ -1,6 +1,7 @@
 # SDD — Saída de áudio I²S / PCM5102A
 
-- **Status:** PROVISIONAL; implementação determinística inicial, validação elétrica e funcional pendentes.
+- **Status:** VALIDATED para o caminho físico de diagnóstico I²S → PCM5102A; a
+  implementação continua sendo o modo determinístico inicial do subsistema.
 - **Issue:** [#5 — Integrar saída I²S do ESP32-S3 ao DAC PCM5102A](https://github.com/FernandoPucci/yz-internet-radio/issues/5)
 - **Framework:** ESP-IDF 5.5.7
 - **Componente:** `components/audio_output_i2s`
@@ -14,17 +15,42 @@ O modo é habilitado explicitamente por `CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC`. Quando
 habilitado, o firmware não inicia Wi-Fi. A transmissão só começa após o
 operador selecionar a tela de áudio e pressionar o botão do encoder.
 
-## 2. Pinagem candidata
+## 2. Pinagem validada
 
 | Sinal | ESP32-S3 | PCM5102A | Estado |
 |---|---:|---|---|
-| BCLK | GPIO38 | BCK | candidate |
-| LRCK/WS | GPIO2 | LCK | candidate |
-| DOUT | GPIO1 | DIN | candidate |
-| MCLK/SCK | — | SCK | sem conexão inicial |
+| BCLK | GPIO38 | BCK | validated |
+| LRCK/WS | GPIO2 | LCK | validated |
+| DATA OUT | GPIO1 | DIN | validated |
+| MCLK/SCK | — | SCK aterrado | validated; sem MCLK externo |
 
-Os GPIOs não são definidos em `board_config.h` enquanto a validação física e
-funcional não for concluída.
+Os GPIOs 38, 2 e 1 foram utilizados e validados na montagem física testada.
+O pino SCK do PCM5102A foi conectado diretamente ao GND. O módulo funcionou
+sem MCLK externo, utilizando a referência de clock BCK e o PLL interno do DAC.
+
+### 2.1 Configuração física do breakout
+
+No módulo validado, a serigrafia está espelhada em relação à orientação visual
+inicialmente considerada. A posição dos seletores foi determinada pelo
+acompanhamento das trilhas e por medições de continuidade.
+
+Não utilizar isoladamente a nomenclatura H3 ou H4 para identificar a posição
+física do seletor. Utilizar a nomenclatura dos jumpers pelo lado inferior da
+placa:
+
+| Jumper | Posição da ponte | Nível lógico |
+|---|---|---|
+| Jumper 1 (lado inferior) | Centro para direita | LOW / GND |
+| Jumper 2 (lado inferior) | Centro para direita | LOW / GND |
+| Jumper 3 (lado inferior) | Centro para direita | LOW / GND |
+| Jumper 4 (lado inferior) | Centro para esquerda | HIGH |
+
+No módulo físico validado, o sinal **XSMT está associado ao Jumper 4 (lado
+inferior da placa)**. Selecionar HIGH nesse jumper libera o DAC da condição de
+soft mute; os demais jumpers permanecem em LOW.
+
+Essa associação foi identificada no módulo utilizado e não deve ser
+generalizada para outras revisões de breakout sem conferir suas trilhas.
 
 ## 3. Contrato do componente
 
@@ -63,16 +89,17 @@ analógico/I²S para esta implementação. Portanto, esses contadores não são
 exibidos nem inferidos a partir de timeout de escrita. Um timeout é registrado
 somente como falha/timeout da chamada de escrita.
 
-## 5. Formato inicial e DMA
+## 5. Formato validado e DMA
 
-Parâmetros iniciais, ainda sujeitos a medição:
+Parâmetros efetivamente utilizados na validação:
 
 - sample rate: 48 kHz;
 - tom: 1 kHz;
+- I²S TX: modo master;
 - dados PCM: signed, estéreo, 32 bits;
 - slot width: 32 bits;
 - formato serial: I²S Philips;
-- MCLK externo: não utilizado;
+- MCLK externo: não utilizado; SCK conectado ao GND;
 - DMA: 4 descritores × 256 frames;
 - bloco gerado: 256 frames, 2048 bytes;
 - duração de etapa: 2500 ms;
@@ -80,8 +107,8 @@ Parâmetros iniciais, ainda sujeitos a medição:
 - amplitude inicial: aproximadamente -12 dBFS.
 
 A seleção de 32/32 bits mantém BCLK em `64 × 48 kHz = 3,072 MHz`, compatível
-com o modo de três fios documentado para o PCM5102A. O DMA é um ponto inicial,
-não um valor consolidado de produto.
+com o modo de três fios documentado para o PCM5102A. Esses parâmetros
+correspondem à configuração física validada do caminho de diagnóstico.
 
 ## 6. Sequência PCM
 
@@ -105,12 +132,11 @@ A tela exibe o padrão, L/R ativos, frequência, formato, DMA, frames enviados,
 escritas, falhas, timeouts, tempo e último erro. O estado do áudio não é
 acessado diretamente pela task de áudio.
 
-## 8. Pendências de validação
+## 8. Limitações e próximos passos
 
 - Registro executado: [VALIDATION.md](VALIDATION.md).
-- confirmar continuidade GPIO38→BCK, GPIO2→LCK e GPIO1→DIN;
-- confirmar VIN/GND e ausência de curto antes de energizar;
-- identificar o esquema do breakout e a topologia da P2;
-- confirmar o comportamento do terminal SCK sem MCLK externo;
-- validar com instrumento a separação L/R, ruído e crosstalk;
+- A validação física foi realizada por reprodução efetiva dos sinais de
+  diagnóstico, sem osciloscópio ou analisador lógico. Portanto, não foram
+  medidos frequência real, integridade elétrica, jitter, ruído, THD ou
+  crosstalk.
 - não conectar fone de 24 Ω diretamente à P2 sem confirmar estágio amplificador.

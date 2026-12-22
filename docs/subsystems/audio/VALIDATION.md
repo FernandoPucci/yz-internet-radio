@@ -1,9 +1,10 @@
 # Registro de validação — Issue #5
 
-**Data:** 2026-12-21  
+**Data:** 2026-12-22
 **Branch:** `feature/issue-5-i2s-pcm5102a`  
 **Baseline:** ESP-IDF 5.5.7 / ESP32-S3  
-**GPIOs:** GPIO38=BCLK, GPIO2=WS/LRCK, GPIO1=DOUT — todos `candidate`
+**GPIOs:** GPIO38=BCLK, GPIO2=WS/LRCK, GPIO1=DOUT — todos `validated`
+**Estado:** validação física concluída
 
 ## Builds
 
@@ -28,14 +29,52 @@ main_ui: main UI ready: 320x240
 ```
 
 Isso confirma inicialização do software, display/UI e configuração solicitada
-ao driver. Não confirma atividade elétrica nos GPIOs nem funcionamento do DAC.
+ao driver.
 
 ## Sequência e contadores
 
-Durante a captura de boot não foi acionado o comando de início pela tela de
-áudio. Portanto, a sequência `SILENCE → LEFT ONLY → SILENCE → RIGHT ONLY →
-STEREO` e os contadores de frames/escritas ainda não foram observados em
-execução neste registro.
+O diagnóstico foi iniciado pela UI e executou a sequência:
+`SILENCE → LEFT ONLY → SILENCE → RIGHT ONLY → STEREO`.
+
+## Validação física
+
+O módulo PCM5102A foi conectado ao ESP32-S3, e sua saída analógica foi
+conectada à entrada de linha de um amplificador. A configuração física dos
+jumpers do breakout foi a seguir. O pino SCK foi conectado diretamente ao GND;
+não foi utilizado MCLK externo.
+
+| Jumper | Posição da ponte | Nível lógico |
+|---|---|---|
+| Jumper 1 (lado inferior) | Centro para direita | LOW / GND |
+| Jumper 2 (lado inferior) | Centro para direita | LOW / GND |
+| Jumper 3 (lado inferior) | Centro para direita | LOW / GND |
+| Jumper 4 (lado inferior) | Centro para esquerda | HIGH |
+
+No módulo validado, o XSMT está associado ao Jumper 4 (lado inferior). A
+ausência inicial de áudio foi solucionada selecionando HIGH nesse jumper, que
+liberou o DAC da condição de soft mute. Nenhuma alteração no firmware foi
+necessária.
+
+Foi possível ouvir corretamente o tom no canal esquerdo isoladamente, o tom no
+canal direito isoladamente e a reprodução estéreo. Os três modos funcionaram
+perfeitamente.
+
+### Resultado dos testes
+
+| Critério | Resultado |
+|---|---|
+| Inicialização do driver I²S | PASS |
+| Transmissão de frames PCM | PASS |
+| LEFT ONLY | PASS |
+| RIGHT ONLY | PASS |
+| STEREO | PASS |
+| Separação correta dos canais | PASS |
+| Saída analógica do PCM5102A | PASS |
+| Funcionamento físico do caminho I²S → DAC | PASS |
+
+A validação foi realizada sem osciloscópio ou analisador lógico. A reprodução
+efetiva dos sinais de diagnóstico foi utilizada como evidência funcional do
+caminho I²S → DAC.
 
 Quando iniciada, a UI deve exibir:
 
@@ -48,13 +87,10 @@ Quando iniciada, a UI deve exibir:
 Não são declarados contadores de underrun ou overrun, pois o driver utilizado
 não fornece essa medição diretamente nesta implementação.
 
-## Pendências
+## Limitações e pendências
 
-- acionar a sequência pela UI e registrar os contadores;
-- validar a topologia e a capacidade de carga do breakout PCM5102A;
 - não conectar o KZ EDX Pro sem confirmar que a P2 suporta carga de 24 Ω;
 - executar estabilidade por 60 minutos, inicialmente sem carga analógica se a
   saída segura não for identificada;
-- manter os GPIOs como `candidate`;
 - sem osciloscópio/analisador lógico, não medir frequência real, integridade,
   jitter, ruído, THD ou resposta analógica.

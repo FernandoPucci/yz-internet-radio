@@ -38,9 +38,9 @@ Não reutilizar GPIOs `reserved`, `candidate` ou `validated` sem revisar explici
 | 4 | Encoder 1 CLK | validated | HW-040 validado em bancada no projeto `esp32s3-encoder`; leitura de quadratura funcional. |
 | 5 | Encoder 1 DT | validated | HW-040 validado em bancada no projeto `esp32s3-encoder`; leitura de quadratura funcional. |
 | 6 | Encoder 1 SW | validated | HW-040 validado em bancada no projeto `esp32s3-encoder`; botão funcional com pull-up interno e debounce. |
-| 38 | PCM5102A BCLK | candidate | Proposta da Issue #5; GPIO Matrix; validar placa efetiva e continuidade física. |
-| 2 | PCM5102A LRCK/WS | candidate | Proposta da Issue #5; GPIO Matrix; validar placa efetiva e continuidade física. |
-| 1 | PCM5102A DOUT | candidate | Proposta da Issue #5; GPIO Matrix; validar placa efetiva e continuidade física. |
+| 38 | PCM5102A BCLK | validated | Validação física concluída no caminho I²S → PCM5102A. |
+| 2 | PCM5102A LRCK/WS | validated | Validação física concluída no caminho I²S → PCM5102A. |
+| 1 | PCM5102A DOUT | validated | Validação física concluída no caminho I²S → PCM5102A. |
 | TBD | Encoder 2 | available | Segundo HW-040 planejado; não reservar GPIOs específicos ainda. |
 | TBD | BME280 | available | Interface e GPIOs ainda não definidos. |
 
@@ -50,7 +50,7 @@ Não reutilizar GPIOs `reserved`, `candidate` ou `validated` sem revisar explici
 
 - Os sinais I²S podem ser encaminhados pela GPIO Matrix; não há um conjunto único de GPIOs de saída obrigatório para BCLK, WS/LRCK e DOUT.
 - A flexibilidade da GPIO Matrix não significa que todos os GPIOs sejam intercambiáveis: considerar pinos associados à Flash/PSRAM, strapping, USB, JTAG e limitações do módulo/placa.
-- Para o PCM5102A, a configuração prevista usa BCLK, LRCK/WS e dados (DOUT do ESP32 para DIN do DAC). MCLK não está previsto inicialmente; confirmar a configuração com o datasheet e o teste de áudio.
+- Para o PCM5102A, a configuração validada usa BCLK, LRCK/WS e dados (DOUT do ESP32 para DIN do DAC). MCLK não é utilizado; o SCK do DAC foi conectado ao GND e o caminho funcionou com a referência de BCK e o PLL interno.
 - Não aplicar 5 V a GPIOs do ESP32-S3. Os níveis lógicos devem ser compatíveis com 3,3 V.
 - A disponibilidade deve ser conferida para a variante exata ESP32-S3-WROOM-1 N16R8 e para a placa de desenvolvimento efetivamente utilizada.
 
@@ -60,7 +60,7 @@ Não reutilizar GPIOs `reserved`, `candidate` ou `validated` sem revisar explici
 - **2026-12-20:** usuário confirmou a ligação física do HW-040 (GPIOs 4/5/6, 3V3 e GND) e a verificação dos resistores do módulo. A validação funcional ainda está pendente.
 - **2026-12-20:** usuário confirmou a validação funcional do HW-040 nos dois sentidos e do botão. GPIOs 4, 5 e 6 promovidos para `validated`.
 - **2026-12-19:** definido que a pinagem I²S permanece em aberto; a GPIO Matrix permite selecionar GPIOs compatíveis após o levantamento global.
-- **2026-12-21:** Issue #5 registrou GPIO38/2/1 como candidatos para BCLK/LRCK/DOUT; a ligação física, a placa efetiva e o breakout PCM5102A ainda não foram validados.
+- **2026-12-22:** validação física do caminho I²S → PCM5102A concluída na configuração testada; GPIO38/2/1 promovidos de `candidate` para `validated`.
 - **2026-12-19:** estabelecida a regra de manter este mapa centralizado e atualizá-lo a cada nova atribuição ou validação.
 
 ## 5. Referências
