@@ -632,9 +632,9 @@ static esp_err_t start_application_stack(firmware_context_t *firmware)
 #if CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
     audio_output_i2s_config_t audio_config;
     audio_output_i2s_config_default(&audio_config);
-    audio_config.bclk_gpio = GPIO_NUM_38;
-    audio_config.ws_gpio = GPIO_NUM_2;
-    audio_config.dout_gpio = GPIO_NUM_1;
+    audio_config.bclk_gpio = YZ_BOARD_AUDIO_I2S_BCLK_GPIO;
+    audio_config.ws_gpio = YZ_BOARD_AUDIO_I2S_WS_GPIO;
+    audio_config.dout_gpio = YZ_BOARD_AUDIO_I2S_DOUT_GPIO;
     ESP_RETURN_ON_ERROR(
         audio_output_i2s_create(
             &firmware->audio_output,
