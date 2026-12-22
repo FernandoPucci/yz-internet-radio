@@ -20,10 +20,10 @@ Um projeto DIY de áudio conectado, com reprodução de streams pela Internet, i
 <!-- FIRMWARE_VERSION_START -->
 ## Versão atual do firmware
 
-`03a8763-20261222-170041000`
+`f5b1305-20261222-191648000`
 
-- **Commit:** `03a8763`
-- **Build:** `2026-12-22 17:00:41.000 UTC`
+- **Commit:** `f5b1305`
+- **Build:** `2026-12-22 19:16:48.000 UTC`
 
 Última versão oficial gerada para a branch principal. O identificador
 corresponde ao commit de origem usado para compilar o firmware; uma atualização
