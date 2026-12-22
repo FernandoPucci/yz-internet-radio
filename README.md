@@ -88,7 +88,7 @@ flowchart LR
     G --> H[Transmissor Bluetooth externo]
     G --> I[Áudio local / amplificação]
 
-    C <--> J[Display TFT 2,8"]
+    C <--> J[Display TFT 2,8 pol.]
     C <--> K[Encoder]
     C <--> L[BME280]
     C <--> M[ConfigManager]
