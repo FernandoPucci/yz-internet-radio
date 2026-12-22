@@ -212,8 +212,8 @@ cd firmware
 idf.py menuconfig
 ```
 
-No menu de configuração, procure as opções nos menus **Component config**,
-**Audio Output I2S** e **WiFiService**. Os nomes das opções e seus efeitos são:
+No menu de configuração, procure **Component config > Audio Output I2S** e
+**Component config > WiFiService**. Os nomes das opções e seus efeitos são:
 
 | Opção | Menu | Padrão | Finalidade |
 |---|---|---:|---|
@@ -276,7 +276,7 @@ de produção.
 no arquivo local `firmware/sdkconfig`. Esse arquivo pode conservar opções
 habilitadas de compilações anteriores mesmo depois de atualizar a branch com
 `git pull`. Portanto, atualizar o código não garante que o build local voltou
-aos padrões. Confira as três opções no `menuconfig) antes de gerar uma imagem
+aos padrões. Confira as três opções no `menuconfig` antes de gerar uma imagem
 de produção. Os valores padrão do projeto são definidos pelos arquivos
 `Kconfig` dos componentes; `firmware/sdkconfig.defaults` não lista essas
 três opções explicitamente.
