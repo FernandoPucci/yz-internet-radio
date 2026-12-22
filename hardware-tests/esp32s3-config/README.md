@@ -1,5 +1,7 @@
 # ESP32-S3 ConfigManager capacity test
 
+[← Inventário central de Hardware Tests](../README.md)
+
 Este projeto é um teste controlado do backend NVS no ESP32-S3. Ele utiliza
 somente SSIDs e senhas sintéticos gerados localmente e nunca deve ser usado
 como firmware de produção.
