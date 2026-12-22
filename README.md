@@ -137,6 +137,8 @@ A arquitetura de firmware está definida no **[SDD geral](docs/architecture/SDD.
 
 A estrutura adotada é baseada em componentes compartilhados em `components/`, projeto integrado em `firmware/` e projetos autônomos em `hardware-tests/` que consomem os mesmos componentes quando promovidos. O Application Controller é proprietário da fila central; o encoder mantém sua fila privada e usa um Input Service para encaminhar eventos. Somente o contexto autorizado da UI acessa LVGL.
 
+O inventário, os procedimentos e os links para cada aplicação de teste estão centralizados em **[Hardware Tests — inventário e guia de execução](hardware-tests/README.md)**. Consulte esse índice antes de executar um firmware de teste isolado.
+
 ### Subsistemas do produto
 
 - **Display/UI:** [SDD Display](docs/subsystems/display/SDD.md) — TFT ILI9341, SPI, Boot Splash e LVGL; validado isoladamente.
