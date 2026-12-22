@@ -1,5 +1,7 @@
 # ESP32-S3 Wi-Fi profile 1 maintenance
 
+[← Inventário central de Hardware Tests](../README.md)
+
 Este é um firmware temporário para atualizar exclusivamente o perfil Wi-Fi
 `1` já existente na partição NVS `config`. Ele não inicializa WiFiService,
 display, encoder, Application Controller ou qualquer operação de conexão.
