@@ -88,7 +88,7 @@ flowchart LR
     G --> H[Transmissor Bluetooth externo]
     G --> I[Áudio local / amplificação]
 
-    C <--> J[Display TFT 2,8"]
+    C <--> J[Display TFT 2,8 pol.]
     C <--> K[Encoder]
     C <--> L[BME280]
     C <--> M[ConfigManager]
@@ -201,6 +201,90 @@ precisar de uma raiz de projeto específica. Os diretórios `build/`,
 `managed_components/` e o arquivo `sdkconfig` são locais/gerados; os arquivos
 `sdkconfig.defaults` e `dependencies.lock`, quando existirem, são mantidos
 para reprodutibilidade.
+
+### Configurações avançadas e testes de hardware (menuconfig)
+
+O firmware integrado possui opções próprias de diagnóstico e teste que podem
+ser habilitadas pelo ESP-IDF. Elas ficam disponíveis em:
+
+```bash
+cd firmware
+idf.py menuconfig
+```
+
+No menu de configuração, procure **Component config > Audio Output I2S** e
+**Component config > WiFiService**. Os nomes das opções e seus efeitos são:
+
+| Opção | Menu | Padrão | Finalidade |
+|---|---|---:|---|
+| `CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC` | Audio Output I2S | Desabilitada | Habilita o modo integrado de diagnóstico I²S do PCM5102A e disponibiliza sua tela na UI. |
+| `CONFIG_WIFI_SERVICE_RUN_LIFECYCLE_SELF_TEST` | WiFiService | Desabilitada | Executa durante o boot o self-test de criação, inicialização, start, stop, restart, deinitialization e destroy do WiFiService. Não realiza conexão a um Access Point. |
+| `CONFIG_WIFI_SERVICE_RUN_DISCONNECT_SELF_TEST` | WiFiService | Desabilitada | Executa durante o boot um teste de conexão Station, solicita desconexão e verifica o estado final, link e IPv4. Requer uma rede/perfil Wi-Fi disponível para completar a etapa de conexão. |
+
+#### Diagnóstico de áudio I²S / PCM5102A
+
+Habilite `CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC` para entrar no modo de diagnóstico
+de áudio. Nesse modo:
+
+- O firmware inicializa o componente `audio_output_i2s` e apresenta os
+  indicadores da saída I²S na interface.
+- A sequência de teste é iniciada somente após o comando do operador na tela
+  de diagnóstico; ligar o modo não inicia automaticamente a transmissão.
+- A sequência executada é
+  `SILENCE → LEFT ONLY → SILENCE → RIGHT ONLY → STEREO`.
+- O Wi-Fi e os self-tests do WiFiService são ignorados nesse modo.
+- A configuração física validada para o módulo testado é BCLK=GPIO38,
+  WS/LRCK=GPIO2 e DOUT=GPIO1; SCK do PCM5102A conectado ao GND, sem MCLK
+  externo. Consulte o [SDD de áudio](docs/subsystems/audio/SDD.md) antes de
+  conectar outro breakout ou revisão de módulo.
+
+#### Self-tests do WiFiService
+
+As opções do menu **WiFiService** são destinadas a validações de engenharia,
+não ao uso normal do rádio:
+
+- **Lifecycle self-test:** verifica o ciclo de vida do serviço e suas regras
+  de chamadas duplicadas/idempotentes. Não substitui o teste de conexão Wi-Fi.
+- **Disconnect self-test:** solicita uma conexão Station, em seguida solicita
+  desconexão e verifica se o serviço reporta `DISCONNECTED`, link `DOWN`,
+  IPv4 `LOST` e motivo `REQUESTED`.
+- Os dois self-tests podem ser habilitados para uma execução de diagnóstico;
+  o lifecycle é executado antes do teste de desconexão.
+- Os self-tests são executados durante o boot e podem alterar temporariamente
+  o estado de conectividade. Mantenha-os desabilitados no firmware de uso
+  normal.
+
+#### Aplicar ou reverter uma configuração
+
+Depois de alterar as opções no `menuconfig`, salve a configuração, saia do
+menu e compile/grave o firmware:
+
+```bash
+idf.py build
+idf.py -p <PORTA> flash monitor
+```
+
+Para retornar ao comportamento normal, execute novamente
+`idf.py menuconfig`, desmarque as opções de diagnóstico/teste que foram
+habilitadas, salve e faça um novo build e flash. Em particular, mantenha
+`CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC`,
+`CONFIG_WIFI_SERVICE_RUN_LIFECYCLE_SELF_TEST` e
+`CONFIG_WIFI_SERVICE_RUN_DISCONNECT_SELF_TEST` desabilitadas no firmware
+de produção.
+
+**Atenção ao `sdkconfig`:** o ESP-IDF mantém as escolhas do `menuconfig`
+no arquivo local `firmware/sdkconfig`. Esse arquivo pode conservar opções
+habilitadas de compilações anteriores mesmo depois de atualizar a branch com
+`git pull`. Portanto, atualizar o código não garante que o build local voltou
+aos padrões. Confira as três opções no `menuconfig` antes de gerar uma imagem
+de produção. Os valores padrão do projeto são definidos pelos arquivos
+`Kconfig` dos componentes; `firmware/sdkconfig.defaults` não lista essas
+três opções explicitamente.
+
+As opções específicas do projeto são catalogadas aqui. O `menuconfig` também
+expõe inúmeras configurações gerais do ESP-IDF e dos componentes gerenciados;
+elas não são opções próprias do YZ INTERNET RÁDIO e devem ser alteradas
+somente quando houver necessidade técnica documentada.
 
 ### Validação física registrada — Issue #22
 
