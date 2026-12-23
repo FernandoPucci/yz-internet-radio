@@ -66,3 +66,12 @@ debounced. Pressionamento prolongado não produz resets repetidos.
 
 A validação funcional inicial da Issue #9 foi registrada. Testes prolongados
 de estabilidade e captura formal de logs permanecem como melhoria futura.
+
+## Referências do projeto
+
+- [SDD do Encoder HW-040](../../docs/subsystems/encoder/SDD.md) — contrato, leitura de quadratura e validação física.
+- [Implementação da Issue #9 — Encoder HW-040](../../docs/OPENCODE_ISSUE_9_ENCODER_IMPLEMENTATION.md).
+- [Issue #9 — Encoder](https://github.com/FernandoPucci/yz-internet-radio/issues/9).
+- [Mapa de GPIOs](../../docs/GPIO_MAP.md).
+- [Hardware test do display TFT](../esp32s3-tft/README.md) — dependência visual usada na validação integrada do encoder.
+- [ESP-IDF v5.5.7 — GPIO API](https://docs.espressif.com/projects/esp-idf/en/v5.5.7/esp32s3/api-reference/peripherals/gpio.html).
