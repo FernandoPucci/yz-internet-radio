@@ -2,8 +2,10 @@
 
 ## Status
 
-- Implementação de software da sessão de streaming concluída nesta etapa.
-- Build padrão e build diagnóstico concluídos.
+- Implementação de software da sessão de streaming concluída nesta etapa,
+  incluindo timeout ocioso acumulado, política de `Content-Type`, separação
+  ICY e projeção de formato pelo Application Controller.
+- Build padrão, build diagnóstico e testes host-side do parser ICY concluídos.
 - Flash físico e execução do firmware foram realizados pelo usuário.
 - O agente não executou novo flash nesta sessão.
 - A Issue permanece aberta até a revisão do relatório final e autorização
@@ -105,8 +107,9 @@ Comandos executados:
 
 ```text
 idf.py build
-idf.py -B /tmp/opencode/yz-internet-radio-build-diagnostic build
+idf.py -B /tmp/opencode/issue4-diagnostic/build build
 ./components/config_manager/test/run_host_tests.sh
+./components/stream_transport/test/run_host_tests.sh
 git diff --check
 ```
 
@@ -114,8 +117,12 @@ Ambos os builds concluíram com sucesso. Nenhum flash foi executado pelo
 agente nesta rodada; a execução física registrada abaixo foi realizada pelo
 usuário.
 
-O teste host disponível do ConfigManager também passou. A pasta
+Os testes host do ConfigManager e do parser incremental ICY também passaram. A pasta
 `firmware/build-diagnostic/` existente foi preservada e não foi utilizada.
+
+O teste ICY cobre stream sem metadata, áudio separado de metadata, metadata
+fragmentada byte a byte, bloco vazio e remoção do padding NUL. Ele não substitui
+o teste de integração com `esp_http_client` real.
 
 ### Evidência física já fornecida pelo usuário
 
@@ -161,14 +168,14 @@ execução documentada:
 | Critério | Status | Evidência atual |
 |---|---|---|
 | Redirecionamento HTTP | PENDENTE | Não há log/teste individual arquivado |
-| Transferência `chunked` | PENDENTE | Não há log/teste individual arquivado |
-| ICY metadata | PENDENTE | Não há stream ICY e log de parsing arquivados |
-| Stream sem ICY | PENDENTE | Não há evidência comparativa individual arquivada |
-| Timeout de transporte | PENDENTE | Não há injeção de timeout/log arquivado |
+| Transferência `chunked` | PENDENTE | Parser nativo preservado; falta integração controlada |
+| ICY metadata | PARCIAL | Teste host do parser passou; falta stream integrado controlado |
+| Stream sem ICY | PARCIAL | Teste host passou; falta integração com cliente/decoder |
+| Timeout de transporte | IMPLEMENTADO, INTEGRAÇÃO PENDENTE | Janela ociosa padrão de 15 s; falta injeção controlada |
 | Erro HTTP | PENDENTE | Não há resposta HTTP de erro/log arquivado |
 | Erro DNS | PENDENTE | Não há falha DNS controlada/log arquivado |
-| Codec apresentado na UI | PENDENTE | AAC/AAC+ foi reproduzido, mas a apresentação individual não foi registrada |
-| Bitrate apresentado na UI | PENDENTE | Não há valor/log de bitrate apresentado arquivado |
+| Codec apresentado na UI | IMPLEMENTADO, VALIDAÇÃO PENDENTE | Snapshot chega via Application Controller; falta registro físico individual |
+| Bitrate apresentado na UI | IMPLEMENTADO, VALIDAÇÃO PENDENTE | Só exibe valor confirmado e não zero; falta registro físico individual |
 
 O código contém suporte de implementação para parte desses caminhos, mas a
 existência do código não é tratada como evidência de aceitação.
@@ -176,11 +183,11 @@ existência do código não é tratada como evidência de aceitação.
 ## Estado para encerramento
 
 Os builds, testes automatizados disponíveis, reprodução física e cenários
-funcionais principais estão registrados. Os critérios de transporte listados
-acima continuam desmarcados. A Issue #4 ainda não foi fechada: falta executar
-ou anexar as evidências individualizadas, revisar o relatório final do
-OpenCode, atualizar a branch com a `master` e obter autorização explícita
-para o encerramento.
+funcionais principais estão registrados. Os critérios de integração de transporte
+e validação individual de UI ainda não estão completos. A Issue #4 ainda não foi
+fechada: falta executar ou anexar as evidências individualizadas, revisar o
+relatório final do OpenCode, atualizar a branch com a `master` e obter
+autorização explícita para o encerramento.
 
 ## Restrições preservadas
 

@@ -1,4 +1,5 @@
 #include "stream_transport/stream_transport.h"
+#include "stream_transport/stream_transport_icy.h"
 
 #include "esp_crt_bundle.h"
 #include "esp_check.h"
@@ -11,10 +12,12 @@
 
 #include <inttypes.h>
 #include <limits.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <ctype.h>
 
 static const char *TAG = "stream_transport";
 
@@ -27,16 +30,146 @@ static const char *TAG = "stream_transport";
 
 #define STREAM_TRANSPORT_DEFAULT_CONNECTION_TIMEOUT_MS 10000U
 #define STREAM_TRANSPORT_DEFAULT_READ_TIMEOUT_MS 5000U
+#define STREAM_TRANSPORT_DEFAULT_MAX_IDLE_TIME_MS 15000U
 #define STREAM_TRANSPORT_DEFAULT_MAX_REDIRECTS 5U
 #define STREAM_TRANSPORT_DEFAULT_READ_BUFFER_BYTES 4096U
 #define STREAM_TRANSPORT_DEFAULT_TASK_STACK_SIZE 6144U
 #define STREAM_TRANSPORT_DEFAULT_TASK_PRIORITY 5U
 
+static bool is_media_token_character(unsigned char character)
+{
+    return (character >= 'a' && character <= 'z') ||
+           (character >= 'A' && character <= 'Z') ||
+           (character >= '0' && character <= '9') ||
+           character == '!' || character == '#' || character == '$' ||
+           character == '%' || character == '&' || character == '\'' ||
+           character == '*' || character == '+' || character == '-' ||
+           character == '.' || character == '^' || character == '_' ||
+           character == '`' || character == '|' || character == '~';
+}
+
+static esp_err_t validate_content_type(const char *value)
+{
+    if (value == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    const char *start = value;
+    while (*start != '\0' &&
+           isspace((unsigned char)*start)) {
+        ++start;
+    }
+    const char *end = value + strlen(value);
+    while (end > start &&
+           isspace((unsigned char)end[-1])) {
+        --end;
+    }
+    if (start == end) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+
+    const char *media_end = memchr(start, ';', (size_t)(end - start));
+    if (media_end == NULL) {
+        media_end = end;
+    }
+    while (media_end > start &&
+           isspace((unsigned char)media_end[-1])) {
+        --media_end;
+    }
+
+    const char *slash = memchr(start, '/', (size_t)(media_end - start));
+    if (slash == NULL || slash == start || slash + 1 >= media_end) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    for (const char *character = start; character < media_end; ++character) {
+        if (!is_media_token_character((unsigned char)*character) &&
+            *character != '/') {
+            return ESP_ERR_INVALID_RESPONSE;
+        }
+    }
+
+    /*
+     * A present, well-formed Content-Type is advisory for streams. Reject
+     * obvious HTML/API responses, but do not impose a codec allowlist here:
+     * the decoder remains authoritative for the actual audio format.
+     */
+    const size_t media_length = (size_t)(media_end - start);
+    if ((media_length >= 5U &&
+         strncasecmp(start, "text/", 5U) == 0) ||
+        (media_length == strlen("application/json") &&
+         strncasecmp(start, "application/json", media_length) == 0) ||
+        (media_length == strlen("application/xml") &&
+         strncasecmp(start, "application/xml", media_length) == 0)) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t parse_uint32_header(
+    const char *value,
+    uint32_t *parsed)
+{
+    if (value == NULL || parsed == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    while (*value != '\0' && isspace((unsigned char)*value)) {
+        ++value;
+    }
+    if (*value == '\0' || *value == '-') {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+
+    errno = 0;
+    char *end = NULL;
+    const unsigned long number = strtoul(value, &end, 10);
+    if (errno == ERANGE || end == value || number > UINT32_MAX) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    while (*end != '\0' && isspace((unsigned char)*end)) {
+        ++end;
+    }
+    if (*end != '\0') {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    *parsed = (uint32_t)number;
+    return ESP_OK;
+}
+
+static esp_err_t copy_trimmed_header(
+    const char *value,
+    char *destination,
+    size_t destination_size,
+    bool *present)
+{
+    if (value == NULL || destination == NULL || destination_size == 0U ||
+        present == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    const char *start = value;
+    while (*start != '\0' && isspace((unsigned char)*start)) {
+        ++start;
+    }
+    const char *end = value + strlen(value);
+    while (end > start && isspace((unsigned char)end[-1])) {
+        --end;
+    }
+    size_t length = (size_t)(end - start);
+    if (length >= destination_size) {
+        length = destination_size - 1U;
+    }
+    memcpy(destination, start, length);
+    destination[length] = '\0';
+    *present = length > 0U;
+    return ESP_OK;
+}
+
 struct stream_transport {
     stream_transport_config_t config;
     char url[STREAM_TRANSPORT_URL_MAX_LEN];
     uint8_t *read_buffer;
-    uint8_t metadata_buffer[STREAM_TRANSPORT_METADATA_MAX_LEN + 1U];
+    stream_transport_icy_parser_t icy_parser;
     SemaphoreHandle_t lifecycle_mutex;
     SemaphoreHandle_t state_mutex;
     SemaphoreHandle_t stopped;
@@ -49,9 +182,6 @@ struct stream_transport {
     bool read_started;
     uint32_t start_attempts;
     stream_transport_snapshot_t snapshot;
-    uint32_t audio_until_metadata;
-    uint32_t metadata_remaining;
-    size_t metadata_size;
 };
 
 static void log_transport_memory(
@@ -139,10 +269,23 @@ static esp_err_t http_event_handler(esp_http_client_event_t *event)
             pdTRUE) {
             return ESP_ERR_TIMEOUT;
         }
+        esp_err_t header_error = ESP_OK;
         if (strcasecmp(event->header_key, "icy-metaint") == 0) {
-            transport->snapshot.icy_metaint =
-                (uint32_t)strtoul(event->header_value, NULL, 10);
+            header_error = parse_uint32_header(
+                event->header_value,
+                &transport->snapshot.icy_metaint);
+        } else if (strcasecmp(event->header_key, "icy-br") == 0) {
+            header_error = parse_uint32_header(
+                event->header_value,
+                &transport->snapshot.icy_bitrate_kbps);
+        } else if (strcasecmp(event->header_key, "icy-name") == 0) {
+            header_error = copy_trimmed_header(
+                event->header_value,
+                transport->snapshot.icy_name,
+                sizeof(transport->snapshot.icy_name),
+                &transport->snapshot.icy_name_present);
         } else if (strcasecmp(event->header_key, "content-type") == 0) {
+            transport->snapshot.content_type_present = true;
             snprintf(
                 transport->snapshot.content_type,
                 sizeof(transport->snapshot.content_type),
@@ -150,6 +293,14 @@ static esp_err_t http_event_handler(esp_http_client_event_t *event)
                 event->header_value);
         }
         xSemaphoreGive(transport->state_mutex);
+        if (header_error != ESP_OK) {
+            ESP_LOGE(
+                TAG,
+                "invalid HTTP header %s: %s",
+                event->header_key,
+                event->header_value);
+            return header_error;
+        }
     }
     return ESP_OK;
 }
@@ -178,18 +329,24 @@ static esp_err_t deliver_audio(
     return err;
 }
 
-static esp_err_t deliver_metadata(
-    stream_transport_t *transport)
+static esp_err_t icy_audio_sink(
+    const uint8_t *data,
+    size_t bytes,
+    void *context)
 {
-    while (transport->metadata_size > 0U &&
-           transport->metadata_buffer[transport->metadata_size - 1U] == '\0') {
-        --transport->metadata_size;
-    }
-    if (transport->config.metadata_sink != NULL &&
-        transport->metadata_size > 0U) {
+    return deliver_audio((stream_transport_t *)context, data, bytes);
+}
+
+static void icy_metadata_sink(
+    const char *metadata,
+    size_t bytes,
+    void *context)
+{
+    stream_transport_t *transport = (stream_transport_t *)context;
+    if (transport->config.metadata_sink != NULL && bytes > 0U) {
         transport->config.metadata_sink(
-            (const char *)transport->metadata_buffer,
-            transport->metadata_size,
+            metadata,
+            bytes,
             transport->config.sink_context);
     }
     if (xSemaphoreTake(transport->state_mutex, pdMS_TO_TICKS(100)) ==
@@ -197,8 +354,6 @@ static esp_err_t deliver_metadata(
         ++transport->snapshot.metadata_blocks;
         xSemaphoreGive(transport->state_mutex);
     }
-    transport->metadata_size = 0U;
-    return ESP_OK;
 }
 
 static esp_err_t process_body(
@@ -206,66 +361,13 @@ static esp_err_t process_body(
     const uint8_t *data,
     size_t bytes)
 {
-    if (transport->snapshot.icy_metaint == 0U) {
-        return deliver_audio(transport, data, bytes);
-    }
-
-    size_t offset = 0U;
-    while (offset < bytes) {
-        if (transport->metadata_remaining > 0U) {
-            const size_t copy_size =
-                (bytes - offset) < transport->metadata_remaining
-                    ? bytes - offset
-                    : transport->metadata_remaining;
-            const size_t capacity =
-                sizeof(transport->metadata_buffer) - 1U -
-                transport->metadata_size;
-            if (copy_size > capacity) {
-                return ESP_ERR_INVALID_SIZE;
-            }
-            memcpy(
-                transport->metadata_buffer + transport->metadata_size,
-                data + offset,
-                copy_size);
-            transport->metadata_size += copy_size;
-            transport->metadata_remaining -= copy_size;
-            offset += copy_size;
-            if (transport->metadata_remaining == 0U) {
-                transport->metadata_buffer[transport->metadata_size] = '\0';
-                ESP_RETURN_ON_ERROR(
-                    deliver_metadata(transport),
-                    TAG,
-                    "metadata sink failed");
-                transport->audio_until_metadata =
-                    transport->snapshot.icy_metaint;
-            }
-            continue;
-        }
-
-        if (transport->audio_until_metadata == 0U) {
-            const uint8_t metadata_length_units = data[offset++];
-            transport->metadata_remaining =
-                (uint32_t)metadata_length_units * 16U;
-            transport->metadata_size = 0U;
-            if (transport->metadata_remaining == 0U) {
-                transport->audio_until_metadata =
-                    transport->snapshot.icy_metaint;
-            }
-            continue;
-        }
-
-        const size_t audio_size =
-            (bytes - offset) < transport->audio_until_metadata
-                ? bytes - offset
-                : transport->audio_until_metadata;
-        ESP_RETURN_ON_ERROR(
-            deliver_audio(transport, data + offset, audio_size),
-            TAG,
-            "audio sink failed");
-        offset += audio_size;
-        transport->audio_until_metadata -= audio_size;
-    }
-    return ESP_OK;
+    return stream_transport_icy_parser_process(
+        &transport->icy_parser,
+        data,
+        bytes,
+        icy_audio_sink,
+        icy_metadata_sink,
+        transport);
 }
 
 static void cleanup_http_client(stream_transport_t *transport)
@@ -343,6 +445,10 @@ static esp_err_t open_client(stream_transport_t *transport)
     }
     for (uint32_t redirect = 0U;;) {
         transport->snapshot.icy_metaint = 0U;
+        transport->snapshot.icy_name_present = false;
+        transport->snapshot.icy_bitrate_kbps = 0U;
+        transport->snapshot.icy_name[0] = '\0';
+        transport->snapshot.content_type_present = false;
         transport->snapshot.content_type[0] = '\0';
         log_transport_memory(
             "before_http_client_open",
@@ -390,6 +496,17 @@ static esp_err_t open_client(stream_transport_t *transport)
             return ESP_ERR_HTTP_BASE;
         }
 
+        if (transport->snapshot.content_type_present) {
+            err = validate_content_type(transport->snapshot.content_type);
+            if (err != ESP_OK) {
+                ESP_LOGE(
+                    TAG,
+                    "invalid Content-Type header: %s",
+                    transport->snapshot.content_type);
+                return err;
+            }
+        }
+
         esp_err_t timeout_err = esp_http_client_set_timeout_ms(
             transport->client,
             (int)transport->config.read_timeout_ms);
@@ -412,7 +529,9 @@ static esp_err_t open_client(stream_transport_t *transport)
         transport->snapshot.final_url,
         sizeof(transport->snapshot.final_url));
 
-    transport->audio_until_metadata = transport->snapshot.icy_metaint;
+    stream_transport_icy_parser_initialize(
+        &transport->icy_parser,
+        transport->snapshot.icy_metaint);
     return ESP_OK;
 }
 
@@ -447,6 +566,7 @@ static void transport_task(void *context)
                    pdMS_TO_TICKS(100)) != pdTRUE) {
         }
 
+        int64_t idle_since_us = esp_timer_get_time();
         while (transport->running) {
             const int read = esp_http_client_read(
                 transport->client,
@@ -460,16 +580,29 @@ static void transport_task(void *context)
                 if (err != ESP_OK) {
                     break;
                 }
+                idle_since_us = 0;
                 continue;
             }
             if (read == 0) {
-                err = esp_http_client_is_complete_data_received(
-                    transport->client)
-                    ? ESP_ERR_INVALID_STATE
-                    : ESP_ERR_TIMEOUT;
-                break;
+                if (esp_http_client_is_complete_data_received(
+                        transport->client)) {
+                    err = ESP_ERR_INVALID_STATE;
+                    break;
+                }
             }
-            if (read == -ESP_ERR_HTTP_EAGAIN) {
+            if (read == 0 || read == -ESP_ERR_HTTP_EAGAIN) {
+                const int64_t idle_elapsed_us =
+                    esp_timer_get_time() - idle_since_us;
+                if (idle_elapsed_us >=
+                    (int64_t)transport->config.max_idle_time_ms * 1000LL) {
+                    ESP_LOGW(
+                        TAG,
+                        "stream idle timeout after %" PRId64 " ms",
+                        idle_elapsed_us / 1000LL);
+                    err = ESP_ERR_TIMEOUT;
+                    break;
+                }
+                vTaskDelay(pdMS_TO_TICKS(10U));
                 continue;
             }
             err = ESP_FAIL;
@@ -527,6 +660,7 @@ void stream_transport_config_default(stream_transport_config_t *config)
         .connection_timeout_ms =
             STREAM_TRANSPORT_DEFAULT_CONNECTION_TIMEOUT_MS,
         .read_timeout_ms = STREAM_TRANSPORT_DEFAULT_READ_TIMEOUT_MS,
+        .max_idle_time_ms = STREAM_TRANSPORT_DEFAULT_MAX_IDLE_TIME_MS,
         .max_redirects = STREAM_TRANSPORT_DEFAULT_MAX_REDIRECTS,
         .read_buffer_bytes = STREAM_TRANSPORT_DEFAULT_READ_BUFFER_BYTES,
         .task_stack_size = STREAM_TRANSPORT_DEFAULT_TASK_STACK_SIZE,
@@ -547,7 +681,8 @@ esp_err_t stream_transport_create(
     ESP_RETURN_ON_FALSE(
         config->connection_timeout_ms > 0U &&
         config->read_timeout_ms > 0U &&
-            config->connection_timeout_ms <= INT_MAX &&
+        config->max_idle_time_ms > 0U &&
+        config->connection_timeout_ms <= INT_MAX &&
             config->read_timeout_ms <= INT_MAX &&
             config->read_buffer_bytes > 0U &&
             config->read_buffer_bytes <= INT_MAX &&
@@ -618,8 +753,11 @@ static esp_err_t reset_transport_state(stream_transport_t *transport)
     transport->snapshot.http_status = 0;
     transport->snapshot.https = false;
     transport->snapshot.chunked = false;
+    transport->snapshot.content_type_present = false;
     transport->snapshot.icy_metadata_present = false;
     transport->snapshot.icy_metaint = 0U;
+    transport->snapshot.icy_name_present = false;
+    transport->snapshot.icy_bitrate_kbps = 0U;
     transport->snapshot.redirect_count = 0U;
     transport->snapshot.bytes_received = 0U;
     transport->snapshot.metadata_blocks = 0U;
@@ -627,9 +765,8 @@ static esp_err_t reset_transport_state(stream_transport_t *transport)
     transport->snapshot.last_error = ESP_OK;
     transport->snapshot.final_url[0] = '\0';
     transport->snapshot.content_type[0] = '\0';
-    transport->audio_until_metadata = 0U;
-    transport->metadata_remaining = 0U;
-    transport->metadata_size = 0U;
+    transport->snapshot.icy_name[0] = '\0';
+    stream_transport_icy_parser_initialize(&transport->icy_parser, 0U);
     xSemaphoreGive(transport->state_mutex);
     (void)xSemaphoreTake(transport->connection_done, 0);
     (void)xSemaphoreTake(transport->read_requested, 0);

@@ -1,7 +1,10 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
+
+#define APPLICATION_AUDIO_METADATA_MAX_LEN 256U
 
 typedef enum {
     APPLICATION_EVENT_NONE = 0,
@@ -31,11 +34,22 @@ typedef enum {
     APPLICATION_PLAYBACK_STATE_ERROR,
 } application_playback_state_t;
 
+typedef enum {
+    APPLICATION_AUDIO_CODEC_UNKNOWN = 0,
+    APPLICATION_AUDIO_CODEC_AAC,
+} application_audio_codec_t;
+
 typedef union {
     int32_t value;
     struct {
         int32_t state;
         int32_t error;
+        bool format_valid;
+        int32_t codec;
+        uint32_t sample_rate_hz;
+        uint8_t channels;
+        uint8_t bits_per_sample;
+        uint32_t bitrate_bps;
     } audio;
 } application_event_payload_t;
 
@@ -61,5 +75,21 @@ typedef struct {
     bool button_pressed;
     application_playback_state_t playback_state;
     int32_t playback_error;
+    bool audio_format_valid;
+    application_audio_codec_t audio_codec;
+    uint32_t audio_sample_rate_hz;
+    uint8_t audio_channels;
+    uint8_t audio_bits_per_sample;
+    uint32_t audio_bitrate_bps;
+    bool audio_metadata_valid;
+    bool audio_metadata_truncated;
+    size_t audio_metadata_bytes;
+    char audio_metadata[APPLICATION_AUDIO_METADATA_MAX_LEN + 1U];
 } application_state_t;
+
+typedef struct {
+    bool truncated;
+    size_t bytes;
+    char text[APPLICATION_AUDIO_METADATA_MAX_LEN + 1U];
+} application_audio_metadata_t;
 

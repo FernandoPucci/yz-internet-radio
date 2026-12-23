@@ -54,6 +54,8 @@ struct audio_engine {
     audio_engine_config_t config;
     audio_engine_event_sink_t event_sink;
     void *event_context;
+    audio_engine_metadata_sink_t metadata_sink;
+    void *metadata_context;
 
     SemaphoreHandle_t state_mutex;
     SemaphoreHandle_t lifecycle_mutex;
@@ -133,10 +135,15 @@ static void log_memory_snapshot(
 static void publish_event(
     audio_engine_t *engine,
     audio_engine_state_t state,
-    esp_err_t error)
+    esp_err_t error,
+    const audio_engine_snapshot_t *snapshot)
 {
     if (engine->event_sink != NULL) {
-        engine->event_sink(state, error, engine->event_context);
+        engine->event_sink(
+            state,
+            error,
+            snapshot,
+            engine->event_context);
     }
 }
 
@@ -145,15 +152,17 @@ static void set_state(
     audio_engine_state_t state,
     esp_err_t error)
 {
+    audio_engine_snapshot_t event_snapshot = {0};
     if (xSemaphoreTake(engine->state_mutex, pdMS_TO_TICKS(100)) ==
         pdTRUE) {
         engine->snapshot.state = state;
         if (error != ESP_OK) {
             engine->snapshot.last_error = error;
         }
+        event_snapshot = engine->snapshot;
         xSemaphoreGive(engine->state_mutex);
     }
-    publish_event(engine, state, error);
+    publish_event(engine, state, error, &event_snapshot);
 
     if (state == AUDIO_ENGINE_STATE_PLAYING) {
         log_memory_snapshot(engine, "playing");
@@ -256,9 +265,21 @@ static void transport_metadata_sink(
     size_t bytes,
     void *context)
 {
-    (void)metadata;
-    (void)bytes;
-    (void)context;
+    audio_engine_session_context_t *session_context =
+        (audio_engine_session_context_t *)context;
+    audio_engine_t *engine =
+        session_context != NULL ? session_context->engine : NULL;
+    if (engine == NULL || metadata == NULL || bytes == 0U ||
+        session_context->generation != engine->active_generation ||
+        !engine->session_accepting) {
+        return;
+    }
+    if (engine->metadata_sink != NULL) {
+        engine->metadata_sink(
+            metadata,
+            bytes,
+            engine->metadata_context);
+    }
 }
 
 static esp_err_t decoder_pcm_sink(
@@ -667,6 +688,12 @@ static esp_err_t session_cleanup(
         free_session_buffers(engine);
         engine->active_generation = 0U;
     }
+    if (xSemaphoreTake(engine->state_mutex, pdMS_TO_TICKS(100)) ==
+        pdTRUE) {
+        engine->snapshot.format_valid = false;
+        memset(&engine->snapshot.format, 0, sizeof(engine->snapshot.format));
+        xSemaphoreGive(engine->state_mutex);
+    }
     engine->session_failure_requested = false;
     engine->session_failure_error = ESP_OK;
     engine->stop_requested = false;
@@ -714,6 +741,14 @@ static esp_err_t session_start(
     engine->stop_requested = false;
     engine->session_accepting = true;
     engine->session_running = true;
+    if (xSemaphoreTake(engine->state_mutex, pdMS_TO_TICKS(100)) ==
+        pdTRUE) {
+        engine->snapshot.format_valid = false;
+        memset(&engine->snapshot.format, 0, sizeof(engine->snapshot.format));
+        engine->snapshot.decoded_pcm_bytes = 0U;
+        engine->snapshot.decoder_errors = 0U;
+        xSemaphoreGive(engine->state_mutex);
+    }
     xSemaphoreTake(engine->session_stopped, 0);
 
     if (xTaskCreate(
@@ -899,7 +934,9 @@ esp_err_t audio_engine_create(
     audio_engine_t **engine,
     const audio_engine_config_t *config,
     audio_engine_event_sink_t event_sink,
-    void *event_context)
+    void *event_context,
+    audio_engine_metadata_sink_t metadata_sink,
+    void *metadata_context)
 {
     ESP_RETURN_ON_FALSE(
         engine != NULL && config != NULL && config->stream_url != NULL &&
@@ -927,6 +964,8 @@ esp_err_t audio_engine_create(
     created->config = *config;
     created->event_sink = event_sink;
     created->event_context = event_context;
+    created->metadata_sink = metadata_sink;
+    created->metadata_context = metadata_context;
     created->state_mutex = xSemaphoreCreateMutex();
     created->lifecycle_mutex = xSemaphoreCreateMutex();
     created->session_stopped = xSemaphoreCreateBinary();
@@ -991,7 +1030,13 @@ esp_err_t audio_engine_initialize(audio_engine_t *engine)
     }
     engine->initialized = true;
     log_memory_snapshot(engine, "standby_initial");
-    publish_event(engine, AUDIO_ENGINE_STATE_IDLE, ESP_OK);
+    audio_engine_snapshot_t snapshot = {0};
+    if (xSemaphoreTake(engine->state_mutex, pdMS_TO_TICKS(100)) ==
+        pdTRUE) {
+        snapshot = engine->snapshot;
+        xSemaphoreGive(engine->state_mutex);
+    }
+    publish_event(engine, AUDIO_ENGINE_STATE_IDLE, ESP_OK, &snapshot);
     return ESP_OK;
 }
 
@@ -1026,6 +1071,12 @@ esp_err_t audio_engine_start(audio_engine_t *engine)
     ++engine->requested_generation;
     const uint32_t generation = engine->requested_generation;
     engine->start_requested = true;
+    if (xSemaphoreTake(engine->state_mutex, pdMS_TO_TICKS(100)) ==
+        pdTRUE) {
+        engine->snapshot.format_valid = false;
+        memset(&engine->snapshot.format, 0, sizeof(engine->snapshot.format));
+        xSemaphoreGive(engine->state_mutex);
+    }
     xSemaphoreGive(engine->lifecycle_mutex);
     set_state(engine, AUDIO_ENGINE_STATE_CONNECTING, ESP_OK);
     const esp_err_t err = enqueue_command(

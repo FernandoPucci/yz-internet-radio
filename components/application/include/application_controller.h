@@ -5,6 +5,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct application_controller application_controller_t;
@@ -21,7 +22,12 @@ typedef struct {
 } application_controller_config_t;
 
 #define APPLICATION_CONTROLLER_DEFAULT_QUEUE_LENGTH 32U
-#define APPLICATION_CONTROLLER_DEFAULT_TASK_STACK_SIZE 4096U
+/*
+ * The controller also dispatches audio commands synchronously. The metadata
+ * snapshot and the Application -> AudioEngine -> transport call chain require
+ * more stack than the original event-only controller.
+ */
+#define APPLICATION_CONTROLLER_DEFAULT_TASK_STACK_SIZE 8192U
 #define APPLICATION_CONTROLLER_DEFAULT_TASK_PRIORITY 5U
 
 void application_controller_config_default(
@@ -43,6 +49,15 @@ esp_err_t application_controller_destroy(
 esp_err_t application_controller_publish(
     application_controller_t *controller,
     const application_event_t *event);
+
+/*
+ * Publishes only the latest metadata value. This operation is non-blocking;
+ * a new value replaces one that has not yet been consumed.
+ */
+esp_err_t application_controller_publish_audio_metadata(
+    application_controller_t *controller,
+    const char *metadata,
+    size_t bytes);
 
 esp_err_t application_controller_get_state(
     application_controller_t *controller,

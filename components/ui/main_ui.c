@@ -7,15 +7,23 @@
 #include "freertos/task.h"
 #include "lvgl.h"
 
+#include <ctype.h>
 #include <inttypes.h>
 #include <stdio.h>
+#include <string.h>
+#include <strings.h>
 
 static const char *TAG = "main_ui";
+#define MAIN_UI_DIAGNOSTIC_TASK_STACK_SIZE 6144U
+
 static lv_display_t *s_display;
 static lv_obj_t *s_diagnostic_data;
 static lv_obj_t *s_section_title;
 static lv_obj_t *s_station;
 static lv_obj_t *s_state;
+static int32_t s_station_width;
+static char s_station_title[UI_AUDIO_METADATA_MAX_LEN + 1U];
+static bool s_station_title_initialized;
 static main_ui_diagnostic_provider_t s_diagnostic_provider;
 static void *s_diagnostic_provider_context;
 static main_ui_command_sink_t s_command_sink;
@@ -73,6 +81,233 @@ static void set_label_style(
     lv_obj_set_style_text_font(label, font, LV_PART_MAIN);
     lv_obj_set_style_text_color(label, color, LV_PART_MAIN);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+}
+
+static uint32_t decode_utf8_character(
+    const char *text,
+    size_t bytes,
+    size_t *consumed)
+{
+    const uint8_t first = (uint8_t)text[0];
+    if (bytes == 0U) {
+        *consumed = 0U;
+        return 0U;
+    }
+    if (first < 0x80U || bytes < 2U) {
+        *consumed = 1U;
+        return first;
+    }
+    if ((first & 0xE0U) == 0xC0U &&
+        (text[1] & 0xC0) == 0x80) {
+        *consumed = 2U;
+        return ((uint32_t)(first & 0x1FU) << 6U) |
+               (uint32_t)(text[1] & 0x3FU);
+    }
+    if ((first & 0xF0U) == 0xE0U &&
+        bytes >= 3U &&
+        (text[1] & 0xC0) == 0x80 &&
+        (text[2] & 0xC0) == 0x80) {
+        *consumed = 3U;
+        return ((uint32_t)(first & 0x0FU) << 12U) |
+               ((uint32_t)(text[1] & 0x3FU) << 6U) |
+               (uint32_t)(text[2] & 0x3FU);
+    }
+    if ((first & 0xF8U) == 0xF0U &&
+        bytes >= 4U &&
+        (text[1] & 0xC0) == 0x80 &&
+        (text[2] & 0xC0) == 0x80 &&
+        (text[3] & 0xC0) == 0x80) {
+        *consumed = 4U;
+        return ((uint32_t)(first & 0x07U) << 18U) |
+               ((uint32_t)(text[1] & 0x3FU) << 12U) |
+               ((uint32_t)(text[2] & 0x3FU) << 6U) |
+               (uint32_t)(text[3] & 0x3FU);
+    }
+    *consumed = 1U;
+    return '?';
+}
+
+static size_t station_character_count(const char *text)
+{
+    size_t offset = 0U;
+    size_t count = 0U;
+    const size_t bytes = strlen(text);
+    while (offset < bytes) {
+        size_t consumed = 0U;
+        (void)decode_utf8_character(
+            text + offset,
+            bytes - offset,
+            &consumed);
+        if (consumed == 0U) {
+            break;
+        }
+        offset += consumed;
+        ++count;
+    }
+    return count;
+}
+
+static size_t station_characters_that_fit(
+    const char *text,
+    int32_t available_width)
+{
+    const lv_font_t *font = &yz_font_liberation_sans_bold_20;
+    const int32_t letter_space =
+        lv_obj_get_style_text_letter_space(s_station, LV_PART_MAIN);
+    const size_t bytes = strlen(text);
+    size_t offset = 0U;
+    size_t count = 0U;
+    int32_t width = 0;
+
+    while (offset < bytes) {
+        size_t consumed = 0U;
+        const uint32_t character = decode_utf8_character(
+            text + offset,
+            bytes - offset,
+            &consumed);
+        if (consumed == 0U) {
+            break;
+        }
+        size_t next_consumed = 0U;
+        const uint32_t next_character =
+            offset + consumed < bytes
+                ? decode_utf8_character(
+                      text + offset + consumed,
+                      bytes - offset - consumed,
+                      &next_consumed)
+                : 0U;
+        (void)next_consumed;
+        const int32_t character_width = (int32_t)lv_font_get_glyph_width(
+            font,
+            character,
+            next_character);
+        const int32_t candidate_width =
+            width + (count > 0U ? letter_space : 0) + character_width;
+        if (candidate_width > available_width) {
+            break;
+        }
+        width = candidate_width;
+        offset += consumed;
+        ++count;
+    }
+    return count;
+}
+
+static bool is_blank_text(const char *text, size_t bytes)
+{
+    for (size_t index = 0U; index < bytes; ++index) {
+        if (!isspace((unsigned char)text[index])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void format_station_title(
+    char *destination,
+    size_t capacity,
+    const ui_audio_diagnostic_state_t *audio)
+{
+    static const char fallback[] = "Emissora Sem Título";
+    static const char stream_title_prefix[] = "StreamTitle='";
+    const char *title_start = NULL;
+    size_t title_bytes = 0U;
+
+    if (destination == NULL || capacity == 0U) {
+        return;
+    }
+    snprintf(destination, capacity, "%s", fallback);
+    if (audio == NULL || !audio->metadata_valid ||
+        audio->metadata_bytes == 0U) {
+        return;
+    }
+
+    const size_t metadata_bytes =
+        audio->metadata_bytes < UI_AUDIO_METADATA_MAX_LEN
+            ? audio->metadata_bytes
+            : UI_AUDIO_METADATA_MAX_LEN;
+    const size_t prefix_bytes = sizeof(stream_title_prefix) - 1U;
+    for (size_t index = 0U;
+         index + prefix_bytes <= metadata_bytes;
+         ++index) {
+        if (strncasecmp(
+                audio->metadata + index,
+                stream_title_prefix,
+                prefix_bytes) == 0) {
+            title_start = audio->metadata + index + prefix_bytes;
+            const size_t remaining = metadata_bytes -
+                index - prefix_bytes;
+            for (size_t title_index = 0U;
+                 title_index < remaining;
+                 ++title_index) {
+                if (title_start[title_index] == '\'') {
+                    title_bytes = title_index;
+                    break;
+                }
+            }
+            break;
+        }
+    }
+
+    if (title_start == NULL) {
+        title_start = audio->metadata;
+        title_bytes = metadata_bytes;
+    }
+    while (title_bytes > 0U &&
+           isspace((unsigned char)title_start[title_bytes - 1U])) {
+        --title_bytes;
+    }
+    while (title_bytes > 0U &&
+           isspace((unsigned char)*title_start)) {
+        ++title_start;
+        --title_bytes;
+    }
+    if (title_bytes == 0U || is_blank_text(title_start, title_bytes)) {
+        return;
+    }
+
+    const size_t copy_bytes =
+        title_bytes < capacity - 1U ? title_bytes : capacity - 1U;
+    memcpy(destination, title_start, copy_bytes);
+    destination[copy_bytes] = '\0';
+}
+
+static void update_station_title(const ui_audio_diagnostic_state_t *audio)
+{
+    char title[UI_AUDIO_METADATA_MAX_LEN + 1U];
+    format_station_title(title, sizeof(title), audio);
+    if (s_station_title_initialized &&
+        strcmp(s_station_title, title) == 0) {
+        return;
+    }
+
+    snprintf(
+        s_station_title,
+        sizeof(s_station_title),
+        "%s",
+        title);
+    s_station_title_initialized = true;
+    lv_label_set_text(s_station, s_station_title);
+
+    const size_t total_characters = station_character_count(title);
+    const size_t visible_characters = station_characters_that_fit(
+        title,
+        s_station_width);
+    const bool needs_marquee = visible_characters < total_characters;
+    lv_label_set_long_mode(
+        s_station,
+        needs_marquee
+            ? LV_LABEL_LONG_MODE_SCROLL_CIRCULAR
+            : LV_LABEL_LONG_MODE_CLIP);
+    lv_obj_set_width(s_station, s_station_width);
+    ESP_LOGI(
+        TAG,
+        "station title characters=%zu visible=%zu width=%" PRId32
+        " marquee=%s",
+        total_characters,
+        visible_characters,
+        s_station_width,
+        needs_marquee ? "true" : "false");
 }
 
 static const char *last_event_name(ui_last_input_event_t event)
@@ -294,6 +529,17 @@ static const char *audio_error_description(esp_err_t error)
     }
 }
 
+static const char *audio_codec_name(ui_audio_codec_t codec)
+{
+    switch (codec) {
+    case UI_AUDIO_CODEC_AAC:
+        return "AAC";
+    case UI_AUDIO_CODEC_UNKNOWN:
+    default:
+        return "indisponivel";
+    }
+}
+
 static const char *audio_pattern_name(ui_audio_pattern_t pattern)
 {
     switch (pattern) {
@@ -335,15 +581,20 @@ static void update_audio_screen(const ui_diagnostic_state_t *state)
 {
     const ui_audio_diagnostic_state_t *audio = &state->audio;
     char text[192];
+    char bitrate[32];
     const lv_color_t status_color = audio_state_color(audio->state);
 
     lv_label_set_text(
         s_section_title,
         audio->diagnostic_mode ? "TESTE DE AUDIO I2S" : "REPRODUCAO");
-    lv_label_set_text(
-        s_station,
-        audio->diagnostic_mode ? audio_pattern_name(audio->pattern)
-                               : "Internet Stream");
+    if (audio->diagnostic_mode) {
+        lv_label_set_long_mode(s_station, LV_LABEL_LONG_MODE_CLIP);
+        lv_obj_set_width(s_station, s_station_width);
+        lv_label_set_text(s_station, audio_pattern_name(audio->pattern));
+        s_station_title_initialized = false;
+    } else {
+        update_station_title(audio);
+    }
     lv_label_set_text(s_state, audio_state_name(audio->state));
     lv_obj_set_style_text_color(s_state, status_color, LV_PART_MAIN);
 
@@ -355,6 +606,15 @@ static void update_audio_screen(const ui_diagnostic_state_t *state)
             "Ative CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC\n"
             "e recompile o firmware");
     } else if (!audio->diagnostic_mode) {
+        if (audio->format_valid && audio->audio_bitrate_bps > 0U) {
+            snprintf(
+                bitrate,
+                sizeof(bitrate),
+                "%lu bps",
+                (unsigned long)audio->audio_bitrate_bps);
+        } else {
+            snprintf(bitrate, sizeof(bitrate), "indisponivel");
+        }
         if (audio->state == UI_AUDIO_STATE_ERROR) {
             const esp_err_t error = (esp_err_t)audio->last_error;
             const esp_err_t display_error =
@@ -362,16 +622,32 @@ static void update_audio_screen(const ui_diagnostic_state_t *state)
             snprintf(
                 text,
                 sizeof(text),
-                "Clique no encoder para tentar novamente\n"
+                "Codec: %s %lu Hz %u ch\n"
+                "Bitrate: %s\n"
+                "Clique para tentar novamente\n"
                 "Erro: %s (%s)",
+                audio->format_valid
+                    ? audio_codec_name(audio->codec)
+                    : "indisponivel",
+                (unsigned long)audio->audio_sample_rate_hz,
+                (unsigned)audio->audio_channels,
+                bitrate,
                 audio_error_description(display_error),
                 esp_err_to_name(display_error));
         } else {
             snprintf(
                 text,
                 sizeof(text),
-                "Clique no encoder para alternar\n"
+                "Codec: %s %lu Hz %u ch\n"
+                "Bitrate: %s\n"
+                "Clique para alternar\n"
                 "Estado: %s",
+                audio->format_valid
+                    ? audio_codec_name(audio->codec)
+                    : "indisponivel",
+                (unsigned long)audio->audio_sample_rate_hz,
+                (unsigned)audio->audio_channels,
+                bitrate,
                 audio_state_name(audio->state));
         }
     } else {
@@ -507,6 +783,17 @@ static esp_err_t create_main_screen(void)
     lv_obj_t *station = lv_label_create(card);
     lv_label_set_text(station, "Nenhuma emissora selecionada");
     set_label_style(station, &yz_font_liberation_sans_bold_20, lv_color_hex(0xF4F8FC));
+    lv_label_set_long_mode(station, LV_LABEL_LONG_MODE_CLIP);
+    lv_obj_update_layout(card);
+    s_station_width = lv_obj_get_content_width(card);
+    if (s_station_width <= 0) {
+        s_station_width = 286;
+        ESP_LOGW(
+            TAG,
+            "station content width unavailable; using fallback width=%" PRId32,
+            s_station_width);
+    }
+    lv_obj_set_width(station, s_station_width);
     lv_obj_align(station, LV_ALIGN_CENTER, 0, 3);
 
     lv_obj_t *state = lv_label_create(card);
@@ -660,7 +947,7 @@ esp_err_t main_ui_start_with_provider_and_command(
             xTaskCreate(
                 diagnostic_task,
                 "ui_diagnostic",
-                3072,
+                MAIN_UI_DIAGNOSTIC_TASK_STACK_SIZE,
                 NULL,
                 4,
                 NULL) != pdPASS) {

@@ -17,6 +17,7 @@ typedef enum {
 } audio_decoder_sample_format_t;
 
 typedef struct {
+    audio_decoder_codec_t codec;
     uint32_t sample_rate_hz;
     uint8_t channels;
     uint8_t bits_per_sample;

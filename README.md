@@ -144,7 +144,11 @@ O inventário, os procedimentos e os links para cada aplicação de teste estão
 - **Display/UI:** [SDD Display](docs/subsystems/display/SDD.md) — TFT ILI9341, SPI, Boot Splash e LVGL; validado isoladamente.
 - **Encoder:** [SDD Encoder](docs/subsystems/encoder/SDD.md) — primeiro HW-040, quadratura, detents, botão e eventos; validado isoladamente.
 - **Wi-Fi:** WiFiService — conexão, reconexão e abstração de conectividade; pendente de validação.
-- **Áudio:** AudioEngine, StreamTransport, AudioDecoder e AudioOutput/I²S; PCM5102A e pipeline pendentes de validação.
+- **Áudio:** AudioEngine, StreamTransport, AudioDecoder e AudioOutput/I²S;
+  pipeline de streaming implementado, com reprodução física do stream de
+  referência e PCM5102A confirmados pelo usuário. Variantes de transporte
+  (redirect, chunked, ICY e falhas injetadas) ainda requerem evidência
+  individualizada.
 - **BME280:** driver e SensorManager para temperatura, umidade e pressão; interface/pinagem e validação pendentes.
 - **ConfigManager:** Issue #2 validada em hardware, com persistência NVS dedicada, snapshots versionados, recuperação após reabertura, oito perfis e teste de capacidade; proteção criptográfica de produção pendente.
 - **StationManager e WebAdmin:** serviços futuros que seguem as mesmas fronteiras e não acessam diretamente a UI.

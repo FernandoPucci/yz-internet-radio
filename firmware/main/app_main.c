@@ -93,9 +93,26 @@ static esp_err_t application_command_sink(
 }
 
 #if !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
+static void audio_engine_metadata_sink(
+    const char *metadata,
+    size_t bytes,
+    void *context)
+{
+    firmware_context_t *firmware = (firmware_context_t *)context;
+    if (firmware == NULL || firmware->application == NULL ||
+        metadata == NULL || bytes == 0U) {
+        return;
+    }
+    (void)application_controller_publish_audio_metadata(
+        firmware->application,
+        metadata,
+        bytes);
+}
+
 static void audio_engine_event_sink(
     audio_engine_state_t state,
     esp_err_t error,
+    const audio_engine_snapshot_t *snapshot,
     void *context)
 {
     firmware_context_t *firmware = (firmware_context_t *)context;
@@ -134,6 +151,30 @@ static void audio_engine_event_sink(
             .audio = {
                 .state = playback_state,
                 .error = error,
+                .format_valid =
+                    snapshot != NULL && snapshot->format_valid,
+                .codec =
+                    snapshot != NULL && snapshot->format_valid &&
+                            snapshot->format.codec ==
+                                AUDIO_DECODER_CODEC_AAC
+                        ? APPLICATION_AUDIO_CODEC_AAC
+                        : APPLICATION_AUDIO_CODEC_UNKNOWN,
+                .sample_rate_hz =
+                    snapshot != NULL && snapshot->format_valid
+                        ? snapshot->format.sample_rate_hz
+                        : 0U,
+                .channels =
+                    snapshot != NULL && snapshot->format_valid
+                        ? snapshot->format.channels
+                        : 0U,
+                .bits_per_sample =
+                    snapshot != NULL && snapshot->format_valid
+                        ? snapshot->format.bits_per_sample
+                        : 0U,
+                .bitrate_bps =
+                    snapshot != NULL && snapshot->format_valid
+                        ? snapshot->format.bitrate_bps
+                        : 0U,
             },
         },
         .timestamp_us = esp_timer_get_time(),
@@ -580,6 +621,34 @@ static esp_err_t ui_diagnostic_provider(
 #else
     ui_state->audio.available = firmware->audio_engine != NULL;
     ui_state->audio.diagnostic_mode = false;
+    ui_state->audio.format_valid = application_state.audio_format_valid;
+    ui_state->audio.codec =
+        application_state.audio_codec == APPLICATION_AUDIO_CODEC_AAC
+            ? UI_AUDIO_CODEC_AAC
+            : UI_AUDIO_CODEC_UNKNOWN;
+    ui_state->audio.audio_sample_rate_hz =
+        application_state.audio_sample_rate_hz;
+    ui_state->audio.audio_channels = application_state.audio_channels;
+    ui_state->audio.audio_bits_per_sample =
+        application_state.audio_bits_per_sample;
+    ui_state->audio.audio_bitrate_bps =
+        application_state.audio_bitrate_bps;
+    ui_state->audio.metadata_valid =
+        application_state.audio_metadata_valid;
+    ui_state->audio.metadata_truncated =
+        application_state.audio_metadata_truncated;
+    ui_state->audio.metadata_bytes =
+        application_state.audio_metadata_bytes;
+    if (ui_state->audio.metadata_bytes > UI_AUDIO_METADATA_MAX_LEN) {
+        ui_state->audio.metadata_bytes = UI_AUDIO_METADATA_MAX_LEN;
+    }
+    if (ui_state->audio.metadata_valid) {
+        memcpy(
+            ui_state->audio.metadata,
+            application_state.audio_metadata,
+            ui_state->audio.metadata_bytes);
+        ui_state->audio.metadata[ui_state->audio.metadata_bytes] = '\0';
+    }
     switch (application_state.playback_state) {
     case APPLICATION_PLAYBACK_STATE_CONNECTING:
         ui_state->audio.state = UI_AUDIO_STATE_CONNECTING;
@@ -786,6 +855,8 @@ static esp_err_t start_application_stack(firmware_context_t *firmware)
             &firmware->audio_engine,
             &audio_engine_config,
             audio_engine_event_sink,
+            firmware,
+            audio_engine_metadata_sink,
             firmware),
         TAG,
         "audio engine creation failed");

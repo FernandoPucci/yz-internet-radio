@@ -9,6 +9,7 @@
 
 #define STREAM_TRANSPORT_URL_MAX_LEN 512U
 #define STREAM_TRANSPORT_CONTENT_TYPE_MAX_LEN 96U
+#define STREAM_TRANSPORT_ICY_NAME_MAX_LEN 128U
 #define STREAM_TRANSPORT_METADATA_MAX_LEN 4080U
 
 typedef struct stream_transport stream_transport_t;
@@ -26,8 +27,11 @@ typedef struct {
     int http_status;
     bool https;
     bool chunked;
+    bool content_type_present;
     bool icy_metadata_present;
     uint32_t icy_metaint;
+    bool icy_name_present;
+    uint32_t icy_bitrate_kbps;
     uint32_t redirect_count;
     uint64_t bytes_received;
     uint64_t metadata_blocks;
@@ -36,6 +40,7 @@ typedef struct {
     char original_url[STREAM_TRANSPORT_URL_MAX_LEN];
     char final_url[STREAM_TRANSPORT_URL_MAX_LEN];
     char content_type[STREAM_TRANSPORT_CONTENT_TYPE_MAX_LEN];
+    char icy_name[STREAM_TRANSPORT_ICY_NAME_MAX_LEN];
 } stream_transport_snapshot_t;
 
 typedef esp_err_t (*stream_transport_audio_sink_t)(
@@ -57,6 +62,11 @@ typedef struct {
     const char *url;
     uint32_t connection_timeout_ms;
     uint32_t read_timeout_ms;
+    /*
+     * Maximum wall-clock time without receiving any body bytes. Individual
+     * esp_http_client read timeouts are tolerated until this limit.
+     */
+    uint32_t max_idle_time_ms;
     uint32_t max_redirects;
     uint32_t read_buffer_bytes;
     uint32_t task_stack_size;
