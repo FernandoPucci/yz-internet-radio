@@ -72,3 +72,10 @@ I (7070) yz_firmware: main UI readiness confirmed
 Essa execução valida a regressão do boot integrado, Station, IPv4 e UI com o
 self-test desabilitado. A chamada explícita `wifi_service_disconnect()` foi
 validada separadamente pelo self-test físico acima.
+
+## Referências e rastreabilidade
+
+- [Issue #3 — WiFiService](https://github.com/FernandoPucci/yz-internet-radio/issues/3).
+- [SDD do WiFiService](../SDD.md).
+- [Plano do Gate 3](../GATE_3_PLAN.md).
+- [Inventário central de Hardware Tests](../../../hardware-tests/README.md).
