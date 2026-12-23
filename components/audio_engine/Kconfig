@@ -1,0 +1,10 @@
+menu "Audio Engine"
+
+config YZ_AUDIO_STREAM_URL
+    string "Default Internet radio stream URL"
+    default "https://8592.brasilstream.com.br/stream?rand=sPYg"
+    help
+        Full URL used by the MVP Internet streaming pipeline. Keep query
+        parameters unchanged unless the station contract requires otherwise.
+
+endmenu

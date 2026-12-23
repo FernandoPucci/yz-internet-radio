@@ -3,12 +3,15 @@ idf_component_register(
     INCLUDE_DIRS "."
     REQUIRES
         application
+        audio_engine
+        audio_decoder
         audio_output_i2s
         board_config
         config_manager
         display_platform
         encoder
         firmware_version
+        stream_transport
         ui
         wifi_service
 )

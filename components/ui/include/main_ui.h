@@ -46,9 +46,13 @@ typedef struct {
 
 typedef enum {
     UI_AUDIO_STATE_UNAVAILABLE = 0,
+    UI_AUDIO_STATE_STANDBY,
     UI_AUDIO_STATE_INITIALIZING,
+    UI_AUDIO_STATE_CONNECTING,
+    UI_AUDIO_STATE_BUFFERING,
     UI_AUDIO_STATE_READY,
     UI_AUDIO_STATE_RUNNING,
+    UI_AUDIO_STATE_STOPPING,
     UI_AUDIO_STATE_ERROR,
     UI_AUDIO_STATE_STOPPED,
 } ui_audio_state_t;
@@ -62,6 +66,7 @@ typedef enum {
 
 typedef struct {
     bool available;
+    bool diagnostic_mode;
     ui_audio_state_t state;
     ui_audio_pattern_t pattern;
     bool left_active;

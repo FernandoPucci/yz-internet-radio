@@ -243,6 +243,14 @@ esp_err_t display_platform_init(display_platform_t *display)
         .lcd_param_bits = 8,
         .spi_mode = 0,
         .trans_queue_depth = 10,
+        .flags = {
+            /*
+             * LVGL draw buffers may reside in PSRAM. Let the ESP32-S3
+             * SPI DMA engine access external RAM directly instead of
+             * allocating an internal bounce buffer.
+             */
+            .psram_dma_direct = true,
+        },
     };
     ESP_RETURN_ON_ERROR(
         esp_lcd_new_panel_io_spi(

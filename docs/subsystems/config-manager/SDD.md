@@ -46,7 +46,7 @@ A tabela de partições do firmware contém:
 nvs       data/nvs    24 KiB
 phy_init  data/phy     4 KiB
 config    data/nvs    64 KiB
-factory   app/factory  1 MiB
+factory   app/factory  3 MiB
 ```
 
 O ConfigManager possui exclusivamente a partição `config`.

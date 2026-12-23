@@ -5,6 +5,7 @@
 #include "freertos/FreeRTOS.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define AUDIO_OUTPUT_I2S_DEFAULT_SAMPLE_RATE_HZ 48000U
@@ -18,6 +19,16 @@
 #define AUDIO_OUTPUT_I2S_DEFAULT_WRITE_TIMEOUT_MS 100U
 #define AUDIO_OUTPUT_I2S_DEFAULT_TASK_STACK_SIZE 4096U
 #define AUDIO_OUTPUT_I2S_DEFAULT_TASK_PRIORITY 6U
+#define AUDIO_OUTPUT_I2S_PCM_FRAME_BYTES 8U
+
+typedef enum {
+    AUDIO_OUTPUT_I2S_MODE_DIAGNOSTIC = 0,
+    AUDIO_OUTPUT_I2S_MODE_EXTERNAL_PCM,
+} audio_output_i2s_mode_t;
+
+typedef enum {
+    AUDIO_OUTPUT_I2S_PCM_FORMAT_S32_LE = 0,
+} audio_output_i2s_pcm_format_t;
 
 typedef struct audio_output_i2s audio_output_i2s_t;
 
@@ -38,6 +49,7 @@ typedef enum {
 } audio_output_i2s_pattern_t;
 
 typedef struct {
+    audio_output_i2s_mode_t mode;
     gpio_num_t bclk_gpio;
     gpio_num_t ws_gpio;
     gpio_num_t dout_gpio;
@@ -52,10 +64,12 @@ typedef struct {
     uint32_t write_timeout_ms;
     uint32_t task_stack_size;
     UBaseType_t task_priority;
+    size_t external_pcm_buffer_bytes;
 } audio_output_i2s_config_t;
 
 typedef struct {
     audio_output_i2s_state_t state;
+    audio_output_i2s_mode_t mode;
     audio_output_i2s_pattern_t pattern;
     bool left_active;
     bool right_active;
@@ -72,8 +86,21 @@ typedef struct {
     uint64_t write_calls;
     uint64_t write_failures;
     uint64_t write_timeouts;
+    uint64_t pcm_bytes_written;
+    uint64_t pcm_underflows;
+    size_t pcm_buffer_bytes;
+    size_t pcm_buffer_used_bytes;
+    uint8_t volume_percent;
     esp_err_t last_error;
 } audio_output_i2s_snapshot_t;
+
+typedef struct {
+    uint32_t sample_rate_hz;
+    uint8_t channels;
+    audio_output_i2s_pcm_format_t sample_format;
+    uint8_t bits_per_sample;
+    uint8_t slot_bit_width;
+} audio_output_i2s_pcm_format_config_t;
 
 void audio_output_i2s_config_default(audio_output_i2s_config_t *config);
 
@@ -84,6 +111,18 @@ esp_err_t audio_output_i2s_create(
 esp_err_t audio_output_i2s_initialize(audio_output_i2s_t *output);
 esp_err_t audio_output_i2s_start(audio_output_i2s_t *output);
 esp_err_t audio_output_i2s_stop(audio_output_i2s_t *output);
+esp_err_t audio_output_i2s_set_format(
+    audio_output_i2s_t *output,
+    const audio_output_i2s_pcm_format_config_t *format);
+esp_err_t audio_output_i2s_write_pcm(
+    audio_output_i2s_t *output,
+    const void *data,
+    size_t bytes,
+    TickType_t timeout_ticks);
+esp_err_t audio_output_i2s_flush(audio_output_i2s_t *output);
+esp_err_t audio_output_i2s_set_volume(
+    audio_output_i2s_t *output,
+    uint8_t volume_percent);
 esp_err_t audio_output_i2s_toggle(audio_output_i2s_t *output);
 esp_err_t audio_output_i2s_get_snapshot(
     audio_output_i2s_t *output,

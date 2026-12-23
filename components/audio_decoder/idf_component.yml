@@ -1,0 +1,6 @@
+version: "0.1.0"
+description: "AAC/AAC-Plus streaming decoder adapter for YZ INTERNET RADIO"
+license: "UNLICENSED"
+dependencies:
+  espressif/esp_audio_codec:
+    version: "2.2.1"

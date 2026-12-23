@@ -16,6 +16,7 @@ typedef struct {
     uint32_t event_queue_length;
     uint32_t task_stack_size;
     UBaseType_t task_priority;
+    bool playback_control_enabled;
     application_command_sink_t command_sink;
     void *command_sink_context;
 } application_controller_config_t;

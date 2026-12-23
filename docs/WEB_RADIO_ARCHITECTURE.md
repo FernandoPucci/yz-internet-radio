@@ -184,6 +184,26 @@ As decisões de implementação deverão registrar:
 
 Nenhuma escolha de biblioteca, tamanho de buffer, prioridade de tarefa ou configuração elétrica deverá ser considerada definitiva antes de testes no ESP32-S3 com o PCM5102A.
 
+### 3.3 HTTPS antes do pipeline de áudio
+
+Para o endpoint HTTPS atualmente utilizado, a conexão é dividida em duas
+fases dentro da sessão:
+
+1. `StreamTransport` cria o cliente, realiza DNS/TCP/TLS, valida a cadeia
+   usando o certificate bundle e busca os headers HTTP;
+2. somente após o handshake concluído o `AudioEngine` cria decoder, I²S/DMA e
+   buffers; então o transporte é autorizado a ler o corpo do stream.
+
+Essa ordem reduz as alocações concorrentes durante a verificação RSA/MPI sem
+desabilitar a validação de certificados, trocar HTTPS por HTTP ou alterar os
+alocadores do Mbed TLS. O cliente e a conexão continuam sob ownership
+exclusivo do `StreamTransport`.
+
+O firmware registra snapshots de heap antes/depois do cliente HTTP, após o
+handshake, após decoder/I²S/buffers, em PLAYING e após cleanup. A confirmação
+quantitativa no ESP32-S3 ainda requer execução física; builds não substituem
+essa medição.
+
 ## 8. Plano de validação
 
 A validação deverá ocorrer por etapas, com logs e métricas reproduzíveis:

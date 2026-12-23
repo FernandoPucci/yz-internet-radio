@@ -3,6 +3,7 @@
 #include "esp_lvgl_port.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_memory_utils.h"
 #include "freertos/task.h"
 #include "lvgl.h"
 
@@ -36,6 +37,35 @@ extern const lv_font_t yz_font_liberation_sans_regular_16;
 extern const lv_font_t yz_font_liberation_sans_bold_20;
 extern const lv_font_t yz_font_liberation_sans_bold_italic_18;
 extern const lv_font_t yz_font_dejavu_sans_bold_14;
+
+static void log_lvgl_buffer_capabilities(lv_display_t *display)
+{
+    lv_draw_buf_t *buffer = lv_display_get_buf_active(display);
+    if (buffer == NULL || buffer->data == NULL) {
+        ESP_LOGE(TAG, "LVGL active draw buffer is unavailable");
+        return;
+    }
+
+    const uintptr_t address = (uintptr_t)buffer->data;
+    const bool external_ram = esp_ptr_external_ram(buffer->data);
+    const bool dma_external = esp_ptr_dma_ext_capable(buffer->data);
+    ESP_LOGI(
+        TAG,
+        "LVGL draw buffer: address=%p size=%" PRIu32
+        " external_ram=%s dma_external=%s address_mod4=%" PRIuPTR
+        " size_mod4=%" PRIu32,
+        buffer->data,
+        buffer->data_size,
+        external_ram ? "true" : "false",
+        dma_external ? "true" : "false",
+        address % 4U,
+        buffer->data_size % 4U);
+    if (!external_ram || !dma_external) {
+        ESP_LOGW(
+            TAG,
+            "LVGL draw buffer is not suitable for direct PSRAM DMA");
+    }
+}
 
 static void set_label_style(
     lv_obj_t *label,
@@ -114,6 +144,8 @@ static lv_color_t wifi_state_color(ui_wifi_state_t state)
     }
 }
 
+static const char *audio_state_name(ui_audio_state_t state);
+
 static void format_wifi_ssid(
     char *destination,
     size_t capacity,
@@ -155,8 +187,10 @@ static void update_encoder_screen(const ui_diagnostic_state_t *state)
         text,
         sizeof(text),
         "Wi-Fi: botao + giro troca tela\n"
+        "Reproducao: %s\n"
         "Ultimo: %s\n"
         "CW:%" PRIu32 " CCW:%" PRIu32 " clique:%" PRIu32 " ovf:%" PRIu32,
+        audio_state_name(state->audio.state),
         last_event_name(state->last_event),
         state->rotate_cw_count,
         state->rotate_ccw_count,
@@ -220,12 +254,20 @@ static void update_wifi_screen(const ui_diagnostic_state_t *state)
 static const char *audio_state_name(ui_audio_state_t state)
 {
     switch (state) {
+    case UI_AUDIO_STATE_STANDBY:
+        return "STANDBY";
     case UI_AUDIO_STATE_INITIALIZING:
         return "INICIALIZANDO";
+    case UI_AUDIO_STATE_CONNECTING:
+        return "CONECTANDO";
+    case UI_AUDIO_STATE_BUFFERING:
+        return "CARREGANDO AUDIO";
     case UI_AUDIO_STATE_READY:
         return "PRONTO";
     case UI_AUDIO_STATE_RUNNING:
-        return "EXECUTANDO";
+        return "REPRODUZINDO";
+    case UI_AUDIO_STATE_STOPPING:
+        return "PARANDO";
     case UI_AUDIO_STATE_ERROR:
         return "ERRO";
     case UI_AUDIO_STATE_STOPPED:
@@ -254,11 +296,16 @@ static const char *audio_pattern_name(ui_audio_pattern_t pattern)
 static lv_color_t audio_state_color(ui_audio_state_t state)
 {
     switch (state) {
+    case UI_AUDIO_STATE_STANDBY:
     case UI_AUDIO_STATE_READY:
-    case UI_AUDIO_STATE_RUNNING:
         return lv_color_hex(0x4DFF88);
     case UI_AUDIO_STATE_INITIALIZING:
+    case UI_AUDIO_STATE_CONNECTING:
+    case UI_AUDIO_STATE_BUFFERING:
+    case UI_AUDIO_STATE_STOPPING:
         return lv_color_hex(0xFFD166);
+    case UI_AUDIO_STATE_RUNNING:
+        return lv_color_hex(0x4DFF88);
     case UI_AUDIO_STATE_ERROR:
         return lv_color_hex(0xFF5C5C);
     case UI_AUDIO_STATE_STOPPED:
@@ -274,8 +321,13 @@ static void update_audio_screen(const ui_diagnostic_state_t *state)
     char text[192];
     const lv_color_t status_color = audio_state_color(audio->state);
 
-    lv_label_set_text(s_section_title, "TESTE DE AUDIO I2S");
-    lv_label_set_text(s_station, audio_pattern_name(audio->pattern));
+    lv_label_set_text(
+        s_section_title,
+        audio->diagnostic_mode ? "TESTE DE AUDIO I2S" : "REPRODUCAO");
+    lv_label_set_text(
+        s_station,
+        audio->diagnostic_mode ? audio_pattern_name(audio->pattern)
+                               : "Internet Stream");
     lv_label_set_text(s_state, audio_state_name(audio->state));
     lv_obj_set_style_text_color(s_state, status_color, LV_PART_MAIN);
 
@@ -286,6 +338,15 @@ static void update_audio_screen(const ui_diagnostic_state_t *state)
             "Modo diagnostico desabilitado\n"
             "Ative CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC\n"
             "e recompile o firmware");
+    } else if (!audio->diagnostic_mode) {
+        snprintf(
+            text,
+            sizeof(text),
+            "Clique no encoder para alternar\n"
+            "Estado: %s\n"
+            "Erro: %s",
+            audio_state_name(audio->state),
+            esp_err_to_name((esp_err_t)audio->last_error));
     } else {
         snprintf(
             text,
@@ -347,7 +408,8 @@ static bool update_screen_from_input(const ui_diagnostic_state_t *state)
     s_previous_rotate_ccw_count = state->rotate_ccw_count;
     const bool audio_toggle_requested =
         state->button_click_count != s_previous_button_click_count &&
-        s_screen == UI_SCREEN_AUDIO;
+        s_screen == UI_SCREEN_AUDIO &&
+        state->audio.diagnostic_mode;
     s_previous_button_click_count = state->button_click_count;
     return audio_toggle_requested;
 }
@@ -522,8 +584,12 @@ esp_err_t main_ui_start_with_provider_and_command(
         },
         .color_format = LV_COLOR_FORMAT_RGB565,
         .flags = {
-            .buff_dma = true,
-            .buff_spiram = false,
+            /*
+             * ESP32-S3 PSRAM is DMA-capable through the external-memory
+             * SPI DMA path, but is not selected by MALLOC_CAP_DMA.
+             */
+            .buff_dma = false,
+            .buff_spiram = true,
             .sw_rotate = false,
             .swap_bytes = true,
             .full_refresh = false,
@@ -541,6 +607,7 @@ esp_err_t main_ui_start_with_provider_and_command(
         ESP_LOGE(TAG, "main UI object creation failed: LVGL lock timeout");
         return ESP_ERR_TIMEOUT;
     }
+    log_lvgl_buffer_capabilities(s_display);
     esp_err_t err = create_main_screen();
     lvgl_port_unlock();
     if (err == ESP_OK) {
