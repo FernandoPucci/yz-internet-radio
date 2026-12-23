@@ -190,3 +190,13 @@ para o encerramento.
   alterados;
 - o modo de diagnóstico I²S continua independente do streaming;
 - a pinagem BCLK GPIO38, WS GPIO2 e DOUT GPIO1 permanece inalterada.
+
+## Referências e rastreabilidade
+
+- [Issue #4 — Internet streaming](https://github.com/FernandoPucci/yz-internet-radio/issues/4).
+- [SDD do subsistema de áudio](SDD.md) — contrato de I²S, PCM5102A e integração.
+- [Registro de validação do I²S/PCM5102A — Issue #5](VALIDATION.md).
+- [Avaliação das bibliotecas de transporte e decoder](LIBRARY_EVALUATION.md).
+- [SDD geral da arquitetura](../../architecture/SDD.md).
+- [Mapa de GPIOs](../../hardware/GPIO_MAP.md).
+- [ESP Audio Codec 2.2.1 — Espressif Component Registry](https://components.espressif.com/components/espressif/esp_audio_codec/versions/2.2.1).

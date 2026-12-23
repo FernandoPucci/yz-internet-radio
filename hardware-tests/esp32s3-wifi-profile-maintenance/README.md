@@ -81,3 +81,11 @@ idf.py -p <PORTA_UART0> flash monitor
 
 Não use `erase-flash`. A partição `config` deve permanecer preservada entre os
 dois firmwares.
+
+## Referências do projeto
+
+- [SDD do ConfigManager](../../docs/subsystems/config-manager/SDD.md) — API e semântica da persistência utilizada por este firmware temporário.
+- [Hardware test de capacidade e recuperação do ConfigManager](../esp32s3-config/README.md).
+- [Issue #2 — ConfigManager](https://github.com/FernandoPucci/yz-internet-radio/issues/2).
+- [Inventário central de Hardware Tests](../README.md).
+- [ESP-IDF v5.5.7 — NVS](https://docs.espressif.com/projects/esp-idf/en/v5.5.7/esp32s3/api-reference/storage/nvs_flash.html).

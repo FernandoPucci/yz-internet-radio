@@ -181,3 +181,11 @@ O teste `hardware-tests/esp32s3-config` foi executado no ESP32-S3-WROOM-1 com:
 Como a placa reporta `ESP_RST_USB` ao reconectar, a remoção física da
 alimentação foi confirmada pelo operador. A proteção criptográfica contra
 leitura física da Flash continua sendo uma etapa de produção separada.
+
+## Referências e rastreabilidade
+
+- [Issue #2 — ConfigManager](https://github.com/FernandoPucci/yz-internet-radio/issues/2).
+- [Hardware test de capacidade e recuperação do ConfigManager](../../../hardware-tests/esp32s3-config/README.md).
+- [Inventário central de Hardware Tests](../../../hardware-tests/README.md).
+- [SDD geral da arquitetura](../../architecture/SDD.md).
+- [ESP-IDF v5.5.7 — Non-Volatile Storage (NVS)](https://docs.espressif.com/projects/esp-idf/en/v5.5.7/esp32s3/api-reference/storage/nvs_flash.html).

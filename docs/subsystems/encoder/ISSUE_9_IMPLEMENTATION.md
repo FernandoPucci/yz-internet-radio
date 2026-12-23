@@ -83,7 +83,7 @@ Elementos:
 6. Estado do botão: `AGUARDANDO`, `PRESSIONADO` e confirmação de reset.
 7. Rodapé com pinagem: `CLK GPIO 4 | DT GPIO 5 | SW GPIO 6`.
 
-Seguir o padrão visual já validado na TFT e o documento `docs/DISPLAY_FONT_STANDARD.md`. Priorizar legibilidade e contraste. Não criar uma UI definitiva do produto: esta é somente uma tela de diagnóstico.
+Seguir o padrão visual já validado na TFT e o documento `docs/display/DISPLAY_FONT_STANDARD.md`. Priorizar legibilidade e contraste. Não criar uma UI definitiva do produto: esta é somente uma tela de diagnóstico.
 
 ### 4.2 Comportamento do contador
 
@@ -270,7 +270,7 @@ A issue somente poderá ser considerada concluída quando:
 - botão zerar o contador com debounce;
 - feedback visual estiver correto na TFT;
 - testes de estabilidade forem executados;
-- documentação e `docs/GPIO_MAP.md` forem atualizados com o resultado real.
+- documentação e `docs/hardware/GPIO_MAP.md` forem atualizados com o resultado real.
 
 Não fechar a Issue #9 automaticamente ao terminar a implementação. Apresentar evidências/resultados e aguardar validação do usuário em bancada.
 
@@ -318,9 +318,9 @@ O encerramento formal da Issue #9 ainda deve aguardar a revisão dos logs e, se 
 ## 12. Referências do projeto
 
 - [Issue #9 — Encoder](https://github.com/FernandoPucci/yz-internet-radio/issues/9)
-- [Mapa centralizado de GPIOs](GPIO_MAP.md)
-- [Bring-up e implementação TFT](../hardware-tests/esp32s3-tft/)
-- [Padrão de fontes do display](DISPLAY_FONT_STANDARD.md)
+- [Mapa centralizado de GPIOs](../../hardware/GPIO_MAP.md)
+- [Bring-up e implementação TFT](../../../hardware-tests/esp32s3-tft)
+- [Padrão de fontes do display](../../display/DISPLAY_FONT_STANDARD.md)
 - [ESP-IDF GPIO documentation](https://docs.espressif.com/projects/esp-idf/en/v5.5.7/esp32s3/api-reference/peripherals/gpio.html)
 - [ESP-IDF FreeRTOS documentation](https://docs.espressif.com/projects/esp-idf/en/v5.5.7/esp32s3/api-reference/system/freertos_idf.html)
 - [LVGL 9 documentation](https://docs.lvgl.io/9.0/)
