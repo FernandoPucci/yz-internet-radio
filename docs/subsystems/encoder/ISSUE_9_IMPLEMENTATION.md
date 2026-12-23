@@ -83,7 +83,7 @@ Elementos:
 6. Estado do botão: `AGUARDANDO`, `PRESSIONADO` e confirmação de reset.
 7. Rodapé com pinagem: `CLK GPIO 4 | DT GPIO 5 | SW GPIO 6`.
 
-Seguir o padrão visual já validado na TFT e o documento `docs/DISPLAY_FONT_STANDARD.md`. Priorizar legibilidade e contraste. Não criar uma UI definitiva do produto: esta é somente uma tela de diagnóstico.
+Seguir o padrão visual já validado na TFT e o documento `docs/display/DISPLAY_FONT_STANDARD.md`. Priorizar legibilidade e contraste. Não criar uma UI definitiva do produto: esta é somente uma tela de diagnóstico.
 
 ### 4.2 Comportamento do contador
 
@@ -270,7 +270,7 @@ A issue somente poderá ser considerada concluída quando:
 - botão zerar o contador com debounce;
 - feedback visual estiver correto na TFT;
 - testes de estabilidade forem executados;
-- documentação e `docs/GPIO_MAP.md` forem atualizados com o resultado real.
+- documentação e `docs/hardware/GPIO_MAP.md` forem atualizados com o resultado real.
 
 Não fechar a Issue #9 automaticamente ao terminar a implementação. Apresentar evidências/resultados e aguardar validação do usuário em bancada.
 
