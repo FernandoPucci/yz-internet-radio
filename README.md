@@ -144,7 +144,7 @@ O inventário, os procedimentos e os links para cada aplicação de teste estão
 - **Display/UI:** [SDD Display](docs/subsystems/display/SDD.md) — TFT ILI9341, SPI, Boot Splash e LVGL; validado isoladamente.
 - **Encoder:** [SDD Encoder](docs/subsystems/encoder/SDD.md) — primeiro HW-040, quadratura, detents, botão e eventos; validado isoladamente.
 - **Wi-Fi:** WiFiService — conexão, reconexão e abstração de conectividade; pendente de validação.
-- **Áudio:** AudioEngine, StreamTransport, AudioDecoder e AudioOutput/I²S; PCM5102A e pipeline pendentes de validação.
+- **Áudio:** AudioEngine, StreamTransport, AudioDecoder e AudioOutput/I²S; caminho I²S/PCM5102A validado na montagem documentada e reprodução do stream de referência confirmada. Estabilidade prolongada e caracterização de desempenho/memória continuam pendentes.
 - **BME280:** driver e SensorManager para temperatura, umidade e pressão; interface/pinagem e validação pendentes.
 - **ConfigManager:** Issue #2 validada em hardware, com persistência NVS dedicada, snapshots versionados, recuperação após reabertura, oito perfis e teste de capacidade; proteção criptográfica de produção pendente.
 - **StationManager e WebAdmin:** serviços futuros que seguem as mesmas fronteiras e não acessam diretamente a UI.
@@ -387,7 +387,7 @@ O projeto diferencia hardware e software validados, decisões aprovadas e itens 
 - Display: TFT ILI9341 2,8", SPI, resolução física 240 × 320 e UI landscape 320 × 240.
 - Pinagem TFT validada: GPIO 8–12, conforme [GPIO_MAP.md](docs/GPIO_MAP.md).
 - Encoder HW-040 #1 validado: CLK GPIO 4, DT GPIO 5 e SW GPIO 6.
-- DAC selecionado: PCM5102A por I²S; validação física ainda pendente.
+- DAC PCM5102A por I²S: caminho físico validado na montagem documentada; reprodução do stream de referência confirmada. A validação de estabilidade prolongada e desempenho sob carga simultânea continua pendente.
 - Bluetooth: transmissor externo conectado à saída analógica do DAC.
 - Produto Internet-only, sem SI4732.
 - Desenvolvimento incremental, com validação dos subsistemas em bancada antes da PCB.
@@ -395,8 +395,7 @@ O projeto diferencia hardware e software validados, decisões aprovadas e itens 
 ### Pendências técnicas
 
 - Validar Wi-Fi e conectividade no hardware integrado.
-- Definir e validar GPIOs e sinais I²S do PCM5102A.
-- Validar DAC, saída analógica e pipeline de áudio.
+- Ampliar a validação de estabilidade do pipeline de áudio sob carga e caracterizar a saída analógica; consultar o SDD de áudio para os limites já observados e pendências de medição.
 - Selecionar decoder, codecs, buffers e estratégia de streaming.
 - Definir interface/GPIOs e validar BME280.
 - Definir proteção criptográfica de credenciais para produção, painel Web e autenticação.
