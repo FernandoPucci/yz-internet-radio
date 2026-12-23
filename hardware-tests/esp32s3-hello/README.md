@@ -106,3 +106,10 @@ Este é um projeto autônomo de diagnóstico básico. Não compartilha component
 com `firmware/` e não representa uma etapa funcional do produto. Para testes
 de subsistemas específicos, consulte o
 [ inventário central de Hardware Tests](../README.md).
+
+## Referências do projeto
+
+- [Inventário central de Hardware Tests](../README.md) — posição deste smoke test no conjunto de testes.
+- [README do YZ INTERNET RÁDIO](../../README.md) — visão geral e comandos do firmware integrado.
+- [SDD geral da arquitetura](../../docs/architecture/SDD.md) — arquitetura do produto; este smoke test permanece independente e não valida seus subsistemas.
+- [ESP-IDF v5.5.7 — FreeRTOS](https://docs.espressif.com/projects/esp-idf/en/v5.5.7/esp32s3/api-reference/system/freertos_idf.html).
