@@ -52,3 +52,10 @@ O teste deve ser executado em uma placa de bancada dedicada. Se for necessário
 recomeçar com NVS vazia, apagar explicitamente a partição `config` usando o
 procedimento de manutenção documentado; não transformar esse apagamento em
 comportamento normal do ConfigManager.
+
+## Referências do projeto
+
+- [SDD do ConfigManager](../../docs/subsystems/config-manager/SDD.md) — contrato, formato persistido, recuperação e limites.
+- [Issue #2 — ConfigManager](https://github.com/FernandoPucci/yz-internet-radio/issues/2).
+- [Mapa de GPIOs](../../docs/GPIO_MAP.md) — referência central de atribuições de hardware (este teste não atribui GPIOs).
+- [ESP-IDF v5.5.7 — NVS](https://docs.espressif.com/projects/esp-idf/en/v5.5.7/esp32s3/api-reference/storage/nvs_flash.html).
