@@ -325,9 +325,9 @@ este SDD.
 
 ## 13. Referências
 
-- [Mapa de GPIOs](../../GPIO_MAP.md)
-- [Padrão de fontes da TFT](../../DISPLAY_FONT_STANDARD.md)
-- [Especificação da Issue #9](../../OPENCODE_ISSUE_9_ENCODER_IMPLEMENTATION.md)
+- [Mapa de GPIOs](../../hardware/GPIO_MAP.md)
+- [Padrão de fontes da TFT](../../display/DISPLAY_FONT_STANDARD.md)
+- [Especificação da Issue #9](ISSUE_9_IMPLEMENTATION.md)
 - [Hardware test do encoder](../../../hardware-tests/esp32s3-encoder/)
 - [Projeto TFT reutilizado](../../../hardware-tests/esp32s3-tft/)
 

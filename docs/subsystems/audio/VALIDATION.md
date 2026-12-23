@@ -93,3 +93,13 @@ não fornece essa medição diretamente nesta implementação.
 - não conectar o KZ EDX Pro sem confirmar que a P2 suporta carga de 24 Ω;
 - sem osciloscópio/analisador lógico, não medir frequência real, integridade,
   jitter, ruído, THD ou resposta analógica.
+
+## Referências e rastreabilidade
+
+- [Issue #5 — I²S / PCM5102A](https://github.com/FernandoPucci/yz-internet-radio/issues/5).
+- [SDD do subsistema de áudio](SDD.md).
+- [Implementação e validação da Issue #4 — Internet streaming](ISSUE_4_IMPLEMENTATION.md).
+- [Mapa de GPIOs](../../hardware/GPIO_MAP.md).
+- [Hardware test do display e plataforma ESP32-S3](../../../hardware-tests/README.md) — índice central dos testes de bancada.
+- [ESP-IDF v5.5.7 — I²S peripheral API](https://docs.espressif.com/projects/esp-idf/en/v5.5.7/esp32s3/api-reference/peripherals/i2s.html).
+- [Texas Instruments — PCM5102A](https://www.ti.com/product/PCM5102A).

@@ -20,10 +20,10 @@ Um projeto DIY de áudio conectado, com reprodução de streams pela Internet, i
 <!-- FIRMWARE_VERSION_START -->
 ## Versão atual do firmware
 
-`5e4ea59-20261222-193940000`
+`3b88ef5-20261223-133554000`
 
-- **Commit:** `5e4ea59`
-- **Build:** `2026-12-22 19:39:40.000 UTC`
+- **Commit:** `3b88ef5`
+- **Build:** `2026-12-23 13:35:54.000 UTC`
 
 Última versão oficial gerada para a branch principal. O identificador
 corresponde ao commit de origem usado para compilar o firmware; uma atualização
@@ -145,10 +145,11 @@ O inventário, os procedimentos e os links para cada aplicação de teste estão
 - **Encoder:** [SDD Encoder](docs/subsystems/encoder/SDD.md) — primeiro HW-040, quadratura, detents, botão e eventos; validado isoladamente.
 - **Wi-Fi:** WiFiService — conexão, reconexão e abstração de conectividade; pendente de validação.
 - **Áudio:** AudioEngine, StreamTransport, AudioDecoder e AudioOutput/I²S;
-  pipeline de streaming implementado, com reprodução física do stream de
-  referência e PCM5102A confirmados pelo usuário. Variantes de transporte
-  (redirect, chunked, ICY e falhas injetadas) ainda requerem evidência
-  individualizada.
+  pipeline de streaming implementado, caminho I²S/PCM5102A validado na
+  montagem documentada e reprodução do stream de referência confirmada pelo
+  usuário. Variantes de transporte (redirect, chunked, ICY e falhas
+  injetadas), estabilidade prolongada e caracterização de desempenho/memória
+  ainda requerem evidência individualizada.
 - **BME280:** driver e SensorManager para temperatura, umidade e pressão; interface/pinagem e validação pendentes.
 - **ConfigManager:** Issue #2 validada em hardware, com persistência NVS dedicada, snapshots versionados, recuperação após reabertura, oito perfis e teste de capacidade; proteção criptográfica de produção pendente.
 - **StationManager e WebAdmin:** serviços futuros que seguem as mesmas fronteiras e não acessam diretamente a UI.
@@ -324,13 +325,13 @@ Os avisos de regeneração do Component Manager/Kconfig descritos acima
 apareceram durante a primeira configuração e não impediram os builds.
 
 Documentos de pesquisa que permanecem como referência:
-- [Avaliação documental Arduino-ESP32 × ESP-IDF](docs/FRAMEWORK_EVALUATION.md)
-- [Matriz comparativa](docs/FRAMEWORK_COMPARISON_MATRIX.md)
-- [Plano de PoC](docs/FRAMEWORK_POC_PLAN.md)
+- [Avaliação documental Arduino-ESP32 × ESP-IDF](docs/research/framework/FRAMEWORK_EVALUATION.md)
+- [Matriz comparativa](docs/research/framework/FRAMEWORK_COMPARISON_MATRIX.md)
+- [Plano de PoC](docs/research/framework/FRAMEWORK_POC_PLAN.md)
 
 ## Arquitetura de Web Radio
 
-A arquitetura de descoberta e reprodução está sendo detalhada em **[docs/WEB_RADIO_ARCHITECTURE.md](docs/WEB_RADIO_ARCHITECTURE.md)**. O documento propõe múltiplas fontes de estações (Radio Browser, SHOUTcast, Icecast, listas M3U/PLS/XSPF e URLs personalizadas), separação entre `StationManager` e `AudioEngine`, tratamento de HTTP/ICY, buffers independentes, diagnóstico e validação da saída I²S com o PCM5102A.
+A arquitetura de descoberta e reprodução está sendo detalhada em **[Arquitetura de Web Radio](docs/architecture/WEB_RADIO_ARCHITECTURE.md)**. O documento propõe múltiplas fontes de estações (Radio Browser, SHOUTcast, Icecast, listas M3U/PLS/XSPF e URLs personalizadas), separação entre `StationManager` e `AudioEngine`, tratamento de HTTP/ICY, buffers independentes, diagnóstico e validação da saída I²S com o PCM5102A.
 
 ## Biblioteca de emissoras
 
@@ -354,6 +355,10 @@ O painel administrativo deverá permitir:
 - Não utilizar MD5 ou SHA-256 simples para armazenar senhas.
 - **Não haverá API REST pública nesta primeira versão.**
 
+## Documentação técnica
+
+O índice de documentos está em **[docs/README.md](docs/README.md)**. O inventário de hardware, software, bibliotecas, protocolos, técnicas e ferramentas está em **[inventário tecnológico](docs/reference/TECHNOLOGY_INVENTORY.md)**; ele diferencia tecnologias adotadas, implementadas, validadas e planejadas e aponta para os SDDs e procedimentos correspondentes.
+
 ## Arquitetura e documentação
 
 A arquitetura geral do produto está consolidada no **[SDD — Arquitetura geral](docs/architecture/SDD.md)**. O SDD geral organiza responsabilidades, interfaces, fluxos, decisões e pendências, sem substituir os documentos específicos de cada subsistema.
@@ -363,7 +368,7 @@ A arquitetura geral do produto está consolidada no **[SDD — Arquitetura geral
 - [SDD — Display TFT](docs/subsystems/display/SDD.md): ILI9341, SPI, Boot Splash, LVGL e interface validada.
 - [SDD — Encoder HW-040](docs/subsystems/encoder/SDD.md): quadratura, detents, botão, debounce e eventos.
 - [SDD — ConfigManager](docs/subsystems/config-manager/SDD.md): modelo, persistência NVS, snapshots, migração e segurança.
-- [Mapa centralizado de GPIOs](docs/GPIO_MAP.md).
+- [Mapa centralizado de GPIOs](docs/hardware/GPIO_MAP.md).
 
 ### Plataforma de firmware
 
@@ -372,9 +377,13 @@ A decisão foi formalizada no [ADR 0001 — ESP-IDF como framework principal](do
 ESP-IDF é a plataforma principal. A integração híbrida com Arduino-ESP32 como componente do ESP-IDF poderá ser avaliada quando houver necessidade técnica concreta; não é requisito nem baseline atual.
 
 Documentos de pesquisa que permanecem como referência:
-- [Avaliação documental Arduino-ESP32 × ESP-IDF](docs/FRAMEWORK_EVALUATION.md)
-- [Matriz comparativa](docs/FRAMEWORK_COMPARISON_MATRIX.md)
-- [Plano de PoC](docs/FRAMEWORK_POC_PLAN.md)
+- [Avaliação documental Arduino-ESP32 × ESP-IDF](docs/research/framework/FRAMEWORK_EVALUATION.md)
+- [Matriz comparativa](docs/research/framework/FRAMEWORK_COMPARISON_MATRIX.md)
+- [Plano de PoC](docs/research/framework/FRAMEWORK_POC_PLAN.md)
+
+## Inventário tecnológico
+
+O projeto mantém um **[Inventário Tecnológico](docs/reference/TECHNOLOGY_INVENTORY.md)** com o levantamento organizado de hardware, componentes, plataforma de firmware, bibliotecas, protocolos, ferramentas e referências técnicas utilizadas ou avaliadas no YZ INTERNET RÁDIO. O documento identifica o estado de maturidade de cada tecnologia — validada, implementada, decidida, proposta ou pendente — e aponta para as especificações e evidências relacionadas. Consulte também o [índice completo da documentação](docs/README.md) para acessar os SDDs, ADRs, mapas de hardware e documentos de pesquisa.
 
 ## Decisões técnicas e validação
 
@@ -385,9 +394,9 @@ O projeto diferencia hardware e software validados, decisões aprovadas e itens 
 - MCU: ESP32-S3-WROOM-1 N16R8, 16 MB Flash e 8 MB PSRAM.
 - Framework principal: ESP-IDF; versão 5.5.7 comprovada nos hardware tests.
 - Display: TFT ILI9341 2,8", SPI, resolução física 240 × 320 e UI landscape 320 × 240.
-- Pinagem TFT validada: GPIO 8–12, conforme [GPIO_MAP.md](docs/GPIO_MAP.md).
+- Pinagem TFT validada: GPIO 8–12, conforme [GPIO_MAP.md](docs/hardware/GPIO_MAP.md).
 - Encoder HW-040 #1 validado: CLK GPIO 4, DT GPIO 5 e SW GPIO 6.
-- DAC selecionado: PCM5102A por I²S; validação física ainda pendente.
+- DAC PCM5102A por I²S: caminho físico validado na montagem documentada; reprodução do stream de referência confirmada. A validação de estabilidade prolongada e desempenho sob carga simultânea continua pendente.
 - Bluetooth: transmissor externo conectado à saída analógica do DAC.
 - Produto Internet-only, sem SI4732.
 - Desenvolvimento incremental, com validação dos subsistemas em bancada antes da PCB.
@@ -395,8 +404,7 @@ O projeto diferencia hardware e software validados, decisões aprovadas e itens 
 ### Pendências técnicas
 
 - Validar Wi-Fi e conectividade no hardware integrado.
-- Definir e validar GPIOs e sinais I²S do PCM5102A.
-- Validar DAC, saída analógica e pipeline de áudio.
+- Ampliar a validação de estabilidade do pipeline de áudio sob carga e caracterizar a saída analógica; consultar o SDD de áudio para os limites já observados e pendências de medição.
 - Selecionar decoder, codecs, buffers e estratégia de streaming.
 - Definir interface/GPIOs e validar BME280.
 - Definir proteção criptográfica de credenciais para produção, painel Web e autenticação.

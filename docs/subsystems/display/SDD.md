@@ -145,7 +145,7 @@ confirmá-las:
 - [Exemplo SPI LCD do ESP-IDF](https://github.com/espressif/esp-idf/tree/master/examples/peripherals/lcd/spi_lcd_touch)
 - [Referência pública que relata ILI9341/ST7789 para a inscrição V1.2](https://note.com/tomoac/n/ne5e67a8a5e9)
 - [Discussão pública sobre a ausência de documentação única para a PCB V1.2](https://forum.arduino.cc/t/solved-cabling-a-2-8-tft-spi-240x320-v1-2-display-to-an-arduino-mega-or-uno/1176294)
-- [Padrão de fontes do display TFT](../../DISPLAY_FONT_STANDARD.md)
+- [Padrão de fontes do display TFT](../../display/DISPLAY_FONT_STANDARD.md)
 
 ### 4.3 Pendente
 

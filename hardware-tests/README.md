@@ -54,7 +54,7 @@ evidência correspondente.
 - O utilitário Wi-Fi Profile Maintenance deve preservar a partição `config`
   e nunca pode ser gravado com apagamento de Flash.
 - Não conecte periféricos a GPIOs por suposição. Consulte
-  [`docs/GPIO_MAP.md`](../docs/GPIO_MAP.md) e o README do teste.
+  [`docs/GPIO_MAP.md`](../docs/hardware/GPIO_MAP.md) e o README do teste.
 - Não trate um firmware de teste isolado como firmware de produção.
 
 ## 2. Inventário
@@ -178,7 +178,7 @@ Situação dos subsistemas relacionados:
 
 - [README principal do projeto](../README.md)
 - [SDD geral da arquitetura](../docs/architecture/SDD.md)
-- [Mapa centralizado de GPIOs](../docs/GPIO_MAP.md)
+- [Mapa centralizado de GPIOs](../docs/hardware/GPIO_MAP.md)
 - [SDD Display](../docs/subsystems/display/SDD.md)
 - [SDD Encoder](../docs/subsystems/encoder/SDD.md)
 - [SDD ConfigManager](../docs/subsystems/config-manager/SDD.md)

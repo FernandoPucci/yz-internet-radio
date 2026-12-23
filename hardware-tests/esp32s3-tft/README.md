@@ -51,7 +51,7 @@ O teste não implementa Wi-Fi, streaming, AudioEngine ou reprodução de áudio.
 | SCLK | 12 |
 
 A pinagem está registrada como validada em
-[`docs/GPIO_MAP.md`](../../docs/GPIO_MAP.md). Isso representa o exemplar e
+[`docs/GPIO_MAP.md`](../../docs/hardware/GPIO_MAP.md). Isso representa o exemplar e
 a montagem usados nos testes. Antes de consolidar uma PCB, confira o pinout
 do módulo ESP32-S3 e o esquemático da placa definitiva.
 
@@ -146,5 +146,5 @@ para avaliar Wi-Fi, streaming ou áudio.
 A especificação do subsistema está em
 [`docs/subsystems/display/SDD.md`](../../docs/subsystems/display/SDD.md);
 a atribuição de sinais está em
-[`docs/GPIO_MAP.md`](../../docs/GPIO_MAP.md). O inventário de todos os
+[`docs/GPIO_MAP.md`](../../docs/hardware/GPIO_MAP.md). O inventário de todos os
 projetos de teste está em [`hardware-tests/README.md`](../README.md).
