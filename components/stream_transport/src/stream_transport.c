@@ -858,6 +858,12 @@ static esp_err_t open_client(stream_transport_t *transport)
         }
 
         const int status = esp_http_client_get_status_code(transport->client);
+        if (xSemaphoreTake(transport->state_mutex, pdMS_TO_TICKS(100)) !=
+            pdTRUE) {
+            return ESP_ERR_TIMEOUT;
+        }
+        transport->snapshot.http_status = status;
+        xSemaphoreGive(transport->state_mutex);
         if (status >= 300 && status < 400) {
             if (redirect >= transport->config.max_redirects) {
                 ESP_LOGE(
@@ -921,12 +927,6 @@ static esp_err_t open_client(stream_transport_t *transport)
         if (timeout_err != ESP_OK) {
             return timeout_err;
         }
-        if (xSemaphoreTake(transport->state_mutex, pdMS_TO_TICKS(100)) !=
-            pdTRUE) {
-            return ESP_ERR_TIMEOUT;
-        }
-        transport->snapshot.http_status = status;
-        xSemaphoreGive(transport->state_mutex);
         break;
     }
 
