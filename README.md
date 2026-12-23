@@ -376,6 +376,10 @@ Documentos de pesquisa que permanecem como referência:
 - [Matriz comparativa](docs/research/framework/FRAMEWORK_COMPARISON_MATRIX.md)
 - [Plano de PoC](docs/research/framework/FRAMEWORK_POC_PLAN.md)
 
+## Inventário tecnológico
+
+O projeto mantém um **[Inventário Tecnológico](docs/reference/TECHNOLOGY_INVENTORY.md)** com o levantamento organizado de hardware, componentes, plataforma de firmware, bibliotecas, protocolos, ferramentas e referências técnicas utilizadas ou avaliadas no YZ INTERNET RÁDIO. O documento identifica o estado de maturidade de cada tecnologia — validada, implementada, decidida, proposta ou pendente — e aponta para as especificações e evidências relacionadas. Consulte também o [índice completo da documentação](docs/README.md) para acessar os SDDs, ADRs, mapas de hardware e documentos de pesquisa.
+
 ## Decisões técnicas e validação
 
 O projeto diferencia hardware e software validados, decisões aprovadas e itens ainda pendentes.
