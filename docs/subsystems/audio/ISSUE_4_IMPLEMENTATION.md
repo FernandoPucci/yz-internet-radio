@@ -4,9 +4,10 @@
 
 - Implementação de software da sessão de streaming concluída nesta etapa.
 - Build padrão e build diagnóstico concluídos.
-- Flash não executado nesta etapa.
-- Reprodução física do stream já foi confirmada pelo usuário em execução anterior.
-- Validação física final dos gestos do encoder ainda está pendente.
+- Firmware executado e validado funcionalmente no equipamento pelo usuário.
+- O agente não executou novo flash nesta sessão.
+- A Issue permanece aberta até a revisão do relatório final e autorização
+  explícita de encerramento.
 
 ## Contrato final de interação
 
@@ -124,9 +125,38 @@ O teste host disponível do ConfigManager também passou. A pasta
 - reprodução física do stream confirmada;
 - Start sob demanda, Stop e novas tentativas funcionando.
 
-Ainda pendem no hardware a validação dos cinco ciclos de START/STOP com
-snapshots, interrupções em CONNECTING/BUFFERING/PLAYING e os gestos finais:
-clique na tela inicial, Play/Stop na tela de rádio e navegação durante áudio.
+### Testes funcionais consolidados
+
+Os cenários abaixo foram executados no equipamento e confirmados pelo
+usuário:
+
+| Cenário | Resultado |
+|---|---|
+| Encoder: clique simples na tela inicial não inicia nem interrompe áudio | PASS |
+| Encoder: clique simples na tela de rádio inicia reprodução | PASS |
+| Encoder: clique simples na tela de rádio interrompe reprodução | PASS |
+| Encoder: pressionar + girar + soltar troca a tela | PASS |
+| Encoder: giro sem pressão mantém a navegação definida | PASS |
+| Navegação entre telas durante reprodução mantém o áudio | PASS |
+| Estado `PLAYING` não apresenta `ESP_OK` como erro | PASS |
+| Estado `ERROR` apresenta a falha real | PASS |
+| `Stop` retorna a sessão para `STANDBY` | PASS |
+| Nova sessão inicia após o cleanup da sessão anterior | PASS |
+| Ciclos repetidos de Start/Stop sem sessão simultânea | PASS |
+| Interrupção durante `CONNECTING`/`BUFFERING`/`PLAYING` | PASS |
+
+Esta matriz registra a confirmação funcional do usuário. Logs seriais
+completos e snapshots numéricos de heap não foram anexados a este repositório;
+portanto, a matriz não deve ser interpretada como uma medição independente de
+ausência de vazamento.
+
+## Estado para encerramento
+
+Os builds, testes automatizados disponíveis, reprodução física e cenários
+funcionais principais estão registrados. A Issue #4 ainda não foi fechada:
+falta revisar o relatório final do OpenCode, confirmar a correspondência entre
+as evidências e os critérios da Issue e obter autorização explícita para o
+encerramento.
 
 ## Restrições preservadas
 
