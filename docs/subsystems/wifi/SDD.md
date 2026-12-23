@@ -529,3 +529,12 @@ dependências e compilação do componente. Os testes host específicos do
 WiFiService continuam inexistentes; a regressão host disponível é a do
 ConfigManager.
 *** End of File
+
+## Referências e rastreabilidade
+
+- [Issue #3 — WiFiService](https://github.com/FernandoPucci/yz-internet-radio/issues/3).
+- [Plano e evidências do Gate 3](GATE_3_PLAN.md).
+- [Evidência de desconexão Station e regressão de build](evidence/G3-DISCONNECT-2026-12-21-build.md).
+- [Inventário central de Hardware Tests](../../../hardware-tests/README.md).
+- [SDD geral da arquitetura](../../architecture/SDD.md).
+- [ESP-IDF v5.5.7 — Wi-Fi API](https://docs.espressif.com/projects/esp-idf/en/v5.5.7/esp32s3/api-reference/network/esp_wifi.html).
