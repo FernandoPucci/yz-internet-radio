@@ -2,9 +2,11 @@
 
 - **Status:** VALIDATED para o caminho físico de diagnóstico I²S → PCM5102A e
   reprodução Internet/AAC confirmada fisicamente pelo usuário. A validação
-  final dos gestos da UI e dos ciclos repetidos de lifecycle ainda está
-  pendente. O handshake HTTPS é separado da criação do pipeline de áudio para
-  reduzir o pico de heap interno durante a validação X.509.
+  funcional dos gestos da UI e dos ciclos repetidos de lifecycle foi confirmada
+  pelo usuário. Evidências individualizadas de variantes HTTP/ICY, falhas de
+  transporte e apresentação de codec/bitrate ainda estão pendentes. O
+  handshake HTTPS é separado da criação do pipeline de áudio para reduzir o
+  pico de heap interno durante a validação X.509.
 - **Issue:** [#5 — Integrar saída I²S do ESP32-S3 ao DAC PCM5102A](https://github.com/FernandoPucci/yz-internet-radio/issues/5)
 - **Framework:** ESP-IDF 5.5.7
 - **Componente:** `components/audio_output_i2s`
@@ -179,8 +181,9 @@ acessado diretamente pela task de áudio.
 - `stream_transport`, `audio_decoder` e `audio_engine` estão integrados no
   firmware padrão, e a reprodução física do stream de referência já foi
   confirmada pelo usuário.
-- A validação física dos ciclos START/STOP, da estabilidade de memória e dos
-  gestos finais ainda depende de nova execução no hardware; os snapshots
-  necessários estão instrumentados no firmware.
+- Os ciclos START/STOP e os gestos finais foram confirmados pelo usuário no
+  hardware. A estabilidade de memória ainda requer snapshots numéricos
+  repetidos, e os critérios específicos de transporte permanecem pendentes de
+  evidência individualizada.
 - O modo diagnóstico deve continuar sendo validado separadamente; ele não
   inicializa Wi-Fi nem o `AudioEngine`.

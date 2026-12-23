@@ -4,7 +4,7 @@
 
 - Implementação de software da sessão de streaming concluída nesta etapa.
 - Build padrão e build diagnóstico concluídos.
-- Firmware executado e validado funcionalmente no equipamento pelo usuário.
+- Flash físico e execução do firmware foram realizados pelo usuário.
 - O agente não executou novo flash nesta sessão.
 - A Issue permanece aberta até a revisão do relatório final e autorização
   explícita de encerramento.
@@ -110,7 +110,9 @@ idf.py -B /tmp/opencode/yz-internet-radio-build-diagnostic build
 git diff --check
 ```
 
-Ambos os builds concluíram com sucesso. Nenhum flash foi executado.
+Ambos os builds concluíram com sucesso. Nenhum flash foi executado pelo
+agente nesta rodada; a execução física registrada abaixo foi realizada pelo
+usuário.
 
 O teste host disponível do ConfigManager também passou. A pasta
 `firmware/build-diagnostic/` existente foi preservada e não foi utilizada.
@@ -150,13 +152,35 @@ completos e snapshots numéricos de heap não foram anexados a este repositório
 portanto, a matriz não deve ser interpretada como uma medição independente de
 ausência de vazamento.
 
+## Critérios de transporte e evidências individualizadas
+
+A reprodução física do stream de referência não comprova, isoladamente, cada
+variante de protocolo. Os seguintes critérios permanecem pendentes de
+execução documentada:
+
+| Critério | Status | Evidência atual |
+|---|---|---|
+| Redirecionamento HTTP | PENDENTE | Não há log/teste individual arquivado |
+| Transferência `chunked` | PENDENTE | Não há log/teste individual arquivado |
+| ICY metadata | PENDENTE | Não há stream ICY e log de parsing arquivados |
+| Stream sem ICY | PENDENTE | Não há evidência comparativa individual arquivada |
+| Timeout de transporte | PENDENTE | Não há injeção de timeout/log arquivado |
+| Erro HTTP | PENDENTE | Não há resposta HTTP de erro/log arquivado |
+| Erro DNS | PENDENTE | Não há falha DNS controlada/log arquivado |
+| Codec apresentado na UI | PENDENTE | AAC/AAC+ foi reproduzido, mas a apresentação individual não foi registrada |
+| Bitrate apresentado na UI | PENDENTE | Não há valor/log de bitrate apresentado arquivado |
+
+O código contém suporte de implementação para parte desses caminhos, mas a
+existência do código não é tratada como evidência de aceitação.
+
 ## Estado para encerramento
 
 Os builds, testes automatizados disponíveis, reprodução física e cenários
-funcionais principais estão registrados. A Issue #4 ainda não foi fechada:
-falta revisar o relatório final do OpenCode, confirmar a correspondência entre
-as evidências e os critérios da Issue e obter autorização explícita para o
-encerramento.
+funcionais principais estão registrados. Os critérios de transporte listados
+acima continuam desmarcados. A Issue #4 ainda não foi fechada: falta executar
+ou anexar as evidências individualizadas, revisar o relatório final do
+OpenCode, atualizar a branch com a `master` e obter autorização explícita
+para o encerramento.
 
 ## Restrições preservadas
 
