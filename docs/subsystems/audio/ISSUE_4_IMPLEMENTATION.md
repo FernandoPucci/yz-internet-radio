@@ -198,5 +198,5 @@ para o encerramento.
 - [Registro de validação do I²S/PCM5102A — Issue #5](VALIDATION.md).
 - [Avaliação das bibliotecas de transporte e decoder](LIBRARY_EVALUATION.md).
 - [SDD geral da arquitetura](../../architecture/SDD.md).
-- [Mapa de GPIOs](../../GPIO_MAP.md).
+- [Mapa de GPIOs](../../hardware/GPIO_MAP.md).
 - [ESP Audio Codec 2.2.1 — Espressif Component Registry](https://components.espressif.com/components/espressif/esp_audio_codec/versions/2.2.1).
