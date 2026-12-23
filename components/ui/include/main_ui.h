@@ -46,9 +46,13 @@ typedef struct {
 
 typedef enum {
     UI_AUDIO_STATE_UNAVAILABLE = 0,
+    UI_AUDIO_STATE_STANDBY,
     UI_AUDIO_STATE_INITIALIZING,
+    UI_AUDIO_STATE_CONNECTING,
+    UI_AUDIO_STATE_BUFFERING,
     UI_AUDIO_STATE_READY,
     UI_AUDIO_STATE_RUNNING,
+    UI_AUDIO_STATE_STOPPING,
     UI_AUDIO_STATE_ERROR,
     UI_AUDIO_STATE_STOPPED,
 } ui_audio_state_t;
@@ -62,6 +66,7 @@ typedef enum {
 
 typedef struct {
     bool available;
+    bool diagnostic_mode;
     ui_audio_state_t state;
     ui_audio_pattern_t pattern;
     bool left_active;
@@ -89,6 +94,8 @@ typedef struct {
     uint32_t button_release_count;
     uint32_t button_click_count;
     uint32_t central_queue_overflow_count;
+    uint32_t navigation_gesture_count;
+    int32_t navigation_gesture_direction;
     ui_last_input_event_t last_event;
     bool button_pressed;
     ui_wifi_diagnostic_state_t wifi;
@@ -96,7 +103,10 @@ typedef struct {
 } ui_diagnostic_state_t;
 
 typedef enum {
-    UI_COMMAND_AUDIO_TEST_TOGGLE = 0,
+    UI_COMMAND_NONE = 0,
+    UI_COMMAND_AUDIO_TEST_TOGGLE,
+    UI_COMMAND_AUDIO_PLAY,
+    UI_COMMAND_AUDIO_STOP,
 } ui_command_t;
 
 typedef esp_err_t (*main_ui_diagnostic_provider_t)(

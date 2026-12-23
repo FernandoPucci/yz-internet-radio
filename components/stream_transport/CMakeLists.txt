@@ -1,0 +1,10 @@
+idf_component_register(
+    SRCS "src/stream_transport.c"
+    INCLUDE_DIRS "include"
+    REQUIRES
+        esp_common
+        esp_http_client
+        esp-tls
+        esp_timer
+        freertos
+)

@@ -9,6 +9,7 @@ idf_component_register(
     INCLUDE_DIRS "include"
     REQUIRES
         display_platform
+        esp_hw_support
         firmware_version
         esp_lvgl_port
         lvgl

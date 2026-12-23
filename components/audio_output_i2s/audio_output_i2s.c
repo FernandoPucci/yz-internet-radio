@@ -7,14 +7,22 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/semphr.h"
+#include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 
 #include <inttypes.h>
+#include <limits.h>
 #include <stdlib.h>
+#include <string.h>
 
 static const char *TAG = "audio_i2s";
 
 #define AUDIO_OUTPUT_I2S_TONE_AMPLITUDE 0x20000000
+#define AUDIO_OUTPUT_I2S_STREAM_CONTROL_CAPS \
+    (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+#define AUDIO_OUTPUT_I2S_STREAM_STORAGE_CAPS \
+    (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+#define AUDIO_OUTPUT_I2S_STREAM_STORAGE_OVERHEAD_BYTES 1U
 
 static const int16_t s_sine_quarter[65] = {
     0,     804,   1608,  2410,  3212,  4011,  4808,  5602,
@@ -30,8 +38,12 @@ static const int16_t s_sine_quarter[65] = {
 
 struct audio_output_i2s {
     audio_output_i2s_config_t config;
+    audio_output_i2s_pcm_format_config_t pcm_format;
     SemaphoreHandle_t state_mutex;
     SemaphoreHandle_t stopped;
+    StreamBufferHandle_t pcm_stream;
+    StaticStreamBuffer_t *pcm_stream_control;
+    uint8_t *pcm_stream_storage;
     TaskHandle_t task;
     i2s_chan_handle_t tx_channel;
     int32_t *pcm_buffer;
@@ -43,6 +55,7 @@ struct audio_output_i2s {
     uint32_t phase;
     uint32_t phase_increment;
     uint64_t started_at_us;
+    volatile uint32_t volume_q15;
 };
 
 static const char *pattern_name(audio_output_i2s_pattern_t pattern)
@@ -212,6 +225,189 @@ static void fill_pcm(
     }
 }
 
+static int32_t scale_sample(int32_t sample, uint32_t volume_q15)
+{
+    const int64_t scaled = ((int64_t)sample * volume_q15) / 32768LL;
+    if (scaled > INT32_MAX) {
+        return INT32_MAX;
+    }
+    if (scaled < INT32_MIN) {
+        return INT32_MIN;
+    }
+    return (int32_t)scaled;
+}
+
+static void apply_volume(
+    audio_output_i2s_t *output,
+    int32_t *samples,
+    size_t sample_count)
+{
+    const uint32_t volume_q15 = output->volume_q15;
+    if (volume_q15 == 32768U) {
+        return;
+    }
+
+    for (size_t index = 0; index < sample_count; ++index) {
+        samples[index] = scale_sample(samples[index], volume_q15);
+    }
+}
+
+static void record_external_write(
+    audio_output_i2s_t *output,
+    esp_err_t error,
+    size_t bytes_written,
+    size_t expected_bytes,
+    bool underflow)
+{
+    if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+        return;
+    }
+
+    ++output->snapshot.write_calls;
+    output->snapshot.frames_sent +=
+        bytes_written / AUDIO_OUTPUT_I2S_PCM_FRAME_BYTES;
+    output->snapshot.pcm_bytes_written += bytes_written;
+    if (underflow) {
+        ++output->snapshot.pcm_underflows;
+    }
+    if (error != ESP_OK || bytes_written != expected_bytes) {
+        ++output->snapshot.write_failures;
+        if (error == ESP_ERR_TIMEOUT) {
+            ++output->snapshot.write_timeouts;
+        }
+        output->snapshot.last_error =
+            error != ESP_OK ? error : ESP_ERR_INVALID_SIZE;
+    }
+    if (output->pcm_stream != NULL) {
+        output->snapshot.pcm_buffer_used_bytes =
+            xStreamBufferBytesAvailable(output->pcm_stream);
+    }
+    xSemaphoreGive(output->state_mutex);
+}
+
+static void record_external_buffer_level(audio_output_i2s_t *output)
+{
+    if (output->pcm_stream == NULL ||
+        xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+        return;
+    }
+    output->snapshot.pcm_buffer_used_bytes =
+        xStreamBufferBytesAvailable(output->pcm_stream);
+    xSemaphoreGive(output->state_mutex);
+}
+
+static void external_audio_task(void *context)
+{
+    audio_output_i2s_t *output = (audio_output_i2s_t *)context;
+    uint8_t pending[AUDIO_OUTPUT_I2S_PCM_FRAME_BYTES] = {0};
+    size_t pending_bytes = 0U;
+
+    ESP_LOGI(TAG, "external PCM audio task started");
+
+    while (output->running) {
+        size_t bytes = pending_bytes;
+        if (pending_bytes > 0U) {
+            memcpy(output->pcm_buffer, pending, pending_bytes);
+            pending_bytes = 0U;
+        }
+
+        if (bytes < output->pcm_buffer_bytes) {
+            const size_t received = xStreamBufferReceive(
+                output->pcm_stream,
+                ((uint8_t *)output->pcm_buffer) + bytes,
+                output->pcm_buffer_bytes - bytes,
+                pdMS_TO_TICKS(output->config.write_timeout_ms));
+            bytes += received;
+        }
+
+        if (!output->running) {
+            break;
+        }
+        if (bytes == 0U) {
+            memset(output->pcm_buffer, 0, output->pcm_buffer_bytes);
+            bytes = output->pcm_buffer_bytes;
+            apply_volume(
+                output,
+                output->pcm_buffer,
+                bytes / sizeof(output->pcm_buffer[0]));
+
+            size_t bytes_written = 0U;
+            const esp_err_t err = i2s_channel_write(
+                output->tx_channel,
+                output->pcm_buffer,
+                bytes,
+                &bytes_written,
+                output->config.write_timeout_ms);
+            record_external_write(
+                output,
+                err,
+                bytes_written,
+                bytes,
+                true);
+            if (err != ESP_OK || bytes_written != bytes) {
+                if (!output->running) {
+                    break;
+                }
+                set_error(output, err != ESP_OK ? err : ESP_ERR_INVALID_SIZE);
+                output->running = false;
+                break;
+            }
+            continue;
+        }
+
+        const size_t complete_bytes =
+            bytes - (bytes % AUDIO_OUTPUT_I2S_PCM_FRAME_BYTES);
+        const size_t incomplete_bytes = bytes - complete_bytes;
+        if (incomplete_bytes > 0U) {
+            memcpy(
+                pending,
+                ((uint8_t *)output->pcm_buffer) + complete_bytes,
+                incomplete_bytes);
+            pending_bytes = incomplete_bytes;
+        }
+
+        if (complete_bytes == 0U) {
+            continue;
+        }
+
+        apply_volume(
+            output,
+            output->pcm_buffer,
+            complete_bytes / sizeof(output->pcm_buffer[0]));
+
+        size_t bytes_written = 0U;
+        const esp_err_t err = i2s_channel_write(
+            output->tx_channel,
+            output->pcm_buffer,
+            complete_bytes,
+            &bytes_written,
+            output->config.write_timeout_ms);
+        record_external_write(
+            output,
+            err,
+            bytes_written,
+            complete_bytes,
+            false);
+        record_external_buffer_level(output);
+        if (err != ESP_OK || bytes_written != complete_bytes) {
+            if (!output->running) {
+                break;
+            }
+            set_error(output, err != ESP_OK ? err : ESP_ERR_INVALID_SIZE);
+            output->running = false;
+            break;
+        }
+    }
+
+    if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        update_runtime_locked(output);
+        xSemaphoreGive(output->state_mutex);
+    }
+    output->task = NULL;
+    xSemaphoreGive(output->stopped);
+    vTaskDelete(NULL);
+}
+
 static audio_output_i2s_pattern_t next_pattern(uint32_t *index)
 {
     static const audio_output_i2s_pattern_t sequence[] = {
@@ -350,6 +546,7 @@ void audio_output_i2s_config_default(audio_output_i2s_config_t *config)
     }
 
     *config = (audio_output_i2s_config_t) {
+        .mode = AUDIO_OUTPUT_I2S_MODE_DIAGNOSTIC,
         .bclk_gpio = GPIO_NUM_NC,
         .ws_gpio = GPIO_NUM_NC,
         .dout_gpio = GPIO_NUM_NC,
@@ -364,6 +561,7 @@ void audio_output_i2s_config_default(audio_output_i2s_config_t *config)
         .write_timeout_ms = AUDIO_OUTPUT_I2S_DEFAULT_WRITE_TIMEOUT_MS,
         .task_stack_size = AUDIO_OUTPUT_I2S_DEFAULT_TASK_STACK_SIZE,
         .task_priority = AUDIO_OUTPUT_I2S_DEFAULT_TASK_PRIORITY,
+        .external_pcm_buffer_bytes = 0U,
     };
 }
 
@@ -377,7 +575,9 @@ esp_err_t audio_output_i2s_create(
         TAG,
         "output or config is null");
     ESP_RETURN_ON_FALSE(
-        config->bclk_gpio >= 0 &&
+        (config->mode == AUDIO_OUTPUT_I2S_MODE_DIAGNOSTIC ||
+         config->mode == AUDIO_OUTPUT_I2S_MODE_EXTERNAL_PCM) &&
+            config->bclk_gpio >= 0 &&
             config->ws_gpio >= 0 &&
             config->dout_gpio >= 0 &&
             config->sample_rate_hz > 0U &&
@@ -390,29 +590,121 @@ esp_err_t audio_output_i2s_create(
             ((uint64_t)config->sample_rate_hz *
              config->stage_duration_ms) >= 1000U &&
             config->write_timeout_ms > 0U &&
-            config->task_stack_size > 0U,
+            config->task_stack_size > 0U &&
+            (config->mode == AUDIO_OUTPUT_I2S_MODE_DIAGNOSTIC ||
+             (config->external_pcm_buffer_bytes >=
+                   AUDIO_OUTPUT_I2S_PCM_FRAME_BYTES &&
+               config->external_pcm_buffer_bytes %
+                       AUDIO_OUTPUT_I2S_PCM_FRAME_BYTES ==
+                   0U &&
+               config->external_pcm_buffer_bytes < SIZE_MAX)),
         ESP_ERR_INVALID_ARG,
         TAG,
         "invalid I2S configuration");
 
     audio_output_i2s_t *created = calloc(1, sizeof(*created));
-    ESP_RETURN_ON_FALSE(
-        created != NULL,
-        ESP_ERR_NO_MEM,
-        TAG,
-        "output allocation failed");
+    if (created == NULL) {
+        ESP_LOGE(
+            TAG,
+            "create allocation failed: output structure requested=%zu bytes",
+            sizeof(*created));
+        return ESP_ERR_NO_MEM;
+    }
 
     created->config = *config;
+    created->pcm_format = (audio_output_i2s_pcm_format_config_t) {
+        .sample_rate_hz = config->sample_rate_hz,
+        .channels = 2U,
+        .sample_format = AUDIO_OUTPUT_I2S_PCM_FORMAT_S32_LE,
+        .bits_per_sample = config->data_bit_width,
+        .slot_bit_width = config->slot_bit_width,
+    };
     created->state_mutex = xSemaphoreCreateMutex();
     created->stopped = xSemaphoreCreateBinary();
+    if (config->mode == AUDIO_OUTPUT_I2S_MODE_EXTERNAL_PCM) {
+        const size_t stream_storage_bytes =
+            config->external_pcm_buffer_bytes +
+            AUDIO_OUTPUT_I2S_STREAM_STORAGE_OVERHEAD_BYTES;
+        created->pcm_stream_control = heap_caps_calloc(
+            1U,
+            sizeof(*created->pcm_stream_control),
+            AUDIO_OUTPUT_I2S_STREAM_CONTROL_CAPS);
+        created->pcm_stream_storage = heap_caps_malloc(
+            stream_storage_bytes,
+            AUDIO_OUTPUT_I2S_STREAM_STORAGE_CAPS);
+        if (created->pcm_stream_control == NULL) {
+            ESP_LOGE(
+                TAG,
+                "create allocation failed: PCM stream control requested=%zu "
+                "bytes caps=INTERNAL|8BIT",
+                sizeof(*created->pcm_stream_control));
+        }
+        if (created->pcm_stream_storage == NULL) {
+            ESP_LOGE(
+                TAG,
+                "create allocation failed: PCM stream storage requested=%zu "
+                "bytes caps=SPIRAM|8BIT",
+                stream_storage_bytes);
+        }
+        if (created->pcm_stream_control != NULL &&
+            created->pcm_stream_storage != NULL) {
+            created->pcm_stream = xStreamBufferCreateStatic(
+                stream_storage_bytes,
+                AUDIO_OUTPUT_I2S_PCM_FRAME_BYTES,
+                created->pcm_stream_storage,
+                created->pcm_stream_control);
+            if (created->pcm_stream == NULL) {
+                ESP_LOGE(
+                    TAG,
+                    "create failed: xStreamBufferCreateStatic returned NULL "
+                    "capacity=%zu storage=%zu",
+                    config->external_pcm_buffer_bytes,
+                    stream_storage_bytes);
+            }
+        }
+    }
     created->pcm_buffer_bytes =
         config->dma_frame_num * 2U * sizeof(created->pcm_buffer[0]);
     created->pcm_buffer = heap_caps_malloc(
         created->pcm_buffer_bytes,
         MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-    if (created->state_mutex == NULL ||
-        created->stopped == NULL ||
-        created->pcm_buffer == NULL) {
+    const bool state_mutex_failed = created->state_mutex == NULL;
+    const bool stopped_failed = created->stopped == NULL;
+    const bool pcm_buffer_failed = created->pcm_buffer == NULL;
+    const bool pcm_stream_failed =
+        config->mode == AUDIO_OUTPUT_I2S_MODE_EXTERNAL_PCM &&
+        created->pcm_stream == NULL;
+    if (state_mutex_failed) {
+        ESP_LOGE(
+            TAG,
+            "create allocation failed: state mutex");
+    }
+    if (stopped_failed) {
+        ESP_LOGE(
+            TAG,
+            "create allocation failed: stopped semaphore");
+    }
+    if (pcm_stream_failed) {
+        ESP_LOGE(
+            TAG,
+            "create failed: PCM stream capacity=%zu storage=%zu "
+            "trigger=%u control_caps=INTERNAL|8BIT storage_caps=SPIRAM|8BIT",
+            config->external_pcm_buffer_bytes,
+            config->external_pcm_buffer_bytes +
+                AUDIO_OUTPUT_I2S_STREAM_STORAGE_OVERHEAD_BYTES,
+            (unsigned)AUDIO_OUTPUT_I2S_PCM_FRAME_BYTES);
+    }
+    if (pcm_buffer_failed) {
+        ESP_LOGE(
+            TAG,
+            "create allocation failed: PCM work buffer requested=%zu bytes "
+            "caps=INTERNAL|DMA",
+            created->pcm_buffer_bytes);
+    }
+    if (state_mutex_failed ||
+        stopped_failed ||
+        pcm_buffer_failed ||
+        pcm_stream_failed) {
         if (created->state_mutex != NULL) {
             vSemaphoreDelete(created->state_mutex);
         }
@@ -422,12 +714,18 @@ esp_err_t audio_output_i2s_create(
         if (created->pcm_buffer != NULL) {
             heap_caps_free(created->pcm_buffer);
         }
+        if (created->pcm_stream != NULL) {
+            vStreamBufferDelete(created->pcm_stream);
+        }
+        heap_caps_free(created->pcm_stream_control);
+        heap_caps_free(created->pcm_stream_storage);
         free(created);
         return ESP_ERR_NO_MEM;
     }
 
     created->snapshot = (audio_output_i2s_snapshot_t) {
         .state = AUDIO_OUTPUT_I2S_STATE_UNINITIALIZED,
+        .mode = config->mode,
         .pattern = AUDIO_OUTPUT_I2S_PATTERN_SILENCE,
         .sample_rate_hz = config->sample_rate_hz,
         .tone_frequency_hz = config->tone_frequency_hz,
@@ -436,8 +734,13 @@ esp_err_t audio_output_i2s_create(
         .dma_desc_num = config->dma_desc_num,
         .dma_frame_num = config->dma_frame_num,
         .stage_duration_ms = config->stage_duration_ms,
+        .pcm_buffer_bytes = config->mode == AUDIO_OUTPUT_I2S_MODE_EXTERNAL_PCM
+            ? config->external_pcm_buffer_bytes
+            : created->pcm_buffer_bytes,
+        .volume_percent = 100U,
         .last_error = ESP_OK,
     };
+    created->volume_q15 = 32768U;
     *output = created;
     return ESP_OK;
 }
@@ -472,6 +775,14 @@ esp_err_t audio_output_i2s_initialize(audio_output_i2s_t *output)
         &output->tx_channel,
         NULL);
     if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "initialize driver operation=i2s_new_channel failed: "
+            "err=%s(%d) dma_desc=%" PRIu32 " dma_frames=%" PRIu32,
+            esp_err_to_name(err),
+            (int)err,
+            output->config.dma_desc_num,
+            output->config.dma_frame_num);
         set_error(output, err);
         return err;
     }
@@ -503,6 +814,14 @@ esp_err_t audio_output_i2s_initialize(audio_output_i2s_t *output)
 
     err = i2s_channel_init_std_mode(output->tx_channel, &std_config);
     if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "initialize driver operation=i2s_channel_init_std_mode failed: "
+            "err=%s(%d) dma_desc=%" PRIu32 " dma_frames=%" PRIu32,
+            esp_err_to_name(err),
+            (int)err,
+            output->config.dma_desc_num,
+            output->config.dma_frame_num);
         (void)i2s_del_channel(output->tx_channel);
         output->tx_channel = NULL;
         set_error(output, err);
@@ -582,21 +901,38 @@ esp_err_t audio_output_i2s_start(audio_output_i2s_t *output)
     output->snapshot.runtime_ms = 0U;
     xSemaphoreGive(output->state_mutex);
     output->task_started = true;
+    TaskFunction_t task_function =
+        output->config.mode == AUDIO_OUTPUT_I2S_MODE_EXTERNAL_PCM
+            ? external_audio_task
+            : audio_task;
+    const char *task_name =
+        output->config.mode == AUDIO_OUTPUT_I2S_MODE_EXTERNAL_PCM
+            ? "audio_pcm"
+            : "audio_i2s";
     if (xTaskCreate(
-            audio_task,
-            "audio_i2s",
+            task_function,
+            task_name,
             output->config.task_stack_size,
             output,
             output->config.task_priority,
             &output->task) != pdPASS) {
         output->running = false;
         output->task_started = false;
-        (void)i2s_channel_disable(output->tx_channel);
-        output->channel_enabled = false;
+        const esp_err_t disable_err =
+            i2s_channel_disable(output->tx_channel);
+        if (disable_err == ESP_OK ||
+            disable_err == ESP_ERR_INVALID_STATE) {
+            output->channel_enabled = false;
+        }
         set_error(output, ESP_ERR_NO_MEM);
         return ESP_ERR_NO_MEM;
     }
-    ESP_LOGI(TAG, "diagnostic playback started");
+    ESP_LOGI(
+        TAG,
+        "%s playback started",
+        output->config.mode == AUDIO_OUTPUT_I2S_MODE_EXTERNAL_PCM
+            ? "external PCM"
+            : "diagnostic");
     return ESP_OK;
 }
 
@@ -638,6 +974,143 @@ esp_err_t audio_output_i2s_stop(audio_output_i2s_t *output)
     }
     xSemaphoreGive(output->state_mutex);
     ESP_LOGI(TAG, "diagnostic playback stopped");
+    return ESP_OK;
+}
+
+static bool valid_pcm_format(
+    const audio_output_i2s_pcm_format_config_t *format)
+{
+    return format != NULL &&
+           format->sample_rate_hz > 0U &&
+           format->channels == 2U &&
+           format->sample_format == AUDIO_OUTPUT_I2S_PCM_FORMAT_S32_LE &&
+           format->bits_per_sample == 32U &&
+           format->slot_bit_width == 32U;
+}
+
+esp_err_t audio_output_i2s_set_format(
+    audio_output_i2s_t *output,
+    const audio_output_i2s_pcm_format_config_t *format)
+{
+    ESP_RETURN_ON_FALSE(
+        output != NULL && valid_pcm_format(format),
+        ESP_ERR_INVALID_ARG,
+        TAG,
+        "invalid PCM format");
+
+    if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    const bool running = output->running || output->task_started;
+    const bool initialized = output->tx_channel != NULL;
+    const audio_output_i2s_state_t state = output->snapshot.state;
+    xSemaphoreGive(output->state_mutex);
+
+    if (running ||
+        (initialized &&
+         state != AUDIO_OUTPUT_I2S_STATE_READY &&
+         state != AUDIO_OUTPUT_I2S_STATE_STOPPED)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    if (initialized) {
+        i2s_std_clk_config_t clock_config =
+            I2S_STD_CLK_DEFAULT_CONFIG(format->sample_rate_hz);
+        const esp_err_t err = i2s_channel_reconfig_std_clock(
+            output->tx_channel,
+            &clock_config);
+        if (err != ESP_OK) {
+            set_error(output, err);
+            return err;
+        }
+    }
+
+    output->config.sample_rate_hz = format->sample_rate_hz;
+    output->pcm_format = *format;
+    output->phase_increment = (uint32_t)(
+        ((uint64_t)output->config.tone_frequency_hz << 32) /
+        output->config.sample_rate_hz);
+    if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    output->snapshot.sample_rate_hz = format->sample_rate_hz;
+    output->snapshot.last_error = ESP_OK;
+    xSemaphoreGive(output->state_mutex);
+    return ESP_OK;
+}
+
+esp_err_t audio_output_i2s_write_pcm(
+    audio_output_i2s_t *output,
+    const void *data,
+    size_t bytes,
+    TickType_t timeout_ticks)
+{
+    ESP_RETURN_ON_FALSE(
+        output != NULL && data != NULL && bytes > 0U,
+        ESP_ERR_INVALID_ARG,
+        TAG,
+        "invalid PCM write arguments");
+    ESP_RETURN_ON_FALSE(
+        output->config.mode == AUDIO_OUTPUT_I2S_MODE_EXTERNAL_PCM &&
+            output->pcm_stream != NULL &&
+            bytes % AUDIO_OUTPUT_I2S_PCM_FRAME_BYTES == 0U,
+        ESP_ERR_INVALID_ARG,
+        TAG,
+        "PCM write requires external stereo S32 mode");
+
+    const size_t sent = xStreamBufferSend(
+        output->pcm_stream,
+        data,
+        bytes,
+        timeout_ticks);
+    if (sent != bytes) {
+        return ESP_ERR_TIMEOUT;
+    }
+    if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) ==
+        pdTRUE) {
+        output->snapshot.pcm_buffer_used_bytes =
+            xStreamBufferBytesAvailable(output->pcm_stream);
+        xSemaphoreGive(output->state_mutex);
+    }
+    return ESP_OK;
+}
+
+esp_err_t audio_output_i2s_flush(audio_output_i2s_t *output)
+{
+    ESP_RETURN_ON_FALSE(
+        output != NULL && output->pcm_stream != NULL,
+        ESP_ERR_INVALID_ARG,
+        TAG,
+        "PCM stream is unavailable");
+    if (output->running || output->task_started) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xStreamBufferReset(output->pcm_stream) != pdPASS) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    output->snapshot.pcm_buffer_used_bytes = 0U;
+    xSemaphoreGive(output->state_mutex);
+    return ESP_OK;
+}
+
+esp_err_t audio_output_i2s_set_volume(
+    audio_output_i2s_t *output,
+    uint8_t volume_percent)
+{
+    ESP_RETURN_ON_FALSE(
+        output != NULL && volume_percent <= 100U,
+        ESP_ERR_INVALID_ARG,
+        TAG,
+        "invalid volume");
+    output->volume_q15 = (uint32_t)volume_percent * 32768U / 100U;
+    if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    output->snapshot.volume_percent = volume_percent;
+    xSemaphoreGive(output->state_mutex);
     return ESP_OK;
 }
 
@@ -707,6 +1180,11 @@ esp_err_t audio_output_i2s_destroy(audio_output_i2s_t *output)
     }
     vSemaphoreDelete(output->state_mutex);
     vSemaphoreDelete(output->stopped);
+    if (output->pcm_stream != NULL) {
+        vStreamBufferDelete(output->pcm_stream);
+    }
+    heap_caps_free(output->pcm_stream_control);
+    heap_caps_free(output->pcm_stream_storage);
     heap_caps_free(output->pcm_buffer);
     free(output);
     return ESP_OK;

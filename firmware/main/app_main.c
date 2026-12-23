@@ -1,4 +1,5 @@
 #include "application_controller.h"
+#include "audio_engine/audio_engine.h"
 #include "audio_output_i2s.h"
 #include "board_config.h"
 #include "boot_splash.h"
@@ -15,6 +16,7 @@
 #include "freertos/FreeRTOS.h"
 #include "main_ui.h"
 #include "nvs_flash.h"
+#include "sdkconfig.h"
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -29,6 +31,7 @@ typedef struct {
     application_controller_t *application;
     input_service_t *input;
     wifi_service_t *wifi;
+    audio_engine_t *audio_engine;
     audio_output_i2s_t *audio_output;
     bool display_initialized;
     bool encoder_initialized;
@@ -46,14 +49,103 @@ static esp_err_t application_command_sink(
     if (event == NULL || firmware == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (event->type != APPLICATION_EVENT_AUDIO_TEST_TOGGLE) {
+    switch (event->type) {
+    case APPLICATION_EVENT_AUDIO_TEST_TOGGLE:
+        if (firmware->audio_output == NULL) {
+            return ESP_ERR_INVALID_STATE;
+        }
+        return audio_output_i2s_toggle(firmware->audio_output);
+    case APPLICATION_EVENT_AUDIO_PLAY:
+#if !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
+        if (firmware->audio_engine == NULL) {
+            return ESP_ERR_INVALID_STATE;
+        }
+        if (firmware->wifi == NULL) {
+            return ESP_ERR_INVALID_STATE;
+        }
+        {
+            wifi_service_status_t wifi_status;
+            const esp_err_t wifi_err = wifi_service_get_status(
+                firmware->wifi,
+                &wifi_status);
+            if (wifi_err != ESP_OK || !wifi_status.ipv4_ready) {
+                ESP_LOGW(TAG, "audio start rejected: IPv4 is not ready");
+                return ESP_ERR_INVALID_STATE;
+            }
+        }
+        return audio_engine_start(firmware->audio_engine);
+#else
+        return ESP_ERR_NOT_SUPPORTED;
+#endif
+    case APPLICATION_EVENT_AUDIO_STOP:
+#if !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
+        if (firmware->audio_engine == NULL) {
+            return ESP_ERR_INVALID_STATE;
+        }
+        return audio_engine_stop(firmware->audio_engine);
+#else
+        return ESP_ERR_NOT_SUPPORTED;
+#endif
+    case APPLICATION_EVENT_NONE:
+    default:
         return ESP_ERR_NOT_SUPPORTED;
     }
-    if (firmware->audio_output == NULL) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    return audio_output_i2s_toggle(firmware->audio_output);
 }
+
+#if !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
+static void audio_engine_event_sink(
+    audio_engine_state_t state,
+    esp_err_t error,
+    void *context)
+{
+    firmware_context_t *firmware = (firmware_context_t *)context;
+    if (firmware == NULL || firmware->application == NULL) {
+        return;
+    }
+
+    application_playback_state_t playback_state =
+        APPLICATION_PLAYBACK_STATE_STANDBY;
+    switch (state) {
+    case AUDIO_ENGINE_STATE_CONNECTING:
+        playback_state = APPLICATION_PLAYBACK_STATE_CONNECTING;
+        break;
+    case AUDIO_ENGINE_STATE_BUFFERING:
+        playback_state = APPLICATION_PLAYBACK_STATE_BUFFERING;
+        break;
+    case AUDIO_ENGINE_STATE_PLAYING:
+        playback_state = APPLICATION_PLAYBACK_STATE_PLAYING;
+        break;
+    case AUDIO_ENGINE_STATE_STOPPING:
+        playback_state = APPLICATION_PLAYBACK_STATE_STOPPING;
+        break;
+    case AUDIO_ENGINE_STATE_ERROR:
+        playback_state = APPLICATION_PLAYBACK_STATE_ERROR;
+        break;
+    case AUDIO_ENGINE_STATE_IDLE:
+    default:
+        playback_state = APPLICATION_PLAYBACK_STATE_STANDBY;
+        break;
+    }
+
+    const application_event_t event = {
+        .type = APPLICATION_EVENT_AUDIO_STATE_CHANGED,
+        .origin = APPLICATION_EVENT_ORIGIN_UNKNOWN,
+        .payload = {
+            .audio = {
+                .state = playback_state,
+                .error = error,
+            },
+        },
+        .timestamp_us = esp_timer_get_time(),
+    };
+    (void)application_controller_publish(firmware->application, &event);
+    ESP_LOGI(
+        TAG,
+        "audio engine state=%d error=%s",
+        (int)state,
+        esp_err_to_name(error));
+}
+#endif
 
 static esp_err_t ui_command_sink(ui_command_t command, void *context)
 {
@@ -61,12 +153,24 @@ static esp_err_t ui_command_sink(ui_command_t command, void *context)
     if (firmware == NULL || firmware->application == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (command != UI_COMMAND_AUDIO_TEST_TOGGLE) {
+    application_event_type_t event_type;
+    switch (command) {
+    case UI_COMMAND_AUDIO_TEST_TOGGLE:
+        event_type = APPLICATION_EVENT_AUDIO_TEST_TOGGLE;
+        break;
+    case UI_COMMAND_AUDIO_PLAY:
+        event_type = APPLICATION_EVENT_AUDIO_PLAY;
+        break;
+    case UI_COMMAND_AUDIO_STOP:
+        event_type = APPLICATION_EVENT_AUDIO_STOP;
+        break;
+    case UI_COMMAND_NONE:
+    default:
         return ESP_ERR_NOT_SUPPORTED;
     }
 
     const application_event_t event = {
-        .type = APPLICATION_EVENT_AUDIO_TEST_TOGGLE,
+        .type = event_type,
         .origin = APPLICATION_EVENT_ORIGIN_UI,
         .payload = {
             .value = 0,
@@ -362,6 +466,10 @@ static esp_err_t ui_diagnostic_provider(
     ui_state->button_click_count = application_state.button_click_count;
     ui_state->central_queue_overflow_count =
         application_state.central_queue_overflow_count;
+    ui_state->navigation_gesture_count =
+        application_state.navigation_gesture_count;
+    ui_state->navigation_gesture_direction =
+        application_state.navigation_gesture_direction;
     ui_state->button_pressed = application_state.button_pressed;
     memset(&ui_state->wifi, 0, sizeof(ui_state->wifi));
     ui_state->wifi.state = UI_WIFI_STATE_UNAVAILABLE;
@@ -402,6 +510,7 @@ static esp_err_t ui_diagnostic_provider(
 
 #if CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
     ui_state->audio.available = firmware->audio_output != NULL;
+    ui_state->audio.diagnostic_mode = true;
     if (firmware->audio_output != NULL) {
         audio_output_i2s_snapshot_t audio_snapshot;
         err = audio_output_i2s_get_snapshot(
@@ -468,6 +577,31 @@ static esp_err_t ui_diagnostic_provider(
             ui_state->audio.last_error = audio_snapshot.last_error;
         }
     }
+#else
+    ui_state->audio.available = firmware->audio_engine != NULL;
+    ui_state->audio.diagnostic_mode = false;
+    switch (application_state.playback_state) {
+    case APPLICATION_PLAYBACK_STATE_CONNECTING:
+        ui_state->audio.state = UI_AUDIO_STATE_CONNECTING;
+        break;
+    case APPLICATION_PLAYBACK_STATE_BUFFERING:
+        ui_state->audio.state = UI_AUDIO_STATE_BUFFERING;
+        break;
+    case APPLICATION_PLAYBACK_STATE_PLAYING:
+        ui_state->audio.state = UI_AUDIO_STATE_RUNNING;
+        break;
+    case APPLICATION_PLAYBACK_STATE_STOPPING:
+        ui_state->audio.state = UI_AUDIO_STATE_STOPPING;
+        break;
+    case APPLICATION_PLAYBACK_STATE_ERROR:
+        ui_state->audio.state = UI_AUDIO_STATE_ERROR;
+        break;
+    case APPLICATION_PLAYBACK_STATE_STANDBY:
+    default:
+        ui_state->audio.state = UI_AUDIO_STATE_STANDBY;
+        break;
+    }
+    ui_state->audio.last_error = application_state.playback_error;
 #endif
 
     switch (application_state.last_event) {
@@ -531,6 +665,13 @@ static esp_err_t transition_to_main_ui(void *context)
 
 static esp_err_t stop_application_stack(firmware_context_t *firmware)
 {
+    if (firmware->audio_engine != NULL) {
+        esp_err_t err = audio_engine_destroy(firmware->audio_engine);
+        if (err != ESP_OK) {
+            return err;
+        }
+        firmware->audio_engine = NULL;
+    }
     cleanup_wifi_service(firmware);
     if (firmware->input != NULL) {
         esp_err_t err = input_service_destroy(firmware->input);
@@ -580,6 +721,7 @@ static esp_err_t start_wifi_service(firmware_context_t *firmware)
         return ESP_ERR_INVALID_SIZE;
     }
     wifi_config.event_sink = wifi_event_sink;
+    wifi_config.event_sink_context = firmware;
 
     ESP_LOGI(
         TAG,
@@ -628,6 +770,31 @@ static esp_err_t start_application_stack(firmware_context_t *firmware)
         application_controller_start(firmware->application),
         TAG,
         "application controller start failed");
+
+#if !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
+    audio_engine_config_t audio_engine_config;
+    audio_engine_config_default(&audio_engine_config);
+    audio_engine_config.stream_url = CONFIG_YZ_AUDIO_STREAM_URL;
+    audio_engine_config.output_config.bclk_gpio =
+        YZ_BOARD_AUDIO_I2S_BCLK_GPIO;
+    audio_engine_config.output_config.ws_gpio =
+        YZ_BOARD_AUDIO_I2S_WS_GPIO;
+    audio_engine_config.output_config.dout_gpio =
+        YZ_BOARD_AUDIO_I2S_DOUT_GPIO;
+    ESP_RETURN_ON_ERROR(
+        audio_engine_create(
+            &firmware->audio_engine,
+            &audio_engine_config,
+            audio_engine_event_sink,
+            firmware),
+        TAG,
+        "audio engine creation failed");
+    ESP_RETURN_ON_ERROR(
+        audio_engine_initialize(firmware->audio_engine),
+        TAG,
+        "audio engine initialization failed");
+
+#endif
 
 #if CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
     audio_output_i2s_config_t audio_config;

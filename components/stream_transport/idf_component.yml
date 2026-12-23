@@ -1,0 +1,3 @@
+version: "0.1.0"
+description: "HTTP/HTTPS and ICY stream transport for YZ INTERNET RADIO"
+license: "UNLICENSED"

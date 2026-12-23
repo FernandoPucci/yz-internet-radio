@@ -186,9 +186,9 @@ components/
 ├── encoder/
 ├── application/
 ├── wifi_service/          # etapa futura
-├── stream_transport/      # etapa futura
-├── audio_engine/          # etapa futura
-├── audio_decoder/         # etapa futura
+├── stream_transport/      # Issue #4; HTTP/HTTPS + ICY
+├── audio_engine/          # Issue #4; coordenação de playback
+├── audio_decoder/         # Issue #4; AAC/AAC-Plus
 ├── audio_output_i2s/      # Issue #5; diagnóstico PCM local inicial
 ├── station_manager/       # etapa futura
 ├── sensor_bme280/         # etapa futura

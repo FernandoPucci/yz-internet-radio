@@ -16,9 +16,12 @@ struct input_service {
     TaskHandle_t task;
     volatile bool running;
     bool task_started;
+    bool button_pressed;
+    bool suppress_click;
 };
 
 static bool translate_event(
+    input_service_t *service,
     const encoder_event_t *source,
     application_event_t *target)
 {
@@ -28,20 +31,34 @@ static bool translate_event(
 
     switch (source->type) {
     case ENCODER_EVENT_ROTATE_CW:
+        if (service->button_pressed) {
+            service->suppress_click = true;
+        }
         target->type = APPLICATION_EVENT_INPUT_ROTATE_CW;
         target->payload.value = 1;
         return true;
     case ENCODER_EVENT_ROTATE_CCW:
+        if (service->button_pressed) {
+            service->suppress_click = true;
+        }
         target->type = APPLICATION_EVENT_INPUT_ROTATE_CCW;
         target->payload.value = -1;
         return true;
     case ENCODER_EVENT_BUTTON_PRESSED:
+        service->button_pressed = true;
+        service->suppress_click = false;
         target->type = APPLICATION_EVENT_INPUT_BUTTON_PRESSED;
         return true;
     case ENCODER_EVENT_BUTTON_RELEASED:
+        service->button_pressed = false;
         target->type = APPLICATION_EVENT_INPUT_BUTTON_RELEASED;
         return true;
     case ENCODER_EVENT_BUTTON_CLICK:
+        if (service->suppress_click) {
+            service->suppress_click = false;
+            ESP_LOGI(TAG, "combined press-and-rotate gesture; click suppressed");
+            return false;
+        }
         target->type = APPLICATION_EVENT_INPUT_BUTTON_CLICK;
         return true;
     default:
@@ -65,8 +82,8 @@ static void input_task(void *context)
             continue;
         }
 
-        if (!translate_event(&encoder_event, &application_event)) {
-            ESP_LOGW(TAG, "unknown encoder event ignored");
+        if (!translate_event(service, &encoder_event, &application_event)) {
+            ESP_LOGW(TAG, "encoder event ignored");
             continue;
         }
 

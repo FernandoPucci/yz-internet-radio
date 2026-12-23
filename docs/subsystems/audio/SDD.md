@@ -1,7 +1,12 @@
 # SDD — Saída de áudio I²S / PCM5102A
 
-- **Status:** VALIDATED para o caminho físico de diagnóstico I²S → PCM5102A; a
-  implementação continua sendo o modo determinístico inicial do subsistema.
+- **Status:** VALIDATED para o caminho físico de diagnóstico I²S → PCM5102A e
+  reprodução Internet/AAC confirmada fisicamente pelo usuário. A validação
+  funcional dos gestos da UI e dos ciclos repetidos de lifecycle foi confirmada
+  pelo usuário. Evidências individualizadas de variantes HTTP/ICY, falhas de
+  transporte e apresentação de codec/bitrate ainda estão pendentes. O
+  handshake HTTPS é separado da criação do pipeline de áudio para reduzir o
+  pico de heap interno durante a validação X.509.
 - **Issue:** [#5 — Integrar saída I²S do ESP32-S3 ao DAC PCM5102A](https://github.com/FernandoPucci/yz-internet-radio/issues/5)
 - **Framework:** ESP-IDF 5.5.7
 - **Componente:** `components/audio_output_i2s`
@@ -64,8 +69,41 @@ generalizada para outras revisões de breakout sem conferir suas trilhas.
 6. `get_snapshot` publica estado e contadores com mutex;
 7. `destroy` libera o canal e os recursos.
 
+Além do modo `DIAGNOSTIC`, o componente possui o modo `EXTERNAL_PCM`. Nesse
+modo, a task I²S é a única proprietária do periférico e consome PCM estéreo
+signed de 32 bits de um `StreamBuffer`. O produtor nunca acessa
+`i2s_channel_write()` diretamente.
+
 A task de áudio só produz blocos PCM e chama `i2s_channel_write()` com timeout
 finito. Ela nunca chama LVGL.
+
+### 3.1 Ordem de inicialização do stream
+
+O `AudioEngine` mantém os recursos permanentes de controle em standby. Cada
+sessão temporária segue esta ordem:
+
+```text
+START
+  → StreamTransport connect
+  → DNS/TCP/TLS + certificate bundle + HTTP headers
+  → decoder e buffers de áudio
+  → I²S/DMA
+  → StreamTransport read
+  → BUFFERING / PLAYING
+```
+
+Durante `connect`, o `StreamTransport` mantém o cliente HTTPS sob seu
+ownership, mas não lê o corpo da resposta. A task de transporte só recebe
+autorização para ler depois que decoder, I²S e buffers foram criados. O sink
+continua sendo o responsável por aplicar backpressure no buffer encoded.
+
+Os buffers encoded, de decodificação pendente e de conversão PCM são
+preferencialmente alocados em PSRAM. O controle do stream e o buffer DMA do
+I²S permanecem em memória interna conforme os requisitos das APIs.
+
+Stop e ERROR usam a mesma rotina de cleanup. Ela interrompe a leitura,
+aguarda as tasks, fecha o cliente HTTPS, destrói decoder/I²S e libera os
+buffers antes de publicar STANDBY ou ERROR.
 
 ## 4. Observabilidade do diagnóstico
 
@@ -140,3 +178,12 @@ acessado diretamente pela task de áudio.
   medidos frequência real, integridade elétrica, jitter, ruído, THD ou
   crosstalk.
 - não conectar fone de 24 Ω diretamente à P2 sem confirmar estágio amplificador.
+- `stream_transport`, `audio_decoder` e `audio_engine` estão integrados no
+  firmware padrão, e a reprodução física do stream de referência já foi
+  confirmada pelo usuário.
+- Os ciclos START/STOP e os gestos finais foram confirmados pelo usuário no
+  hardware. A estabilidade de memória ainda requer snapshots numéricos
+  repetidos, e os critérios específicos de transporte permanecem pendentes de
+  evidência individualizada.
+- O modo diagnóstico deve continuar sendo validado separadamente; ele não
+  inicializa Wi-Fi nem o `AudioEngine`.
