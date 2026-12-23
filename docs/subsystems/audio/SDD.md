@@ -6,7 +6,8 @@
   Application Controller estão implementados. A validação funcional dos gestos
   da UI e dos ciclos repetidos de lifecycle foi confirmada pelo usuário.
   Evidências individualizadas de variantes HTTP/ICY, falhas de transporte e
-  apresentação de codec/bitrate ainda estão pendentes. O
+  ainda estão pendentes; codec e bitrate foram observados corretamente na UI
+  durante a reprodução física. O
   handshake HTTPS é separado da criação do pipeline de áudio para reduzir o
   pico de heap interno durante a validação X.509.
 - **Issue:** [#5 — Integrar saída I²S do ESP32-S3 ao DAC PCM5102A](https://github.com/FernandoPucci/yz-internet-radio/issues/5)

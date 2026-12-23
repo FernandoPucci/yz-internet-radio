@@ -23,8 +23,9 @@ A documentação da versão informa:
 - API Simple Decoder para entrada fragmentada e streaming sem seek.
 
 AAC-Plus é a família que contempla o uso de SBR observado no stream de
-referência. A reprodução do stream real ainda precisa ser demonstrada no
-hardware; a documentação não substitui esse teste.
+referência. A reprodução do stream real e a apresentação de codec e bitrate
+foram confirmadas pelo usuário no hardware; a documentação não substitui os
+testes controlados das demais variantes de transporte.
 
 ## 2. Transporte
 
@@ -105,13 +106,14 @@ Uma captura do stream de referência em 2026-12-22 confirmou:
 Essa captura valida o formato do tráfego para os testes de software, mas não
 substitui a reprodução no hardware.
 
-## 7. Próxima validação
+## 7. Validações ainda necessárias
 
-Antes da integração ponta a ponta:
+Após a integração ponta a ponta já exercitada no stream de referência, ainda é
+necessário:
 
 1. executar testes de integração do transporte com servidor controlado;
-2. validar a API Simple Decoder com vetor AAC-Plus/SBR;
-3. medir heap, maior bloco livre e stack com Wi-Fi/TLS/UI ativos;
-4. compilar e gravar o firmware padrão;
-5. confirmar no hardware o estado `PLAYING`, PCM e áudio no PCM5102A;
-6. testar Stop/Play, perda de Wi-Fi e reconexão sem travamento.
+2. medir heap, maior bloco livre e stack com Wi-Fi/TLS/UI ativos;
+3. testar Stop/Play, perda de Wi-Fi e reconexão sem travamento em uma matriz
+   controlada;
+4. anexar evidências individualizadas de redirects, chunked, ICY, stream sem
+   ICY, timeout, erros HTTP e erro DNS.

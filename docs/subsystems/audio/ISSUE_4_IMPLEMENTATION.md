@@ -7,6 +7,8 @@
   ICY e projeção de formato pelo Application Controller.
 - Build padrão, build diagnóstico e testes host-side do parser ICY concluídos.
 - Flash físico e execução do firmware foram realizados pelo usuário.
+- Codec e bitrate do stream de referência foram observados corretamente na tela
+  física durante a reprodução.
 - O agente não executou novo flash nesta sessão.
 - A Issue permanece aberta até a revisão do relatório final e autorização
   explícita de encerramento.
@@ -132,6 +134,7 @@ o teste de integração com `esp_http_client` real.
 - decoder AAC/AAC+ funcionando;
 - I²S/PCM5102A funcionando;
 - reprodução física do stream confirmada;
+- codec e bitrate apresentados corretamente na tela;
 - Start sob demanda, Stop e novas tentativas funcionando.
 
 ### Testes funcionais consolidados
@@ -174,8 +177,35 @@ execução documentada:
 | Timeout de transporte | IMPLEMENTADO, INTEGRAÇÃO PENDENTE | Janela ociosa padrão de 15 s; falta injeção controlada |
 | Erro HTTP | PENDENTE | Não há resposta HTTP de erro/log arquivado |
 | Erro DNS | PENDENTE | Não há falha DNS controlada/log arquivado |
-| Codec apresentado na UI | IMPLEMENTADO, VALIDAÇÃO PENDENTE | Snapshot chega via Application Controller; falta registro físico individual |
-| Bitrate apresentado na UI | IMPLEMENTADO, VALIDAÇÃO PENDENTE | Só exibe valor confirmado e não zero; falta registro físico individual |
+| Codec apresentado na UI | VALIDADO FISICAMENTE | Usuário confirmou a apresentação correta durante a reprodução do stream de referência |
+| Bitrate apresentado na UI | VALIDADO FISICAMENTE | Usuário confirmou a apresentação correta durante a reprodução do stream de referência |
+
+### Justificativa das pendências de integração
+
+As pendências abaixo não significam que os respectivos caminhos não estejam
+implementados. Elas permanecem abertas porque a rodada física executada usou
+somente o stream real de referência, sem um servidor controlado capaz de
+forçar cada condição individualmente, e sem logs seriais arquivados para cada
+cenário:
+
+- **Redirect:** a URL de referência não forneceu um redirecionamento observável;
+  faltou um endpoint controlado `302 → URL final`.
+- **Chunked:** a captura do stream indicou `Transfer-Encoding: chunked`, mas
+  faltou comprovar no firmware, com servidor controlado, o recebimento dos
+  blocos até o decoder e o áudio.
+- **ICY e stream sem ICY:** o parser ICY foi aprovado host-side e a captura
+  indicou `icy-metaint`, mas faltou executar no ESP32 um stream controlado com
+  metadata e outro sem metadata, comprovando áudio e metadata na pipeline real.
+- **Timeout:** o timeout ocioso de 15 s está implementado, mas não foi
+  injetada uma conexão que permanecesse deliberadamente sem enviar dados.
+- **Erros HTTP:** não foram executadas respostas controladas `404`, `403` ou
+  `500` com registro serial do tratamento no firmware.
+- **Erro DNS:** não foi executado um hostname inexistente ou uma falha de
+  resolução controlada com registro serial correspondente.
+
+Portanto, a evidência atual comprova a reprodução do stream de referência,
+incluindo codec, bitrate, áudio e apresentação na UI, mas não substitui a
+matriz de integração controlada necessária para fechar esses critérios.
 
 O código contém suporte de implementação para parte desses caminhos, mas a
 existência do código não é tratada como evidência de aceitação.
@@ -183,10 +213,10 @@ existência do código não é tratada como evidência de aceitação.
 ## Estado para encerramento
 
 Os builds, testes automatizados disponíveis, reprodução física e cenários
-funcionais principais estão registrados. Os critérios de integração de transporte
-e validação individual de UI ainda não estão completos. A Issue #4 ainda não foi
-fechada: falta executar ou anexar as evidências individualizadas, revisar o
-relatório final do OpenCode, atualizar a branch com a `master` e obter
+funcionais principais estão registrados. A validação individual de codec e
+bitrate na UI foi confirmada; permanecem pendentes os critérios de integração
+de transporte listados acima. A Issue #4 ainda não foi fechada: falta executar
+ou anexar essas evidências, revisar o relatório final do OpenCode e obter
 autorização explícita para o encerramento.
 
 ## Restrições preservadas
