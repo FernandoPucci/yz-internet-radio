@@ -1,4 +1,5 @@
 #include "stream_transport/stream_transport.h"
+#include "stream_transport/stream_transport_idle.h"
 #include "stream_transport/stream_transport_icy.h"
 
 #include "esp_crt_bundle.h"
@@ -566,7 +567,10 @@ static void transport_task(void *context)
                    pdMS_TO_TICKS(100)) != pdTRUE) {
         }
 
-        int64_t idle_since_us = esp_timer_get_time();
+        stream_transport_idle_tracker_t idle_tracker;
+        stream_transport_idle_tracker_initialize(
+            &idle_tracker,
+            esp_timer_get_time());
         while (transport->running) {
             const int read = esp_http_client_read(
                 transport->client,
@@ -580,7 +584,9 @@ static void transport_task(void *context)
                 if (err != ESP_OK) {
                     break;
                 }
-                idle_since_us = 0;
+                stream_transport_idle_tracker_record_activity(
+                    &idle_tracker,
+                    esp_timer_get_time());
                 continue;
             }
             if (read == 0) {
@@ -591,14 +597,15 @@ static void transport_task(void *context)
                 }
             }
             if (read == 0 || read == -ESP_ERR_HTTP_EAGAIN) {
-                const int64_t idle_elapsed_us =
-                    esp_timer_get_time() - idle_since_us;
-                if (idle_elapsed_us >=
-                    (int64_t)transport->config.max_idle_time_ms * 1000LL) {
+                const int64_t now_us = esp_timer_get_time();
+                if (stream_transport_idle_tracker_expired(
+                        &idle_tracker,
+                        now_us,
+                        transport->config.max_idle_time_ms)) {
                     ESP_LOGW(
                         TAG,
                         "stream idle timeout after %" PRId64 " ms",
-                        idle_elapsed_us / 1000LL);
+                        (now_us - idle_tracker.last_activity_us) / 1000LL);
                     err = ESP_ERR_TIMEOUT;
                     break;
                 }

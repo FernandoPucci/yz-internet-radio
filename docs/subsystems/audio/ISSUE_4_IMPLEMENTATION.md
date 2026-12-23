@@ -6,6 +6,10 @@
   incluindo timeout ocioso acumulado, política de `Content-Type`, separação
   ICY e projeção de formato pelo Application Controller.
 - Build padrão, build diagnóstico e testes host-side do parser ICY concluídos.
+- A referência da janela de inatividade foi corrigida: cada leitura positiva
+  agora registra o instante atual, em vez de zerar a referência monotônica.
+- O teste host-side do timeout comprova que uma leitura positiva reinicia a
+  janela de 15 s; os builds padrão e diagnóstico continuam aprovados.
 - Flash físico e execução do firmware foram realizados pelo usuário.
 - Codec e bitrate do stream de referência foram observados corretamente na tela
   física durante a reprodução.
@@ -119,8 +123,12 @@ Ambos os builds concluíram com sucesso. Nenhum flash foi executado pelo
 agente nesta rodada; a execução física registrada abaixo foi realizada pelo
 usuário.
 
-Os testes host do ConfigManager e do parser incremental ICY também passaram. A pasta
-`firmware/build-diagnostic/` existente foi preservada e não foi utilizada.
+Os testes host do ConfigManager, do parser incremental ICY e do rastreador de
+inatividade também passaram. O teste do rastreador usa referências monotônicas
+determinísticas para comprovar que uma leitura positiva em `t=14,999 s`
+mantém o transporte ativo em `t=20,000 s` e só permite expiração após 15 s
+sem nova atividade. A pasta `firmware/build-diagnostic/` existente foi
+preservada e não foi utilizada.
 
 O teste ICY cobre stream sem metadata, áudio separado de metadata, metadata
 fragmentada byte a byte, bloco vazio e remoção do padding NUL. Ele não substitui
@@ -174,7 +182,7 @@ execução documentada:
 | Transferência `chunked` | PENDENTE | Parser nativo preservado; falta integração controlada |
 | ICY metadata | PARCIAL | Teste host do parser passou; falta stream integrado controlado |
 | Stream sem ICY | PARCIAL | Teste host passou; falta integração com cliente/decoder |
-| Timeout de transporte | IMPLEMENTADO, INTEGRAÇÃO PENDENTE | Janela ociosa padrão de 15 s; falta injeção controlada |
+| Timeout de transporte | IMPLEMENTADO, TESTE HOST PASSOU, INTEGRAÇÃO PENDENTE | Janela ociosa padrão de 15 s; a reinicialização após leitura positiva foi coberta no host; falta injeção controlada no `esp_http_client` real |
 | Erro HTTP | PENDENTE | Não há resposta HTTP de erro/log arquivado |
 | Erro DNS | PENDENTE | Não há falha DNS controlada/log arquivado |
 | Codec apresentado na UI | VALIDADO FISICAMENTE | Usuário confirmou a apresentação correta durante a reprodução do stream de referência |
@@ -196,8 +204,9 @@ cenário:
 - **ICY e stream sem ICY:** o parser ICY foi aprovado host-side e a captura
   indicou `icy-metaint`, mas faltou executar no ESP32 um stream controlado com
   metadata e outro sem metadata, comprovando áudio e metadata na pipeline real.
-- **Timeout:** o timeout ocioso de 15 s está implementado, mas não foi
-  injetada uma conexão que permanecesse deliberadamente sem enviar dados.
+- **Timeout:** a semântica da janela ociosa e sua reinicialização após leitura
+  positiva foram cobertas por teste host-side, mas ainda não foi injetada no
+  ESP32 uma conexão que permanecesse deliberadamente sem enviar dados.
 - **Erros HTTP:** não foram executadas respostas controladas `404`, `403` ou
   `500` com registro serial do tratamento no firmware.
 - **Erro DNS:** não foi executado um hostname inexistente ou uma falha de
@@ -234,6 +243,7 @@ autorização explícita para o encerramento.
 - [SDD do subsistema de áudio](SDD.md) — contrato de I²S, PCM5102A e integração.
 - [Registro de validação do I²S/PCM5102A — Issue #5](VALIDATION.md).
 - [Avaliação das bibliotecas de transporte e decoder](LIBRARY_EVALUATION.md).
+- [Plano de teste da integração real do StreamTransport](TESTE_INTEGRACAO_STREAM.md).
 - [SDD geral da arquitetura](../../architecture/SDD.md).
 - [Mapa de GPIOs](../../hardware/GPIO_MAP.md).
 - [ESP Audio Codec 2.2.1 — Espressif Component Registry](https://components.espressif.com/components/espressif/esp_audio_codec/versions/2.2.1).
