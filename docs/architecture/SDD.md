@@ -110,7 +110,7 @@ Ver [diagrama de contexto](diagrams/context.mmd).
 | Transmissor Bluetooth externo | Recebe saída analógica do DAC | DECIDED |
 | Alimentação/medição de bateria | Alimentação e indicador futuro | PENDING |
 
-Ver [diagrama de blocos de hardware](diagrams/hardware-blocks.mmd) e [mapa de GPIOs](../GPIO_MAP.md).
+Ver [diagrama de blocos de hardware](diagrams/hardware-blocks.mmd) e [mapa de GPIOs](../hardware/GPIO_MAP.md).
 
 ### 5.2 Pinagem validada
 
@@ -134,7 +134,7 @@ O TFT utiliza SPI2, modo 0, clock de 10 MHz no hardware test. A UI foi validada 
 - Segundo encoder: sem GPIO reservado.
 - Bateria: circuito de medição e GPIO.
 
-O [mapa de GPIOs](../GPIO_MAP.md) é a fonte central. candidate/reserved/available não significam validação elétrica. Conferir módulo e placa reais, funções de boot, USB/JTAG, Flash/PSRAM e conflitos antes de qualquer atribuição.
+O [mapa de GPIOs](../hardware/GPIO_MAP.md) é a fonte central. candidate/reserved/available não significam validação elétrica. Conferir módulo e placa reais, funções de boot, USB/JTAG, Flash/PSRAM e conflitos antes de qualquer atribuição.
 
 ## 6. Arquitetura de software
 
@@ -226,7 +226,7 @@ A organização é uma decisão arquitetural. Nomes internos de APIs e detalhes 
 
 ### 7.1 Board Configuration
 
-Centraliza identificação da placa, GPIOs confirmados e parâmetros específicos do hardware. Não escolhe automaticamente GPIOs pendentes. A fonte de verdade elétrica é [GPIO_MAP.md](../GPIO_MAP.md).
+Centraliza identificação da placa, GPIOs confirmados e parâmetros específicos do hardware. Não escolhe automaticamente GPIOs pendentes. A fonte de verdade elétrica é [GPIO_MAP.md](../hardware/GPIO_MAP.md).
 
 ### 7.2 Display Platform e UI
 
@@ -301,7 +301,7 @@ regulatório ou uma faixa universal de canais.
 - **Estado:** PROVISIONAL; diagnóstico PCM local implementado, PCM5102A e caminho
   de áudio ainda pendentes de validação.
 - **SDD específico:** [subsystems/audio/SDD.md](../subsystems/audio/SDD.md).
-- **Referência funcional:** [WEB_RADIO_ARCHITECTURE.md](../WEB_RADIO_ARCHITECTURE.md).
+- **Referência funcional:** [WEB_RADIO_ARCHITECTURE.md](WEB_RADIO_ARCHITECTURE.md).
 
 O áudio é dividido em componentes com fronteiras explícitas:
 
@@ -544,8 +544,8 @@ A ordem detalhada pode ser ajustada por Issues, mas nenhuma etapa pode violar os
 - [ADR 0001 — Framework de firmware](../ADR/0001-framework-de-firmware.md)
 - [SDD Display](../subsystems/display/SDD.md)
 - [SDD Encoder](../subsystems/encoder/SDD.md)
-- [Mapa de GPIOs](../GPIO_MAP.md)
-- [Arquitetura funcional de Web Radio](../WEB_RADIO_ARCHITECTURE.md)
+- [Mapa de GPIOs](../hardware/GPIO_MAP.md)
+- [Arquitetura funcional de Web Radio](WEB_RADIO_ARCHITECTURE.md)
 - [Issue #22 — Firmware integrado](https://github.com/FernandoPucci/yz-internet-radio/issues/22)
 - [Issue #24 — Versionamento](https://github.com/FernandoPucci/yz-internet-radio/issues/24)
 
