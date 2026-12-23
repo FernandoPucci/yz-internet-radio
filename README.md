@@ -320,13 +320,13 @@ Os avisos de regeneração do Component Manager/Kconfig descritos acima
 apareceram durante a primeira configuração e não impediram os builds.
 
 Documentos de pesquisa que permanecem como referência:
-- [Avaliação documental Arduino-ESP32 × ESP-IDF](docs/FRAMEWORK_EVALUATION.md)
-- [Matriz comparativa](docs/FRAMEWORK_COMPARISON_MATRIX.md)
-- [Plano de PoC](docs/FRAMEWORK_POC_PLAN.md)
+- [Avaliação documental Arduino-ESP32 × ESP-IDF](docs/research/framework/FRAMEWORK_EVALUATION.md)
+- [Matriz comparativa](docs/research/framework/FRAMEWORK_COMPARISON_MATRIX.md)
+- [Plano de PoC](docs/research/framework/FRAMEWORK_POC_PLAN.md)
 
 ## Arquitetura de Web Radio
 
-A arquitetura de descoberta e reprodução está sendo detalhada em **[docs/WEB_RADIO_ARCHITECTURE.md](docs/WEB_RADIO_ARCHITECTURE.md)**. O documento propõe múltiplas fontes de estações (Radio Browser, SHOUTcast, Icecast, listas M3U/PLS/XSPF e URLs personalizadas), separação entre `StationManager` e `AudioEngine`, tratamento de HTTP/ICY, buffers independentes, diagnóstico e validação da saída I²S com o PCM5102A.
+A arquitetura de descoberta e reprodução está sendo detalhada em **[docs/WEB_RADIO_ARCHITECTURE.md](docs/architecture/WEB_RADIO_ARCHITECTURE.md)**. O documento propõe múltiplas fontes de estações (Radio Browser, SHOUTcast, Icecast, listas M3U/PLS/XSPF e URLs personalizadas), separação entre `StationManager` e `AudioEngine`, tratamento de HTTP/ICY, buffers independentes, diagnóstico e validação da saída I²S com o PCM5102A.
 
 ## Biblioteca de emissoras
 
@@ -352,7 +352,7 @@ O painel administrativo deverá permitir:
 
 ## Documentação técnica
 
-O índice de documentos está em **[docs/README.md](docs/README.md)**. O inventário de hardware, software, bibliotecas, protocolos, técnicas e ferramentas está em **[docs/TECHNOLOGY_INVENTORY.md](docs/TECHNOLOGY_INVENTORY.md)**; ele diferencia tecnologias adotadas, implementadas, validadas e planejadas e aponta para os SDDs e procedimentos correspondentes.
+O índice de documentos está em **[docs/README.md](docs/README.md)**. O inventário de hardware, software, bibliotecas, protocolos, técnicas e ferramentas está em **[docs/TECHNOLOGY_INVENTORY.md](docs/reference/TECHNOLOGY_INVENTORY.md)**; ele diferencia tecnologias adotadas, implementadas, validadas e planejadas e aponta para os SDDs e procedimentos correspondentes.
 
 ## Arquitetura e documentação
 
@@ -363,7 +363,7 @@ A arquitetura geral do produto está consolidada no **[SDD — Arquitetura geral
 - [SDD — Display TFT](docs/subsystems/display/SDD.md): ILI9341, SPI, Boot Splash, LVGL e interface validada.
 - [SDD — Encoder HW-040](docs/subsystems/encoder/SDD.md): quadratura, detents, botão, debounce e eventos.
 - [SDD — ConfigManager](docs/subsystems/config-manager/SDD.md): modelo, persistência NVS, snapshots, migração e segurança.
-- [Mapa centralizado de GPIOs](docs/GPIO_MAP.md).
+- [Mapa centralizado de GPIOs](docs/hardware/GPIO_MAP.md).
 
 ### Plataforma de firmware
 
@@ -372,9 +372,9 @@ A decisão foi formalizada no [ADR 0001 — ESP-IDF como framework principal](do
 ESP-IDF é a plataforma principal. A integração híbrida com Arduino-ESP32 como componente do ESP-IDF poderá ser avaliada quando houver necessidade técnica concreta; não é requisito nem baseline atual.
 
 Documentos de pesquisa que permanecem como referência:
-- [Avaliação documental Arduino-ESP32 × ESP-IDF](docs/FRAMEWORK_EVALUATION.md)
-- [Matriz comparativa](docs/FRAMEWORK_COMPARISON_MATRIX.md)
-- [Plano de PoC](docs/FRAMEWORK_POC_PLAN.md)
+- [Avaliação documental Arduino-ESP32 × ESP-IDF](docs/research/framework/FRAMEWORK_EVALUATION.md)
+- [Matriz comparativa](docs/research/framework/FRAMEWORK_COMPARISON_MATRIX.md)
+- [Plano de PoC](docs/research/framework/FRAMEWORK_POC_PLAN.md)
 
 ## Decisões técnicas e validação
 
@@ -385,7 +385,7 @@ O projeto diferencia hardware e software validados, decisões aprovadas e itens 
 - MCU: ESP32-S3-WROOM-1 N16R8, 16 MB Flash e 8 MB PSRAM.
 - Framework principal: ESP-IDF; versão 5.5.7 comprovada nos hardware tests.
 - Display: TFT ILI9341 2,8", SPI, resolução física 240 × 320 e UI landscape 320 × 240.
-- Pinagem TFT validada: GPIO 8–12, conforme [GPIO_MAP.md](docs/GPIO_MAP.md).
+- Pinagem TFT validada: GPIO 8–12, conforme [GPIO_MAP.md](docs/hardware/GPIO_MAP.md).
 - Encoder HW-040 #1 validado: CLK GPIO 4, DT GPIO 5 e SW GPIO 6.
 - DAC PCM5102A por I²S: caminho físico validado na montagem documentada; reprodução do stream de referência confirmada. A validação de estabilidade prolongada e desempenho sob carga simultânea continua pendente.
 - Bluetooth: transmissor externo conectado à saída analógica do DAC.
