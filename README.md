@@ -326,7 +326,7 @@ Documentos de pesquisa que permanecem como referência:
 
 ## Arquitetura de Web Radio
 
-A arquitetura de descoberta e reprodução está sendo detalhada em **[docs/WEB_RADIO_ARCHITECTURE.md](docs/architecture/WEB_RADIO_ARCHITECTURE.md)**. O documento propõe múltiplas fontes de estações (Radio Browser, SHOUTcast, Icecast, listas M3U/PLS/XSPF e URLs personalizadas), separação entre `StationManager` e `AudioEngine`, tratamento de HTTP/ICY, buffers independentes, diagnóstico e validação da saída I²S com o PCM5102A.
+A arquitetura de descoberta e reprodução está sendo detalhada em **[Arquitetura de Web Radio](docs/architecture/WEB_RADIO_ARCHITECTURE.md)**. O documento propõe múltiplas fontes de estações (Radio Browser, SHOUTcast, Icecast, listas M3U/PLS/XSPF e URLs personalizadas), separação entre `StationManager` e `AudioEngine`, tratamento de HTTP/ICY, buffers independentes, diagnóstico e validação da saída I²S com o PCM5102A.
 
 ## Biblioteca de emissoras
 
@@ -352,7 +352,7 @@ O painel administrativo deverá permitir:
 
 ## Documentação técnica
 
-O índice de documentos está em **[docs/README.md](docs/README.md)**. O inventário de hardware, software, bibliotecas, protocolos, técnicas e ferramentas está em **[docs/TECHNOLOGY_INVENTORY.md](docs/reference/TECHNOLOGY_INVENTORY.md)**; ele diferencia tecnologias adotadas, implementadas, validadas e planejadas e aponta para os SDDs e procedimentos correspondentes.
+O índice de documentos está em **[docs/README.md](docs/README.md)**. O inventário de hardware, software, bibliotecas, protocolos, técnicas e ferramentas está em **[inventário tecnológico](docs/reference/TECHNOLOGY_INVENTORY.md)**; ele diferencia tecnologias adotadas, implementadas, validadas e planejadas e aponta para os SDDs e procedimentos correspondentes.
 
 ## Arquitetura e documentação
 
