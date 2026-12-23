@@ -4,7 +4,7 @@
 - **Hardware principal:** ESP32-S3-WROOM-1 N16R8 (16 MB Flash, 8 MB PSRAM).
 - **Framework baseline:** ESP-IDF 5.5.7.
 - **Fonte de configuração de dependências:** `firmware/dependencies.lock`.
-- **Arquitetura normativa:** [SDD geral](architecture/SDD.md).
+- **Arquitetura normativa:** [SDD geral](../architecture/SDD.md).
 
 > Este inventário consolida o conjunto tecnológico do projeto. Ele não substitui os SDDs, ADRs, READMEs de hardware tests ou o código-fonte. A presença de uma tecnologia nesta lista não significa, por si só, que ela esteja implementada ou validada.
 
@@ -26,16 +26,16 @@ Uma tecnologia pode ter estados diferentes por camada. Por exemplo, o PCM5102A e
 
 | Tecnologia / componente | Uso no projeto | Estado | Referência |
 |---|---|---|---|
-| ESP32-S3-WROOM-1 N16R8 | MCU principal, Wi-Fi integrado, execução do firmware | DECIDED; módulo identificado | [SDD geral](architecture/SDD.md) |
-| Flash de 16 MB | Armazenamento de firmware e dados | Identificada; particionamento em evolução | [SDD geral](architecture/SDD.md) |
-| PSRAM de 8 MB | Memória externa para buffers e recursos compatíveis | Identificada; estratégia de alocação deve ser medida | [SDD geral](architecture/SDD.md) |
-| TFT 2,8" com controlador ILI9341 | Interface visual SPI, resolução física 240 × 320 e UI landscape 320 × 240 | VALIDATED em bancada | [SDD Display](subsystems/display/SDD.md) |
-| Encoder rotativo HW-040 / KY-040 #1 | Entrada de rotação e botão | VALIDATED em bancada e integrado | [SDD Encoder](subsystems/encoder/SDD.md) |
-| DAC PCM5102A | Conversão de áudio digital I²S para saída analógica estéreo | DECIDED; caminho I²S e reprodução de referência validados na montagem documentada | [SDD Áudio](subsystems/audio/SDD.md) |
-| Transmissor Bluetooth externo | Recebe áudio analógico do DAC | DECIDED; não é um subsistema A2DP do ESP32 | [README principal](../README.md) |
-| BME280 | Temperatura, umidade relativa e pressão atmosférica | PROPOSED / PENDING validação e pinagem | [SDD geral](architecture/SDD.md) |
-| Segundo encoder HW-040 | Entrada física adicional | PROPOSED; sem GPIO reservado | [Mapa de GPIOs](GPIO_MAP.md) |
-| Circuito/medição de bateria | Alimentação e indicação de nível | PENDING | [SDD geral](architecture/SDD.md) |
+| ESP32-S3-WROOM-1 N16R8 | MCU principal, Wi-Fi integrado, execução do firmware | DECIDED; módulo identificado | [SDD geral](../architecture/SDD.md) |
+| Flash de 16 MB | Armazenamento de firmware e dados | Identificada; particionamento em evolução | [SDD geral](../architecture/SDD.md) |
+| PSRAM de 8 MB | Memória externa para buffers e recursos compatíveis | Identificada; estratégia de alocação deve ser medida | [SDD geral](../architecture/SDD.md) |
+| TFT 2,8" com controlador ILI9341 | Interface visual SPI, resolução física 240 × 320 e UI landscape 320 × 240 | VALIDATED em bancada | [SDD Display](../subsystems/display/SDD.md) |
+| Encoder rotativo HW-040 / KY-040 #1 | Entrada de rotação e botão | VALIDATED em bancada e integrado | [SDD Encoder](../subsystems/encoder/SDD.md) |
+| DAC PCM5102A | Conversão de áudio digital I²S para saída analógica estéreo | DECIDED; caminho I²S e reprodução de referência validados na montagem documentada | [SDD Áudio](../subsystems/audio/SDD.md) |
+| Transmissor Bluetooth externo | Recebe áudio analógico do DAC | DECIDED; não é um subsistema A2DP do ESP32 | [README principal](../../README.md) |
+| BME280 | Temperatura, umidade relativa e pressão atmosférica | PROPOSED / PENDING validação e pinagem | [SDD geral](../architecture/SDD.md) |
+| Segundo encoder HW-040 | Entrada física adicional | PROPOSED; sem GPIO reservado | [Mapa de GPIOs](../hardware/GPIO_MAP.md) |
+| Circuito/medição de bateria | Alimentação e indicação de nível | PENDING | [SDD geral](../architecture/SDD.md) |
 
 ### 2.1 GPIOs validados
 
@@ -47,7 +47,7 @@ O mapa centralizado é a fonte oficial para atribuições e estados elétricos. 
 | TFT ILI9341 | GPIO8 (RST), GPIO9 (DC), GPIO10 (CS), GPIO11 (MOSI), GPIO12 (SCLK) | VALIDATED |
 | PCM5102A | GPIO38 (BCLK), GPIO2 (LRCK/WS), GPIO1 (DOUT) | VALIDATED |
 
-MCLK externo não é utilizado na montagem I²S validada; o pino SCK do PCM5102A foi conectado ao GND. Consulte o [mapa de GPIOs](GPIO_MAP.md) e o [SDD de áudio](subsystems/audio/SDD.md) antes de reproduzir a montagem. Não derive novas atribuições a partir desta tabela: o mapa central contém regras e histórico de validação.
+MCLK externo não é utilizado na montagem I²S validada; o pino SCK do PCM5102A foi conectado ao GND. Consulte o [mapa de GPIOs](../hardware/GPIO_MAP.md) e o [SDD de áudio](../subsystems/audio/SDD.md) antes de reproduzir a montagem. Não derive novas atribuições a partir desta tabela: o mapa central contém regras e histórico de validação.
 
 ## 3. Plataforma de software e linguagens
 
@@ -63,7 +63,7 @@ MCLK externo não é utilizado na montagem I²S validada; o pino SCK do PCM5102A
 | GitHub | Repositório oficial, Issues, Pull Requests e planejamento | Adotado |
 | YAML | Manifestos/configuração de dependências gerenciadas | Adotado pelo ESP-IDF Component Manager |
 
-**Não é baseline:** Arduino-ESP32 como framework principal. Uma integração híbrida ESP-IDF + Arduino permanece possível somente mediante justificativa técnica e avaliação, conforme [ADR 0001](ADR/0001-framework-de-firmware.md).
+**Não é baseline:** Arduino-ESP32 como framework principal. Uma integração híbrida ESP-IDF + Arduino permanece possível somente mediante justificativa técnica e avaliação, conforme [ADR 0001](../ADR/0001-framework-de-firmware.md).
 
 ## 4. Bibliotecas e componentes de software
 
@@ -110,7 +110,7 @@ A configuração efetiva de cada recurso deve ser conferida no código, Kconfig 
 | `audio_output_i2s` | Saída PCM por I²S/DMA e diagnóstico do PCM5102A |
 | `firmware_version` | Geração do identificador de versão baseado no commit e timestamp |
 
-A lista representa os componentes próprios relevantes à arquitetura integrada; a existência de um componente não implica que todos os casos de uso futuros estejam concluídos. Ver [SDD geral](architecture/SDD.md) e SDDs de subsistemas.
+A lista representa os componentes próprios relevantes à arquitetura integrada; a existência de um componente não implica que todos os casos de uso futuros estejam concluídos. Ver [SDD geral](../architecture/SDD.md) e SDDs de subsistemas.
 
 ## 5. Protocolos, interfaces e formatos
 
@@ -177,7 +177,7 @@ A redistribuição definitiva deve respeitar requisitos de DMA, alinhamento, lat
 
 ### 7.1 Estrutura de validação
 
-Os projetos independentes em `hardware-tests/` são aplicações ESP-IDF autônomas. O inventário e as instruções gerais ficam em [hardware-tests/README.md](../hardware-tests/README.md); cada aplicação possui README próprio com procedimento, pinagem, resultados e riscos.
+Os projetos independentes em `hardware-tests/` são aplicações ESP-IDF autônomas. O inventário e as instruções gerais ficam em [hardware-tests/README.md](../../hardware-tests/README.md); cada aplicação possui README próprio com procedimento, pinagem, resultados e riscos.
 
 | Hardware test | Finalidade | Estado resumido |
 |---|---|---|
@@ -204,24 +204,24 @@ Os itens abaixo aparecem nos documentos de arquitetura como possibilidades ou et
 - **Auditoria de memória:** medições quantitativas e análise de buffers/stacks em operação simultânea.
 - **PCB:** somente após validação dos subsistemas e consolidação do mapa elétrico.
 
-Para catálogo e reprodução, consulte [Arquitetura de Web Radio](WEB_RADIO_ARCHITECTURE.md), cujo conteúdo é explicitamente uma proposta arquitetural para pesquisa e validação.
+Para catálogo e reprodução, consulte [Arquitetura de Web Radio](../architecture/WEB_RADIO_ARCHITECTURE.md), cujo conteúdo é explicitamente uma proposta arquitetural para pesquisa e validação.
 
 ## 9. Rastreabilidade documental
 
 | Assunto | Documento de referência |
 |---|---|
-| Visão geral, build, versão e estado do produto | [README principal](../README.md) |
-| Índice de documentação | [docs/README.md](README.md) |
-| Arquitetura, camadas, ownership e requisitos | [SDD geral](architecture/SDD.md) |
-| Framework e decisão ESP-IDF | [ADR 0001](ADR/0001-framework-de-firmware.md) |
-| Mapa central de GPIOs | [GPIO_MAP.md](GPIO_MAP.md) |
-| Display TFT / LVGL | [SDD Display](subsystems/display/SDD.md) |
-| Encoder HW-040 | [SDD Encoder](subsystems/encoder/SDD.md) |
-| ConfigManager / NVS | [SDD ConfigManager](subsystems/config-manager/SDD.md) |
-| Áudio / I²S / PCM5102A | [SDD Áudio](subsystems/audio/SDD.md) |
-| Descoberta e reprodução de estações | [Arquitetura de Web Radio](WEB_RADIO_ARCHITECTURE.md) |
-| Inventário e procedimentos dos testes de hardware | [Hardware Tests README](../hardware-tests/README.md) |
-| Dependências externas e versões exatas | [firmware/dependencies.lock](../firmware/dependencies.lock) |
+| Visão geral, build, versão e estado do produto | [README principal](../../README.md) |
+| Índice de documentação | [docs/README.md](../README.md) |
+| Arquitetura, camadas, ownership e requisitos | [SDD geral](../architecture/SDD.md) |
+| Framework e decisão ESP-IDF | [ADR 0001](../ADR/0001-framework-de-firmware.md) |
+| Mapa central de GPIOs | [GPIO_MAP.md](../hardware/GPIO_MAP.md) |
+| Display TFT / LVGL | [SDD Display](../subsystems/display/SDD.md) |
+| Encoder HW-040 | [SDD Encoder](../subsystems/encoder/SDD.md) |
+| ConfigManager / NVS | [SDD ConfigManager](../subsystems/config-manager/SDD.md) |
+| Áudio / I²S / PCM5102A | [SDD Áudio](../subsystems/audio/SDD.md) |
+| Descoberta e reprodução de estações | [Arquitetura de Web Radio](../architecture/WEB_RADIO_ARCHITECTURE.md) |
+| Inventário e procedimentos dos testes de hardware | [Hardware Tests README](../../hardware-tests/README.md) |
+| Dependências externas e versões exatas | [firmware/dependencies.lock](../../firmware/dependencies.lock) |
 
 ## 10. Manutenção deste inventário
 
