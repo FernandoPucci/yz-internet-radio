@@ -4,10 +4,10 @@ Este diretório reúne a documentação técnica e arquitetural do projeto. O [R
 
 ## Documentos de referência
 
-- [Inventário tecnológico](TECHNOLOGY_INVENTORY.md) — hardware, plataforma, bibliotecas, protocolos, técnicas, ferramentas e maturidade de cada tecnologia.
+- [Inventário tecnológico](reference/TECHNOLOGY_INVENTORY.md) — hardware, plataforma, bibliotecas, protocolos, técnicas, ferramentas e maturidade de cada tecnologia.
 - [SDD — Arquitetura geral](architecture/SDD.md) — camadas, responsabilidades, ownership, requisitos e contratos arquiteturais.
-- [Mapa de GPIOs](GPIO_MAP.md) — atribuições, estados elétricos e histórico de validação.
-- [Arquitetura de Web Radio](WEB_RADIO_ARCHITECTURE.md) — proposta de catálogo, fontes de estações e pipeline de reprodução.
+- [Mapa de GPIOs](hardware/GPIO_MAP.md) — atribuições, estados elétricos e histórico de validação.
+- [Arquitetura de Web Radio](architecture/WEB_RADIO_ARCHITECTURE.md) — proposta de catálogo, fontes de estações e pipeline de reprodução.
 - [ADR 0001 — Framework de firmware](ADR/0001-framework-de-firmware.md) — decisão por ESP-IDF como framework principal.
 
 ## SDDs de subsistemas
