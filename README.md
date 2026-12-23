@@ -350,6 +350,10 @@ O painel administrativo deverá permitir:
 - Não utilizar MD5 ou SHA-256 simples para armazenar senhas.
 - **Não haverá API REST pública nesta primeira versão.**
 
+## Documentação técnica
+
+O índice de documentos está em **[docs/README.md](docs/README.md)**. O inventário de hardware, software, bibliotecas, protocolos, técnicas e ferramentas está em **[docs/TECHNOLOGY_INVENTORY.md](docs/TECHNOLOGY_INVENTORY.md)**; ele diferencia tecnologias adotadas, implementadas, validadas e planejadas e aponta para os SDDs e procedimentos correspondentes.
+
 ## Arquitetura e documentação
 
 A arquitetura geral do produto está consolidada no **[SDD — Arquitetura geral](docs/architecture/SDD.md)**. O SDD geral organiza responsabilidades, interfaces, fluxos, decisões e pendências, sem substituir os documentos específicos de cada subsistema.
