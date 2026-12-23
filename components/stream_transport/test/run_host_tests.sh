@@ -33,5 +33,9 @@ gcc \
     -o "${IDLE_OUTPUT}"
 
 "${IDLE_OUTPUT}"
+
+python3 \
+    "${ROOT_DIR}/components/stream_transport/test/test_stream_transport_sync_model.py"
+
 echo "stream_transport ICY host tests: ok"
 echo "stream_transport idle timeout host tests: ok"

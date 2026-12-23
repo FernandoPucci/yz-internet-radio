@@ -190,6 +190,7 @@ struct stream_transport {
     stream_transport_icy_parser_t icy_parser;
     SemaphoreHandle_t lifecycle_mutex;
     SemaphoreHandle_t state_mutex;
+    SemaphoreHandle_t callback_mutex;
     SemaphoreHandle_t connection_done;
     SemaphoreHandle_t read_requested;
     TaskHandle_t task;
@@ -209,13 +210,17 @@ struct stream_transport {
     stream_transport_snapshot_t snapshot;
 };
 
-static void publish_event(
+static esp_err_t publish_event(
     stream_transport_t *transport,
     stream_transport_state_t state,
-    esp_err_t error);
+    esp_err_t error,
+    int64_t deadline_us);
+
+#define STREAM_TRANSPORT_NO_DEADLINE (-1LL)
 
 static bool is_transport_task(const stream_transport_t *transport)
 {
+    /* Every caller holds lifecycle_mutex before reading the task handle. */
     return transport != NULL &&
            transport->task != NULL &&
            xTaskGetCurrentTaskHandle() == transport->task;
@@ -311,20 +316,35 @@ static esp_err_t wait_for_generation(
     }
 }
 
-static void finish_session_locked(
+static esp_err_t finalize_snapshot_locked(
     stream_transport_t *transport,
-    uint32_t generation)
+    bool transition_to_idle)
 {
-    configASSERT(generation_completed(transport, generation));
-    atomic_store_explicit(&transport->running, false, memory_order_release);
     if (xSemaphoreTake(
             transport->state_mutex,
             pdMS_TO_TICKS(STREAM_TRANSPORT_STATE_LOCK_TIMEOUT_MS)) ==
-        pdTRUE) {
-        if (transport->snapshot.state == STREAM_TRANSPORT_STATE_STOPPING) {
-            transport->snapshot.state = STREAM_TRANSPORT_STATE_IDLE;
-        }
-        xSemaphoreGive(transport->state_mutex);
+        pdFALSE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    if (transition_to_idle &&
+        transport->snapshot.state == STREAM_TRANSPORT_STATE_STOPPING) {
+        transport->snapshot.state = STREAM_TRANSPORT_STATE_IDLE;
+    }
+    xSemaphoreGive(transport->state_mutex);
+    return ESP_OK;
+}
+
+static esp_err_t finish_session_locked(
+    stream_transport_t *transport,
+    uint32_t generation)
+{
+    if (!generation_completed(transport, generation)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const esp_err_t snapshot_err =
+        finalize_snapshot_locked(transport, true);
+    if (snapshot_err != ESP_OK) {
+        return snapshot_err;
     }
     transport->task = NULL;
     transport->task_created = false;
@@ -334,16 +354,27 @@ static void finish_session_locked(
         &transport->stop_in_progress,
         false,
         memory_order_release);
+    return ESP_OK;
 }
 
 static esp_err_t prepare_stop_locked(
     stream_transport_t *transport,
     uint32_t generation,
-    bool allow_callback)
+    bool allow_callback,
+    int64_t deadline_us)
 {
     if (generation_completed(transport, generation)) {
-        finish_session_locked(transport, generation);
-        return ESP_OK;
+        const esp_err_t finish_err =
+            finish_session_locked(transport, generation);
+        if (finish_err != ESP_OK) {
+            transport->lifecycle_phase =
+                STREAM_TRANSPORT_LIFECYCLE_STOP_TIMEOUT;
+            atomic_store_explicit(
+                &transport->stop_in_progress,
+                false,
+                memory_order_release);
+        }
+        return finish_err;
     }
 
     if (xSemaphoreTake(
@@ -358,15 +389,25 @@ static esp_err_t prepare_stop_locked(
     }
 
     atomic_store_explicit(&transport->running, false, memory_order_release);
-    transport->snapshot.state = STREAM_TRANSPORT_STATE_STOPPING;
+    const bool terminal_error =
+        transport->snapshot.state == STREAM_TRANSPORT_STATE_ERROR;
+    if (!terminal_error) {
+        transport->snapshot.state = STREAM_TRANSPORT_STATE_STOPPING;
+    }
     const bool publish_stopping =
         allow_callback &&
-        transport->stopping_published_generation != generation;
-    if (publish_stopping) {
-        transport->stopping_published_generation = generation;
-    }
+        transport->stopping_published_generation != generation &&
+        !terminal_error;
     xSemaphoreGive(transport->state_mutex);
 
+    if (terminal_error) {
+        /*
+         * ERROR is already the terminal result for this generation. Do not
+         * publish STOPPING or allow finish_session_locked() to turn it into
+         * IDLE.
+         */
+        transport->stopping_published_generation = generation;
+    }
     if (!publish_stopping) {
         transport->lifecycle_phase =
             STREAM_TRANSPORT_LIFECYCLE_WAITING_COMPLETION;
@@ -381,15 +422,26 @@ static esp_err_t prepare_stop_locked(
      */
     transport->lifecycle_phase = STREAM_TRANSPORT_LIFECYCLE_CALLBACK;
     xSemaphoreGive(transport->lifecycle_mutex);
-    publish_event(
+    const esp_err_t callback_err = publish_event(
         transport,
         STREAM_TRANSPORT_STATE_STOPPING,
-        ESP_OK);
+        ESP_OK,
+        deadline_us);
     configASSERT(
         xSemaphoreTake(
             transport->lifecycle_mutex,
             portMAX_DELAY) == pdTRUE);
 
+    if (callback_err != ESP_OK) {
+        transport->lifecycle_phase =
+            STREAM_TRANSPORT_LIFECYCLE_STOP_TIMEOUT;
+        atomic_store_explicit(
+            &transport->stop_in_progress,
+            false,
+            memory_order_release);
+        return callback_err;
+    }
+    transport->stopping_published_generation = generation;
     if (transport->lifecycle_phase !=
             STREAM_TRANSPORT_LIFECYCLE_CALLBACK ||
         transport->stop_generation != generation) {
@@ -422,7 +474,18 @@ static esp_err_t wait_and_finish_stop(
     }
     if (wait_err == ESP_OK &&
         generation_completed(transport, generation)) {
-        finish_session_locked(transport, generation);
+        const esp_err_t finish_err =
+            finish_session_locked(transport, generation);
+        if (finish_err != ESP_OK) {
+            transport->lifecycle_phase =
+                STREAM_TRANSPORT_LIFECYCLE_STOP_TIMEOUT;
+            atomic_store_explicit(
+                &transport->stop_in_progress,
+                false,
+                memory_order_release);
+            xSemaphoreGive(transport->lifecycle_mutex);
+            return finish_err;
+        }
         xSemaphoreGive(transport->lifecycle_mutex);
         return ESP_OK;
     }
@@ -479,17 +542,58 @@ static void log_transport_memory(
         psram_largest);
 }
 
-static void publish_event(
+static esp_err_t publish_event(
     stream_transport_t *transport,
     stream_transport_state_t state,
-    esp_err_t error)
+    esp_err_t error,
+    int64_t deadline_us)
 {
-    if (transport->config.event_sink != NULL) {
-        transport->config.event_sink(
-            state,
-            error,
-            transport->config.sink_context);
+    if (transport->config.event_sink == NULL) {
+        return ESP_OK;
     }
+
+    if (deadline_us == STREAM_TRANSPORT_NO_DEADLINE) {
+        if (xSemaphoreTake(
+                transport->callback_mutex,
+                portMAX_DELAY) != pdTRUE) {
+            return ESP_ERR_TIMEOUT;
+        }
+    } else {
+        for (;;) {
+            const int64_t now_us = esp_timer_get_time();
+            if (now_us >= deadline_us) {
+                return ESP_ERR_TIMEOUT;
+            }
+            if (xSemaphoreTake(
+                    transport->callback_mutex,
+                    STREAM_TRANSPORT_STOP_POLL_TICKS) == pdTRUE) {
+                if (esp_timer_get_time() >= deadline_us) {
+                    xSemaphoreGive(transport->callback_mutex);
+                    return ESP_ERR_TIMEOUT;
+                }
+                break;
+            }
+        }
+    }
+
+    transport->config.event_sink(
+        state,
+        error,
+        transport->config.sink_context);
+    xSemaphoreGive(transport->callback_mutex);
+    return ESP_OK;
+}
+
+static bool error_wins_cancellation(stream_transport_t *transport)
+{
+    configASSERT(
+        xSemaphoreTake(
+            transport->state_mutex,
+            portMAX_DELAY) == pdTRUE);
+    const bool wins =
+        atomic_load_explicit(&transport->running, memory_order_acquire);
+    xSemaphoreGive(transport->state_mutex);
+    return wins;
 }
 
 static void set_state(
@@ -512,7 +616,11 @@ static void set_state(
         xSemaphoreGive(transport->state_mutex);
     }
     if (publish) {
-        publish_event(transport, state, error);
+        (void)publish_event(
+            transport,
+            state,
+            error,
+            STREAM_TRANSPORT_NO_DEADLINE);
     }
 }
 
@@ -857,19 +965,23 @@ static void transport_task(void *context)
 {
     stream_transport_t *transport = (stream_transport_t *)context;
     const uint32_t generation = transport->task_generation;
+    bool error_observed_while_running = false;
     set_state(transport, STREAM_TRANSPORT_STATE_CONNECTING, ESP_OK);
     esp_err_t err = open_client(transport);
     if (err != ESP_OK) {
+        error_observed_while_running =
+            error_wins_cancellation(transport);
         cleanup_http_client(transport);
     } else {
         set_state(transport, STREAM_TRANSPORT_STATE_STREAMING, ESP_OK);
     }
 
-    if (xSemaphoreTake(transport->state_mutex, pdMS_TO_TICKS(100)) ==
-        pdTRUE) {
-        transport->snapshot.last_error = err;
-        xSemaphoreGive(transport->state_mutex);
-    }
+    configASSERT(
+        xSemaphoreTake(
+            transport->state_mutex,
+            portMAX_DELAY) == pdTRUE);
+    transport->snapshot.last_error = err;
+    xSemaphoreGive(transport->state_mutex);
     xSemaphoreGive(transport->connection_done);
 
     if (err == ESP_OK) {
@@ -900,6 +1012,8 @@ static void transport_task(void *context)
                     transport->read_buffer,
                     (size_t)read);
                 if (err != ESP_OK) {
+                    error_observed_while_running =
+                        error_wins_cancellation(transport);
                     break;
                 }
                 stream_transport_idle_tracker_record_activity(
@@ -911,6 +1025,8 @@ static void transport_task(void *context)
                 if (esp_http_client_is_complete_data_received(
                         transport->client)) {
                     err = ESP_ERR_INVALID_STATE;
+                    error_observed_while_running =
+                        error_wins_cancellation(transport);
                     break;
                 }
             }
@@ -925,51 +1041,50 @@ static void transport_task(void *context)
                         "stream idle timeout after %" PRId64 " ms",
                         (now_us - idle_tracker.last_activity_us) / 1000LL);
                     err = ESP_ERR_TIMEOUT;
+                    error_observed_while_running =
+                        error_wins_cancellation(transport);
                     break;
                 }
                 vTaskDelay(pdMS_TO_TICKS(10U));
                 continue;
             }
             err = ESP_FAIL;
+            error_observed_while_running =
+                error_wins_cancellation(transport);
             break;
         }
     }
 
     cleanup_http_client(transport);
 
-    bool report_error = false;
-    if (xSemaphoreTake(transport->state_mutex, pdMS_TO_TICKS(100)) ==
-        pdTRUE) {
-        report_error =
-            atomic_load_explicit(&transport->running, memory_order_acquire) &&
-            err != ESP_OK;
-        atomic_store_explicit(
-            &transport->running,
-            false,
-            memory_order_release);
-        if (report_error) {
-            ++transport->snapshot.read_errors;
-            transport->snapshot.state = STREAM_TRANSPORT_STATE_ERROR;
-            transport->snapshot.last_error = err;
-        } else if (transport->snapshot.state !=
-                       STREAM_TRANSPORT_STATE_ERROR &&
-                   transport->snapshot.state !=
-                       STREAM_TRANSPORT_STATE_STOPPING) {
-            transport->snapshot.state = STREAM_TRANSPORT_STATE_IDLE;
-        }
-        xSemaphoreGive(transport->state_mutex);
-    } else {
-        report_error =
-            atomic_load_explicit(&transport->running, memory_order_acquire) &&
-            err != ESP_OK;
-        atomic_store_explicit(
-            &transport->running,
-            false,
-            memory_order_release);
+    const bool report_error =
+        error_observed_while_running && err != ESP_OK;
+    configASSERT(
+        xSemaphoreTake(
+            transport->state_mutex,
+            portMAX_DELAY) == pdTRUE);
+    atomic_store_explicit(
+        &transport->running,
+        false,
+        memory_order_release);
+    if (report_error) {
+        ++transport->snapshot.read_errors;
+        transport->snapshot.state = STREAM_TRANSPORT_STATE_ERROR;
+        transport->snapshot.last_error = err;
+    } else if (transport->snapshot.state !=
+                   STREAM_TRANSPORT_STATE_ERROR &&
+               transport->snapshot.state !=
+                   STREAM_TRANSPORT_STATE_STOPPING) {
+        transport->snapshot.state = STREAM_TRANSPORT_STATE_IDLE;
     }
+    xSemaphoreGive(transport->state_mutex);
 
     if (report_error) {
-        publish_event(transport, STREAM_TRANSPORT_STATE_ERROR, err);
+        (void)publish_event(
+            transport,
+            STREAM_TRANSPORT_STATE_ERROR,
+            err,
+            STREAM_TRANSPORT_NO_DEADLINE);
     }
 
     /*
@@ -1042,11 +1157,13 @@ esp_err_t stream_transport_create(
         config->url);
     created->state_mutex = xSemaphoreCreateMutex();
     created->lifecycle_mutex = xSemaphoreCreateMutex();
+    created->callback_mutex = xSemaphoreCreateMutex();
     created->connection_done = xSemaphoreCreateBinary();
     created->read_requested = xSemaphoreCreateBinary();
     created->read_buffer = malloc(config->read_buffer_bytes);
     if (created->lifecycle_mutex == NULL ||
         created->state_mutex == NULL ||
+        created->callback_mutex == NULL ||
         created->connection_done == NULL ||
         created->read_requested == NULL ||
         created->read_buffer == NULL) {
@@ -1055,6 +1172,9 @@ esp_err_t stream_transport_create(
         }
         if (created->state_mutex != NULL) {
             vSemaphoreDelete(created->state_mutex);
+        }
+        if (created->callback_mutex != NULL) {
+            vSemaphoreDelete(created->callback_mutex);
         }
         if (created->connection_done != NULL) {
             vSemaphoreDelete(created->connection_done);
@@ -1135,14 +1255,15 @@ esp_err_t stream_transport_connect(stream_transport_t *transport)
         ESP_ERR_INVALID_STATE,
         TAG,
         "transport is not initialized");
-    if (is_transport_task(transport)) {
-        return ESP_ERR_INVALID_STATE;
-    }
     if (xSemaphoreTake(
             transport->lifecycle_mutex,
             pdMS_TO_TICKS(STREAM_TRANSPORT_LIFECYCLE_LOCK_TIMEOUT_MS)) !=
         pdTRUE) {
         return ESP_ERR_TIMEOUT;
+    }
+    if (is_transport_task(transport)) {
+        xSemaphoreGive(transport->lifecycle_mutex);
+        return ESP_ERR_INVALID_STATE;
     }
 
     if (transport->lifecycle_phase !=
@@ -1286,14 +1407,15 @@ esp_err_t stream_transport_stop(stream_transport_t *transport)
         ESP_ERR_INVALID_ARG,
         TAG,
         "transport is null");
-    if (is_transport_task(transport)) {
-        return ESP_ERR_INVALID_STATE;
-    }
     if (xSemaphoreTake(
             transport->lifecycle_mutex,
             pdMS_TO_TICKS(STREAM_TRANSPORT_LIFECYCLE_LOCK_TIMEOUT_MS)) !=
         pdTRUE) {
         return ESP_ERR_TIMEOUT;
+    }
+    if (is_transport_task(transport)) {
+        xSemaphoreGive(transport->lifecycle_mutex);
+        return ESP_ERR_INVALID_STATE;
     }
 
     if (transport->lifecycle_phase ==
@@ -1340,7 +1462,8 @@ esp_err_t stream_transport_stop(stream_transport_t *transport)
             return ESP_ERR_INVALID_STATE;
         }
         generation = transport->stop_generation;
-        allow_callback = false;
+        allow_callback =
+            transport->stopping_published_generation != generation;
         break;
     case STREAM_TRANSPORT_LIFECYCLE_IDLE:
     default:
@@ -1354,9 +1477,18 @@ esp_err_t stream_transport_stop(stream_transport_t *transport)
     }
 
     if (generation_completed(transport, generation)) {
-        finish_session_locked(transport, generation);
+        const esp_err_t finish_err =
+            finish_session_locked(transport, generation);
+        if (finish_err != ESP_OK) {
+            transport->lifecycle_phase =
+                STREAM_TRANSPORT_LIFECYCLE_STOP_TIMEOUT;
+            atomic_store_explicit(
+                &transport->stop_in_progress,
+                false,
+                memory_order_release);
+        }
         xSemaphoreGive(transport->lifecycle_mutex);
-        return ESP_OK;
+        return finish_err;
     }
 
     const int64_t start_us = esp_timer_get_time();
@@ -1381,7 +1513,8 @@ esp_err_t stream_transport_stop(stream_transport_t *transport)
     err = prepare_stop_locked(
         transport,
         generation,
-        allow_callback);
+        allow_callback,
+        deadline_us);
     if (err != ESP_OK) {
         xSemaphoreGive(transport->lifecycle_mutex);
         return err;
@@ -1420,6 +1553,7 @@ static void release_transport_resources(stream_transport_t *transport)
 {
     vSemaphoreDelete(transport->lifecycle_mutex);
     vSemaphoreDelete(transport->state_mutex);
+    vSemaphoreDelete(transport->callback_mutex);
     vSemaphoreDelete(transport->connection_done);
     vSemaphoreDelete(transport->read_requested);
     free(transport->read_buffer);
@@ -1428,7 +1562,8 @@ static void release_transport_resources(stream_transport_t *transport)
 
 static esp_err_t prepare_destroy_locked(
     stream_transport_t *transport,
-    uint32_t generation)
+    uint32_t generation,
+    int64_t deadline_us)
 {
     if (generation_completed(transport, generation)) {
         return ESP_OK;
@@ -1456,23 +1591,39 @@ static esp_err_t prepare_destroy_locked(
         return ESP_ERR_TIMEOUT;
     }
     atomic_store_explicit(&transport->running, false, memory_order_release);
-    transport->snapshot.state = STREAM_TRANSPORT_STATE_STOPPING;
-    transport->stopping_published_generation = generation;
+    const bool terminal_error =
+        transport->snapshot.state == STREAM_TRANSPORT_STATE_ERROR;
+    if (!terminal_error) {
+        transport->snapshot.state = STREAM_TRANSPORT_STATE_STOPPING;
+    }
     xSemaphoreGive(transport->state_mutex);
 
     /*
      * Keep DESTROYING visible while the callback runs. Reentrant lifecycle
      * calls therefore fail without ever observing a destroyable object.
      */
+    if (terminal_error) {
+        transport->stopping_published_generation = generation;
+        return ESP_OK;
+    }
     xSemaphoreGive(transport->lifecycle_mutex);
-    publish_event(
+    const esp_err_t callback_err = publish_event(
         transport,
         STREAM_TRANSPORT_STATE_STOPPING,
-        ESP_OK);
+        ESP_OK,
+        deadline_us);
     configASSERT(
         xSemaphoreTake(
             transport->lifecycle_mutex,
             portMAX_DELAY) == pdTRUE);
+    if (callback_err != ESP_OK) {
+        atomic_store_explicit(
+            &transport->stop_in_progress,
+            false,
+            memory_order_release);
+        return callback_err;
+    }
+    transport->stopping_published_generation = generation;
     if (transport->lifecycle_phase !=
             STREAM_TRANSPORT_LIFECYCLE_DESTROYING ||
         transport->stop_generation != generation) {
@@ -1494,14 +1645,15 @@ esp_err_t stream_transport_destroy(stream_transport_t *transport)
         ESP_ERR_INVALID_ARG,
         TAG,
         "transport is null");
-    if (is_transport_task(transport)) {
-        return ESP_ERR_INVALID_STATE;
-    }
     if (xSemaphoreTake(
             transport->lifecycle_mutex,
             pdMS_TO_TICKS(STREAM_TRANSPORT_LIFECYCLE_LOCK_TIMEOUT_MS)) !=
         pdTRUE) {
         return ESP_ERR_TIMEOUT;
+    }
+    if (is_transport_task(transport)) {
+        xSemaphoreGive(transport->lifecycle_mutex);
+        return ESP_ERR_INVALID_STATE;
     }
 
     if (transport->lifecycle_phase ==
@@ -1585,7 +1737,10 @@ esp_err_t stream_transport_destroy(stream_transport_t *transport)
         &transport->stop_in_progress,
         true,
         memory_order_release);
-    err = prepare_destroy_locked(transport, generation);
+    err = prepare_destroy_locked(
+        transport,
+        generation,
+        deadline_us);
     if (err != ESP_OK) {
         xSemaphoreGive(transport->lifecycle_mutex);
         return err;
@@ -1605,6 +1760,16 @@ esp_err_t stream_transport_destroy(stream_transport_t *transport)
             STREAM_TRANSPORT_LIFECYCLE_DESTROYING &&
         transport->stop_generation == generation &&
         transport->client == NULL) {
+        const esp_err_t snapshot_err =
+            finalize_snapshot_locked(transport, true);
+        if (snapshot_err != ESP_OK) {
+            atomic_store_explicit(
+                &transport->stop_in_progress,
+                false,
+                memory_order_release);
+            xSemaphoreGive(transport->lifecycle_mutex);
+            return snapshot_err;
+        }
         transport->task = NULL;
         transport->task_created = false;
         xSemaphoreGive(transport->lifecycle_mutex);
