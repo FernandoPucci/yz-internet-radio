@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #define UI_WIFI_SSID_MAX_LEN 32U
+#define UI_AUDIO_METADATA_MAX_LEN 256U
 
 typedef enum {
     UI_LAST_INPUT_EVENT_NONE = 0,
@@ -64,10 +65,25 @@ typedef enum {
     UI_AUDIO_PATTERN_STEREO,
 } ui_audio_pattern_t;
 
+typedef enum {
+    UI_AUDIO_CODEC_UNKNOWN = 0,
+    UI_AUDIO_CODEC_AAC,
+} ui_audio_codec_t;
+
 typedef struct {
     bool available;
     bool diagnostic_mode;
     ui_audio_state_t state;
+    bool format_valid;
+    ui_audio_codec_t codec;
+    uint32_t audio_sample_rate_hz;
+    uint8_t audio_channels;
+    uint8_t audio_bits_per_sample;
+    uint32_t audio_bitrate_bps;
+    bool metadata_valid;
+    bool metadata_truncated;
+    size_t metadata_bytes;
+    char metadata[UI_AUDIO_METADATA_MAX_LEN + 1U];
     ui_audio_pattern_t pattern;
     bool left_active;
     bool right_active;

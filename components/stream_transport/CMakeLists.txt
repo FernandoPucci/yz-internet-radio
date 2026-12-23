@@ -1,5 +1,8 @@
 idf_component_register(
-    SRCS "src/stream_transport.c"
+    SRCS
+        "src/stream_transport.c"
+        "src/stream_transport_idle.c"
+        "src/stream_transport_icy.c"
     INCLUDE_DIRS "include"
     REQUIRES
         esp_common

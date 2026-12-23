@@ -31,6 +31,7 @@ Este diretório reúne a documentação técnica e arquitetural do projeto. O [R
 ## Implementação e instruções de subsistemas
 
 - [Implementação da Issue #9 — Encoder HW-040](subsystems/encoder/ISSUE_9_IMPLEMENTATION.md) — escopo e histórico da implementação do primeiro encoder.
+- [Plano de teste da integração real do StreamTransport](subsystems/audio/TESTE_INTEGRACAO_STREAM.md) — matriz futura para ICY, chunked, redirects, timeout, HTTP e DNS.
 
 ## Testes de hardware
 

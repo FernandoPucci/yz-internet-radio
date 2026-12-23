@@ -15,6 +15,7 @@ static const char *TAG = "application";
 
 struct application_controller {
     QueueHandle_t event_queue;
+    QueueHandle_t metadata_queue;
     SemaphoreHandle_t state_mutex;
     SemaphoreHandle_t stopped;
     TaskHandle_t task;
@@ -73,6 +74,38 @@ static void update_state(
             controller->state.playback_state =
                 (application_playback_state_t)event->payload.audio.state;
             controller->state.playback_error = event->payload.audio.error;
+            controller->state.audio_format_valid =
+                event->payload.audio.format_valid;
+            if (event->payload.audio.format_valid) {
+                controller->state.audio_codec =
+                    (application_audio_codec_t)event->payload.audio.codec;
+                controller->state.audio_sample_rate_hz =
+                    event->payload.audio.sample_rate_hz;
+                controller->state.audio_channels =
+                    event->payload.audio.channels;
+                controller->state.audio_bits_per_sample =
+                    event->payload.audio.bits_per_sample;
+                controller->state.audio_bitrate_bps =
+                    event->payload.audio.bitrate_bps;
+            } else {
+                controller->state.audio_codec =
+                    APPLICATION_AUDIO_CODEC_UNKNOWN;
+                controller->state.audio_sample_rate_hz = 0U;
+                controller->state.audio_channels = 0U;
+                controller->state.audio_bits_per_sample = 0U;
+                controller->state.audio_bitrate_bps = 0U;
+            }
+            if (event->payload.audio.state ==
+                    APPLICATION_PLAYBACK_STATE_CONNECTING ||
+                event->payload.audio.state ==
+                    APPLICATION_PLAYBACK_STATE_STANDBY ||
+                event->payload.audio.state ==
+                    APPLICATION_PLAYBACK_STATE_ERROR) {
+                controller->state.audio_metadata_valid = false;
+                controller->state.audio_metadata_truncated = false;
+                controller->state.audio_metadata_bytes = 0U;
+                controller->state.audio_metadata[0] = '\0';
+            }
         }
         break;
     case APPLICATION_EVENT_NONE:
@@ -98,15 +131,42 @@ static void update_state(
     }
 }
 
+static void update_metadata(
+    application_controller_t *controller,
+    const application_audio_metadata_t *metadata)
+{
+    if (xSemaphoreTake(controller->state_mutex, portMAX_DELAY) != pdTRUE) {
+        return;
+    }
+    controller->state.audio_metadata_valid = metadata->bytes > 0U;
+    controller->state.audio_metadata_truncated = metadata->truncated;
+    controller->state.audio_metadata_bytes = metadata->bytes;
+    if (metadata->bytes > 0U) {
+        memcpy(
+            controller->state.audio_metadata,
+            metadata->text,
+            metadata->bytes);
+        controller->state.audio_metadata[metadata->bytes] = '\0';
+    } else {
+        controller->state.audio_metadata[0] = '\0';
+    }
+    xSemaphoreGive(controller->state_mutex);
+}
+
 static void application_task(void *context)
 {
     application_controller_t *controller =
         (application_controller_t *)context;
     application_event_t event;
+    application_audio_metadata_t metadata;
 
     ESP_LOGI(TAG, "application controller task started");
 
     while (controller->running) {
+        if (xQueueReceive(controller->metadata_queue, &metadata, 0) ==
+            pdPASS) {
+            update_metadata(controller, &metadata);
+        }
         if (xQueueReceive(
                 controller->event_queue,
                 &event,
@@ -164,13 +224,20 @@ esp_err_t application_controller_create(
     created->event_queue = xQueueCreate(
         config->event_queue_length,
         sizeof(application_event_t));
+    created->metadata_queue = xQueueCreate(
+        1U,
+        sizeof(application_audio_metadata_t));
     created->state_mutex = xSemaphoreCreateMutex();
     created->stopped = xSemaphoreCreateBinary();
     if (created->event_queue == NULL ||
+        created->metadata_queue == NULL ||
         created->state_mutex == NULL ||
         created->stopped == NULL) {
         if (created->event_queue != NULL) {
             vQueueDelete(created->event_queue);
+        }
+        if (created->metadata_queue != NULL) {
+            vQueueDelete(created->metadata_queue);
         }
         if (created->state_mutex != NULL) {
             vSemaphoreDelete(created->state_mutex);
@@ -259,6 +326,9 @@ esp_err_t application_controller_destroy(application_controller_t *controller)
     if (controller->event_queue != NULL) {
         vQueueDelete(controller->event_queue);
     }
+    if (controller->metadata_queue != NULL) {
+        vQueueDelete(controller->metadata_queue);
+    }
     if (controller->state_mutex != NULL) {
         vSemaphoreDelete(controller->state_mutex);
     }
@@ -297,6 +367,38 @@ esp_err_t application_controller_publish(
     }
 
     return ESP_OK;
+}
+
+esp_err_t application_controller_publish_audio_metadata(
+    application_controller_t *controller,
+    const char *metadata,
+    size_t bytes)
+{
+    ESP_RETURN_ON_FALSE(
+        controller != NULL && controller->metadata_queue != NULL &&
+            (metadata != NULL || bytes == 0U),
+        ESP_ERR_INVALID_ARG,
+        TAG,
+        "invalid audio metadata arguments");
+
+    application_audio_metadata_t item = {0};
+    item.truncated = bytes > APPLICATION_AUDIO_METADATA_MAX_LEN;
+    item.bytes = bytes;
+    if (item.bytes > APPLICATION_AUDIO_METADATA_MAX_LEN) {
+        item.bytes = APPLICATION_AUDIO_METADATA_MAX_LEN;
+    }
+    if (item.bytes > 0U) {
+        memcpy(item.text, metadata, item.bytes);
+    }
+    item.text[item.bytes] = '\0';
+
+    /*
+     * The queue has exactly one slot and xQueueOverwrite never waits. A
+     * newer title replaces stale metadata without affecting audio or input.
+     */
+    return xQueueOverwrite(controller->metadata_queue, &item) == pdPASS
+               ? ESP_OK
+               : ESP_ERR_TIMEOUT;
 }
 
 esp_err_t application_controller_get_state(

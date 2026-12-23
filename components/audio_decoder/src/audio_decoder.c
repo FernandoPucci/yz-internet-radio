@@ -332,6 +332,7 @@ static esp_err_t update_format(audio_decoder_t *decoder)
         return ESP_ERR_NOT_SUPPORTED;
     }
     decoder->format = (audio_decoder_format_t) {
+        .codec = decoder->config.codec,
         .sample_rate_hz = info.sample_rate,
         .channels = info.channel,
         .bits_per_sample = info.bits_per_sample,

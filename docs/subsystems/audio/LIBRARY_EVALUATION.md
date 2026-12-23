@@ -3,8 +3,9 @@
 - **Issue:** #4 — Internet Streaming
 - **Data:** 2026-12-22
 - **Baseline:** ESP-IDF 5.5.7 / ESP32-S3-WROOM-1 N16R8
-- **Status:** decoder/transport integrados no firmware; reprodução física ainda
-  pendente
+- **Status:** decoder/transport integrados no firmware; reprodução física do
+  stream de referência confirmada pelo usuário. Testes específicos de
+  redirects, chunked, falhas e integração ICY ainda estão pendentes.
 
 ## 1. Decisão inicial
 
@@ -22,8 +23,9 @@ A documentação da versão informa:
 - API Simple Decoder para entrada fragmentada e streaming sem seek.
 
 AAC-Plus é a família que contempla o uso de SBR observado no stream de
-referência. A reprodução do stream real ainda precisa ser demonstrada no
-hardware; a documentação não substitui esse teste.
+referência. A reprodução do stream real e a apresentação de codec e bitrate
+foram confirmadas pelo usuário no hardware; a documentação não substitui os
+testes controlados das demais variantes de transporte.
 
 ## 2. Transporte
 
@@ -42,8 +44,10 @@ Responsabilidades previstas para `stream_transport`:
 - entregar somente payload de áudio ao buffer do decoder;
 - cancelar a operação cooperativamente.
 
-O suporte efetivo a chunked transfer e ICY será coberto por testes do
-componente, não presumido apenas pela existência do cliente HTTP.
+O parser ICY incremental possui teste host-side para fragmentação, padding e
+stream sem ICY. O suporte efetivo a chunked continua delegado ao
+`esp_http_client` nativo e será coberto por teste de integração, não presumido
+apenas pela existência do cliente HTTP.
 
 ## 3. Alternativas avaliadas
 
@@ -83,7 +87,8 @@ Riscos restantes:
 
 - o stream pode usar configuração AAC diferente da observada no VLC;
 - AAC-Plus pode exigir mais memória que o disponível na RAM interna;
-- o servidor pode usar ICY, chunked ou framing que exija parser adicional;
+    - a integração com servidor pode usar variantes ICY, chunked ou framing
+      que ainda exigem teste controlado;
 - a versão escolhida ainda precisa ser compilada e exercitada com vetor AAC
   SBR e com o stream de referência.
 
@@ -101,13 +106,14 @@ Uma captura do stream de referência em 2026-12-22 confirmou:
 Essa captura valida o formato do tráfego para os testes de software, mas não
 substitui a reprodução no hardware.
 
-## 7. Próxima validação
+## 7. Validações ainda necessárias
 
-Antes da integração ponta a ponta:
+Após a integração ponta a ponta já exercitada no stream de referência, ainda é
+necessário:
 
-1. executar testes do parser ICY com blocos fragmentados e metadata;
-2. validar a API Simple Decoder com vetor AAC-Plus/SBR;
-3. medir heap, maior bloco livre e stack com Wi-Fi/TLS/UI ativos;
-4. compilar e gravar o firmware padrão;
-5. confirmar no hardware o estado `PLAYING`, PCM e áudio no PCM5102A;
-6. testar Stop/Play, perda de Wi-Fi e reconexão sem travamento.
+1. executar testes de integração do transporte com servidor controlado;
+2. medir heap, maior bloco livre e stack com Wi-Fi/TLS/UI ativos;
+3. testar Stop/Play, perda de Wi-Fi e reconexão sem travamento em uma matriz
+   controlada;
+4. anexar evidências individualizadas de redirects, chunked, ICY, stream sem
+   ICY, timeout, erros HTTP e erro DNS.

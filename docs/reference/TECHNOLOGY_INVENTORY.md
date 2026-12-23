@@ -123,7 +123,7 @@ A lista representa os componentes próprios relevantes à arquitetura integrada;
 | HTTP redirects | Seguir redirecionamentos de servidores de stream | Implementado no transporte |
 | HTTP chunked transfer encoding | Receber respostas em blocos | Implementado no transporte |
 | ICY metadata / `icy-metaint` | Extrair metadados in-band quando fornecidos pela emissora | Parser genérico implementado; disponibilidade depende do servidor |
-| AAC / AAC-Plus / HE-AAC (AAC-SBR) | Codec do stream de referência | Decodificação integrada e reprodução de referência confirmada |
+| AAC / AAC-Plus / HE-AAC (AAC-SBR) | Codec do stream de referência | Decodificação integrada, reprodução e codec/bitrate observados na UI |
 | PCM signed 16-bit estéreo | Formato de saída do decoder | Utilizado pelo pipeline |
 | PCM signed 32-bit estéreo | Formato entregue ao componente I²S | Utilizado pelo pipeline |
 | I²S Philips, estéreo | Interface digital ESP32-S3 → PCM5102A | VALIDATED na montagem documentada |

@@ -47,6 +47,12 @@ typedef struct {
 typedef void (*audio_engine_event_sink_t)(
     audio_engine_state_t state,
     esp_err_t error,
+    const audio_engine_snapshot_t *snapshot,
+    void *context);
+
+typedef void (*audio_engine_metadata_sink_t)(
+    const char *metadata,
+    size_t bytes,
     void *context);
 
 void audio_engine_config_default(audio_engine_config_t *config);
@@ -55,7 +61,9 @@ esp_err_t audio_engine_create(
     audio_engine_t **engine,
     const audio_engine_config_t *config,
     audio_engine_event_sink_t event_sink,
-    void *event_context);
+    void *event_context,
+    audio_engine_metadata_sink_t metadata_sink,
+    void *metadata_context);
 esp_err_t audio_engine_initialize(audio_engine_t *engine);
 esp_err_t audio_engine_start(audio_engine_t *engine);
 esp_err_t audio_engine_stop(audio_engine_t *engine);

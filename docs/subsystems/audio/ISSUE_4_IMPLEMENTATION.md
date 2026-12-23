@@ -2,9 +2,17 @@
 
 ## Status
 
-- Implementação de software da sessão de streaming concluída nesta etapa.
-- Build padrão e build diagnóstico concluídos.
+- Implementação de software da sessão de streaming concluída nesta etapa,
+  incluindo timeout ocioso acumulado, política de `Content-Type`, separação
+  ICY e projeção de formato pelo Application Controller.
+- Build padrão, build diagnóstico e testes host-side do parser ICY concluídos.
+- A referência da janela de inatividade foi corrigida: cada leitura positiva
+  agora registra o instante atual, em vez de zerar a referência monotônica.
+- O teste host-side do timeout comprova que uma leitura positiva reinicia a
+  janela de 15 s; os builds padrão e diagnóstico continuam aprovados.
 - Flash físico e execução do firmware foram realizados pelo usuário.
+- Codec e bitrate do stream de referência foram observados corretamente na tela
+  física durante a reprodução.
 - O agente não executou novo flash nesta sessão.
 - A Issue permanece aberta até a revisão do relatório final e autorização
   explícita de encerramento.
@@ -105,8 +113,9 @@ Comandos executados:
 
 ```text
 idf.py build
-idf.py -B /tmp/opencode/yz-internet-radio-build-diagnostic build
+idf.py -B /tmp/opencode/issue4-diagnostic/build build
 ./components/config_manager/test/run_host_tests.sh
+./components/stream_transport/test/run_host_tests.sh
 git diff --check
 ```
 
@@ -114,8 +123,16 @@ Ambos os builds concluíram com sucesso. Nenhum flash foi executado pelo
 agente nesta rodada; a execução física registrada abaixo foi realizada pelo
 usuário.
 
-O teste host disponível do ConfigManager também passou. A pasta
-`firmware/build-diagnostic/` existente foi preservada e não foi utilizada.
+Os testes host do ConfigManager, do parser incremental ICY e do rastreador de
+inatividade também passaram. O teste do rastreador usa referências monotônicas
+determinísticas para comprovar que uma leitura positiva em `t=14,999 s`
+mantém o transporte ativo em `t=20,000 s` e só permite expiração após 15 s
+sem nova atividade. A pasta `firmware/build-diagnostic/` existente foi
+preservada e não foi utilizada.
+
+O teste ICY cobre stream sem metadata, áudio separado de metadata, metadata
+fragmentada byte a byte, bloco vazio e remoção do padding NUL. Ele não substitui
+o teste de integração com `esp_http_client` real.
 
 ### Evidência física já fornecida pelo usuário
 
@@ -125,6 +142,7 @@ O teste host disponível do ConfigManager também passou. A pasta
 - decoder AAC/AAC+ funcionando;
 - I²S/PCM5102A funcionando;
 - reprodução física do stream confirmada;
+- codec e bitrate apresentados corretamente na tela;
 - Start sob demanda, Stop e novas tentativas funcionando.
 
 ### Testes funcionais consolidados
@@ -161,14 +179,42 @@ execução documentada:
 | Critério | Status | Evidência atual |
 |---|---|---|
 | Redirecionamento HTTP | PENDENTE | Não há log/teste individual arquivado |
-| Transferência `chunked` | PENDENTE | Não há log/teste individual arquivado |
-| ICY metadata | PENDENTE | Não há stream ICY e log de parsing arquivados |
-| Stream sem ICY | PENDENTE | Não há evidência comparativa individual arquivada |
-| Timeout de transporte | PENDENTE | Não há injeção de timeout/log arquivado |
+| Transferência `chunked` | PENDENTE | Parser nativo preservado; falta integração controlada |
+| ICY metadata | PARCIAL | Teste host do parser passou; falta stream integrado controlado |
+| Stream sem ICY | PARCIAL | Teste host passou; falta integração com cliente/decoder |
+| Timeout de transporte | IMPLEMENTADO, TESTE HOST PASSOU, INTEGRAÇÃO PENDENTE | Janela ociosa padrão de 15 s; a reinicialização após leitura positiva foi coberta no host; falta injeção controlada no `esp_http_client` real |
 | Erro HTTP | PENDENTE | Não há resposta HTTP de erro/log arquivado |
 | Erro DNS | PENDENTE | Não há falha DNS controlada/log arquivado |
-| Codec apresentado na UI | PENDENTE | AAC/AAC+ foi reproduzido, mas a apresentação individual não foi registrada |
-| Bitrate apresentado na UI | PENDENTE | Não há valor/log de bitrate apresentado arquivado |
+| Codec apresentado na UI | VALIDADO FISICAMENTE | Usuário confirmou a apresentação correta durante a reprodução do stream de referência |
+| Bitrate apresentado na UI | VALIDADO FISICAMENTE | Usuário confirmou a apresentação correta durante a reprodução do stream de referência |
+
+### Justificativa das pendências de integração
+
+As pendências abaixo não significam que os respectivos caminhos não estejam
+implementados. Elas permanecem abertas porque a rodada física executada usou
+somente o stream real de referência, sem um servidor controlado capaz de
+forçar cada condição individualmente, e sem logs seriais arquivados para cada
+cenário:
+
+- **Redirect:** a URL de referência não forneceu um redirecionamento observável;
+  faltou um endpoint controlado `302 → URL final`.
+- **Chunked:** a captura do stream indicou `Transfer-Encoding: chunked`, mas
+  faltou comprovar no firmware, com servidor controlado, o recebimento dos
+  blocos até o decoder e o áudio.
+- **ICY e stream sem ICY:** o parser ICY foi aprovado host-side e a captura
+  indicou `icy-metaint`, mas faltou executar no ESP32 um stream controlado com
+  metadata e outro sem metadata, comprovando áudio e metadata na pipeline real.
+- **Timeout:** a semântica da janela ociosa e sua reinicialização após leitura
+  positiva foram cobertas por teste host-side, mas ainda não foi injetada no
+  ESP32 uma conexão que permanecesse deliberadamente sem enviar dados.
+- **Erros HTTP:** não foram executadas respostas controladas `404`, `403` ou
+  `500` com registro serial do tratamento no firmware.
+- **Erro DNS:** não foi executado um hostname inexistente ou uma falha de
+  resolução controlada com registro serial correspondente.
+
+Portanto, a evidência atual comprova a reprodução do stream de referência,
+incluindo codec, bitrate, áudio e apresentação na UI, mas não substitui a
+matriz de integração controlada necessária para fechar esses critérios.
 
 O código contém suporte de implementação para parte desses caminhos, mas a
 existência do código não é tratada como evidência de aceitação.
@@ -176,11 +222,11 @@ existência do código não é tratada como evidência de aceitação.
 ## Estado para encerramento
 
 Os builds, testes automatizados disponíveis, reprodução física e cenários
-funcionais principais estão registrados. Os critérios de transporte listados
-acima continuam desmarcados. A Issue #4 ainda não foi fechada: falta executar
-ou anexar as evidências individualizadas, revisar o relatório final do
-OpenCode, atualizar a branch com a `master` e obter autorização explícita
-para o encerramento.
+funcionais principais estão registrados. A validação individual de codec e
+bitrate na UI foi confirmada; permanecem pendentes os critérios de integração
+de transporte listados acima. A Issue #4 ainda não foi fechada: falta executar
+ou anexar essas evidências, revisar o relatório final do OpenCode e obter
+autorização explícita para o encerramento.
 
 ## Restrições preservadas
 
@@ -197,6 +243,7 @@ para o encerramento.
 - [SDD do subsistema de áudio](SDD.md) — contrato de I²S, PCM5102A e integração.
 - [Registro de validação do I²S/PCM5102A — Issue #5](VALIDATION.md).
 - [Avaliação das bibliotecas de transporte e decoder](LIBRARY_EVALUATION.md).
+- [Plano de teste da integração real do StreamTransport](TESTE_INTEGRACAO_STREAM.md).
 - [SDD geral da arquitetura](../../architecture/SDD.md).
 - [Mapa de GPIOs](../../hardware/GPIO_MAP.md).
 - [ESP Audio Codec 2.2.1 — Espressif Component Registry](https://components.espressif.com/components/espressif/esp_audio_codec/versions/2.2.1).
