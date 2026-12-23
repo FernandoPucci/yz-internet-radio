@@ -40,7 +40,7 @@ typedef enum {
 static ui_screen_t s_screen;
 
 extern const lv_font_t yz_font_liberation_sans_regular_16;
-extern const lv_font_t yz_font_liberation_sans_bold_20;
+extern const lv_font_t yz_font_liberation_sans_bold_28;
 extern const lv_font_t yz_font_liberation_sans_bold_italic_18;
 extern const lv_font_t yz_font_dejavu_sans_bold_14;
 
@@ -151,7 +151,7 @@ static size_t station_characters_that_fit(
     const char *text,
     int32_t available_width)
 {
-    const lv_font_t *font = &yz_font_liberation_sans_bold_20;
+    const lv_font_t *font = &yz_font_liberation_sans_bold_28;
     const int32_t letter_space =
         lv_obj_get_style_text_letter_space(s_station, LV_PART_MAIN);
     const size_t bytes = strlen(text);
@@ -411,6 +411,7 @@ static void update_encoder_screen(const ui_diagnostic_state_t *state)
     char text[192];
     lv_label_set_text(s_section_title, "DIAGNOSTICO DO ENCODER");
     lv_label_set_text(s_station, "Teste de entrada");
+    s_station_title_initialized = false;
     lv_label_set_text(s_state, "Gire ou pressione o botao");
     lv_obj_set_style_text_color(
         s_state,
@@ -448,6 +449,7 @@ static void update_wifi_screen(const ui_diagnostic_state_t *state)
     format_wifi_ssid(ssid, sizeof(ssid), wifi);
     lv_label_set_text(s_section_title, "DIAGNOSTICO WI-FI");
     lv_label_set_text(s_station, ssid);
+    s_station_title_initialized = false;
     lv_label_set_text(s_state, wifi_state_name(wifi->state));
     lv_obj_set_style_text_color(s_state, status_color, LV_PART_MAIN);
 
@@ -559,6 +561,7 @@ static lv_color_t audio_state_color(ui_audio_state_t state)
 {
     switch (state) {
     case UI_AUDIO_STATE_STANDBY:
+        return lv_color_hex(0xB26BFF);
     case UI_AUDIO_STATE_READY:
         return lv_color_hex(0x4DFF88);
     case UI_AUDIO_STATE_INITIALIZING:
@@ -575,6 +578,14 @@ static lv_color_t audio_state_color(ui_audio_state_t state)
     default:
         return lv_color_hex(0x9CBBD0);
     }
+}
+
+static bool audio_state_shows_playback_data(ui_audio_state_t state)
+{
+    return state == UI_AUDIO_STATE_CONNECTING ||
+           state == UI_AUDIO_STATE_BUFFERING ||
+           state == UI_AUDIO_STATE_RUNNING ||
+           state == UI_AUDIO_STATE_ERROR;
 }
 
 static void update_audio_screen(const ui_diagnostic_state_t *state)
@@ -606,6 +617,14 @@ static void update_audio_screen(const ui_diagnostic_state_t *state)
             "Ative CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC\n"
             "e recompile o firmware");
     } else if (!audio->diagnostic_mode) {
+        if (!audio_state_shows_playback_data(audio->state)) {
+            lv_label_set_text(s_diagnostic_data, "");
+            lv_obj_set_style_text_color(
+                s_diagnostic_data,
+                status_color,
+                LV_PART_MAIN);
+            return;
+        }
         if (audio->format_valid && audio->audio_bitrate_bps > 0U) {
             snprintf(
                 bitrate,
@@ -624,7 +643,7 @@ static void update_audio_screen(const ui_diagnostic_state_t *state)
                 sizeof(text),
                 "Codec: %s %lu Hz %u ch\n"
                 "Bitrate: %s\n"
-                "Clique para tentar novamente\n"
+                "Clique para reconectar\n"
                 "Erro: %s (%s)",
                 audio->format_valid
                     ? audio_codec_name(audio->codec)
@@ -782,7 +801,7 @@ static esp_err_t create_main_screen(void)
 
     lv_obj_t *station = lv_label_create(card);
     lv_label_set_text(station, "Nenhuma emissora selecionada");
-    set_label_style(station, &yz_font_liberation_sans_bold_20, lv_color_hex(0xF4F8FC));
+    set_label_style(station, &yz_font_liberation_sans_bold_28, lv_color_hex(0xF4F8FC));
     lv_label_set_long_mode(station, LV_LABEL_LONG_MODE_CLIP);
     lv_obj_update_layout(card);
     s_station_width = lv_obj_get_content_width(card);
@@ -797,11 +816,11 @@ static esp_err_t create_main_screen(void)
     lv_obj_align(station, LV_ALIGN_CENTER, 0, 3);
 
     lv_obj_t *state = lv_label_create(card);
-    lv_label_set_text(state, "Aguardando configuração");
+    lv_label_set_text(state, "Aguardando reprodução");
     set_label_style(
         state,
         &yz_font_liberation_sans_bold_italic_18,
-        lv_color_hex(0x00D9FF));
+        lv_color_hex(0xB26BFF));
     lv_obj_align(state, LV_ALIGN_BOTTOM_MID, 0, -20);
 
     lv_obj_t *status_panel = lv_obj_create(screen);
