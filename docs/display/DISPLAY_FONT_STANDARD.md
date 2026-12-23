@@ -11,6 +11,7 @@
 |---|---|---|---:|
 | Texto normal | Liberation Sans | Regular | 16 px |
 | Informação destacada | Liberation Sans | Bold | 20 px |
+| Emissora e placeholder principal | Liberation Sans | Bold | 28 px |
 | Ênfase | Liberation Sans | Bold Italic | 18 px |
 | Cabeçalhos e destaques maiores | DejaVu Sans | Bold | 14–20 px |
 
