@@ -53,6 +53,8 @@ typedef struct {
     uint32_t button_release_count;
     uint32_t button_click_count;
     uint32_t central_queue_overflow_count;
+    uint32_t navigation_gesture_count;
+    int32_t navigation_gesture_direction;
     application_event_type_t last_event;
     application_event_origin_t last_origin;
     int64_t last_event_timestamp_us;

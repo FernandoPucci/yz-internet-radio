@@ -28,9 +28,6 @@ static void update_state(
     application_controller_t *controller,
     const application_event_t *event)
 {
-    application_event_t command_event = *event;
-    bool dispatch_command = false;
-
     if (xSemaphoreTake(controller->state_mutex, portMAX_DELAY) != pdTRUE) {
         return;
     }
@@ -42,9 +39,17 @@ static void update_state(
     switch (event->type) {
     case APPLICATION_EVENT_INPUT_ROTATE_CW:
         ++controller->state.rotate_cw_count;
+        if (controller->state.button_pressed) {
+            ++controller->state.navigation_gesture_count;
+            controller->state.navigation_gesture_direction = 1;
+        }
         break;
     case APPLICATION_EVENT_INPUT_ROTATE_CCW:
         ++controller->state.rotate_ccw_count;
+        if (controller->state.button_pressed) {
+            ++controller->state.navigation_gesture_count;
+            controller->state.navigation_gesture_direction = -1;
+        }
         break;
     case APPLICATION_EVENT_INPUT_BUTTON_PRESSED:
         ++controller->state.button_press_count;
@@ -56,24 +61,6 @@ static void update_state(
         break;
     case APPLICATION_EVENT_INPUT_BUTTON_CLICK:
         ++controller->state.button_click_count;
-        if (controller->config.playback_control_enabled) {
-            switch (controller->state.playback_state) {
-            case APPLICATION_PLAYBACK_STATE_STANDBY:
-            case APPLICATION_PLAYBACK_STATE_ERROR:
-                command_event.type = APPLICATION_EVENT_AUDIO_PLAY;
-                dispatch_command = true;
-                break;
-            case APPLICATION_PLAYBACK_STATE_CONNECTING:
-            case APPLICATION_PLAYBACK_STATE_BUFFERING:
-            case APPLICATION_PLAYBACK_STATE_PLAYING:
-                command_event.type = APPLICATION_EVENT_AUDIO_STOP;
-                dispatch_command = true;
-                break;
-            case APPLICATION_PLAYBACK_STATE_STOPPING:
-            default:
-                break;
-            }
-        }
         break;
     case APPLICATION_EVENT_AUDIO_TEST_TOGGLE:
     case APPLICATION_EVENT_AUDIO_PLAY:
@@ -95,13 +82,12 @@ static void update_state(
 
     xSemaphoreGive(controller->state_mutex);
 
-    if (((event->type == APPLICATION_EVENT_AUDIO_TEST_TOGGLE ||
+    if ((event->type == APPLICATION_EVENT_AUDIO_TEST_TOGGLE ||
          event->type == APPLICATION_EVENT_AUDIO_PLAY ||
-         event->type == APPLICATION_EVENT_AUDIO_STOP) ||
-        dispatch_command) &&
+         event->type == APPLICATION_EVENT_AUDIO_STOP) &&
         controller->config.command_sink != NULL) {
         const esp_err_t err = controller->config.command_sink(
-            dispatch_command ? &command_event : event,
+            event,
             controller->config.command_sink_context);
         if (err != ESP_OK) {
             ESP_LOGW(
@@ -148,7 +134,6 @@ void application_controller_config_default(
             APPLICATION_CONTROLLER_DEFAULT_TASK_STACK_SIZE,
         .task_priority =
             APPLICATION_CONTROLLER_DEFAULT_TASK_PRIORITY,
-        .playback_control_enabled = true,
     };
 }
 

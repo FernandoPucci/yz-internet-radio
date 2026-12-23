@@ -20,10 +20,8 @@ static main_ui_diagnostic_provider_t s_diagnostic_provider;
 static void *s_diagnostic_provider_context;
 static main_ui_command_sink_t s_command_sink;
 static void *s_command_context;
-static uint32_t s_previous_rotate_cw_count;
-static uint32_t s_previous_rotate_ccw_count;
 static uint32_t s_previous_button_click_count;
-static bool s_navigation_gesture_active;
+static uint32_t s_previous_navigation_gesture_count;
 
 typedef enum {
     UI_SCREEN_ENCODER = 0,
@@ -255,19 +253,19 @@ static const char *audio_state_name(ui_audio_state_t state)
 {
     switch (state) {
     case UI_AUDIO_STATE_STANDBY:
-        return "STANDBY";
+        return "Aguardando reprodução";
     case UI_AUDIO_STATE_INITIALIZING:
         return "INICIALIZANDO";
     case UI_AUDIO_STATE_CONNECTING:
-        return "CONECTANDO";
+        return "Conectando...";
     case UI_AUDIO_STATE_BUFFERING:
-        return "CARREGANDO AUDIO";
+        return "Preparando reprodução...";
     case UI_AUDIO_STATE_READY:
         return "PRONTO";
     case UI_AUDIO_STATE_RUNNING:
         return "REPRODUZINDO";
     case UI_AUDIO_STATE_STOPPING:
-        return "PARANDO";
+        return "Encerrando reprodução...";
     case UI_AUDIO_STATE_ERROR:
         return "ERRO";
     case UI_AUDIO_STATE_STOPPED:
@@ -275,6 +273,24 @@ static const char *audio_state_name(ui_audio_state_t state)
     case UI_AUDIO_STATE_UNAVAILABLE:
     default:
         return "INDISPONIVEL";
+    }
+}
+
+static const char *audio_error_description(esp_err_t error)
+{
+    switch (error) {
+    case ESP_ERR_NO_MEM:
+        return "memória insuficiente";
+    case ESP_ERR_TIMEOUT:
+        return "tempo limite excedido";
+    case ESP_ERR_INVALID_STATE:
+        return "estado inválido";
+    case ESP_ERR_INVALID_RESPONSE:
+        return "resposta inválida";
+    case ESP_ERR_INVALID_SIZE:
+        return "tamanho inválido";
+    default:
+        return "falha no streaming";
     }
 }
 
@@ -339,14 +355,25 @@ static void update_audio_screen(const ui_diagnostic_state_t *state)
             "Ative CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC\n"
             "e recompile o firmware");
     } else if (!audio->diagnostic_mode) {
-        snprintf(
-            text,
-            sizeof(text),
-            "Clique no encoder para alternar\n"
-            "Estado: %s\n"
-            "Erro: %s",
-            audio_state_name(audio->state),
-            esp_err_to_name((esp_err_t)audio->last_error));
+        if (audio->state == UI_AUDIO_STATE_ERROR) {
+            const esp_err_t error = (esp_err_t)audio->last_error;
+            const esp_err_t display_error =
+                error == ESP_OK ? ESP_FAIL : error;
+            snprintf(
+                text,
+                sizeof(text),
+                "Clique no encoder para tentar novamente\n"
+                "Erro: %s (%s)",
+                audio_error_description(display_error),
+                esp_err_to_name(display_error));
+        } else {
+            snprintf(
+                text,
+                sizeof(text),
+                "Clique no encoder para alternar\n"
+                "Estado: %s",
+                audio_state_name(audio->state));
+        }
     } else {
         snprintf(
             text,
@@ -377,23 +404,21 @@ static void update_audio_screen(const ui_diagnostic_state_t *state)
         LV_PART_MAIN);
 }
 
-static bool update_screen_from_input(const ui_diagnostic_state_t *state)
+static ui_command_t update_screen_from_input(
+    const ui_diagnostic_state_t *state)
 {
-    const bool rotated_cw =
-        state->rotate_cw_count != s_previous_rotate_cw_count;
-    const bool rotated_ccw =
-        state->rotate_ccw_count != s_previous_rotate_ccw_count;
     const uint32_t screen_count = state->audio.available ? 3U : 2U;
 
     if ((uint32_t)s_screen >= screen_count) {
         s_screen = UI_SCREEN_ENCODER;
     }
 
-    if (!state->button_pressed) {
-        s_navigation_gesture_active = false;
-    } else if (!s_navigation_gesture_active &&
-               (rotated_cw || rotated_ccw)) {
-        const int direction = rotated_cw ? 1 : -1;
+    const bool navigation_gesture =
+        state->navigation_gesture_count !=
+        s_previous_navigation_gesture_count;
+    if (navigation_gesture) {
+        const int direction =
+            state->navigation_gesture_direction >= 0 ? 1 : -1;
         int next_screen = (int)s_screen + direction;
         if (next_screen < 0) {
             next_screen = (int)screen_count - 1;
@@ -401,22 +426,38 @@ static bool update_screen_from_input(const ui_diagnostic_state_t *state)
             next_screen = 0;
         }
         s_screen = (ui_screen_t)next_screen;
-        s_navigation_gesture_active = true;
     }
 
-    s_previous_rotate_cw_count = state->rotate_cw_count;
-    s_previous_rotate_ccw_count = state->rotate_ccw_count;
-    const bool audio_toggle_requested =
-        state->button_click_count != s_previous_button_click_count &&
-        s_screen == UI_SCREEN_AUDIO &&
-        state->audio.diagnostic_mode;
+    s_previous_navigation_gesture_count =
+        state->navigation_gesture_count;
+    const bool button_click =
+        state->button_click_count != s_previous_button_click_count;
     s_previous_button_click_count = state->button_click_count;
-    return audio_toggle_requested;
+
+    if (!button_click || s_screen != UI_SCREEN_AUDIO) {
+        return UI_COMMAND_NONE;
+    }
+    if (state->audio.diagnostic_mode) {
+        return UI_COMMAND_AUDIO_TEST_TOGGLE;
+    }
+
+    switch (state->audio.state) {
+    case UI_AUDIO_STATE_STANDBY:
+    case UI_AUDIO_STATE_ERROR:
+        return UI_COMMAND_AUDIO_PLAY;
+    case UI_AUDIO_STATE_CONNECTING:
+    case UI_AUDIO_STATE_BUFFERING:
+    case UI_AUDIO_STATE_RUNNING:
+        return UI_COMMAND_AUDIO_STOP;
+    case UI_AUDIO_STATE_STOPPING:
+    default:
+        return UI_COMMAND_NONE;
+    }
 }
 
-static bool update_diagnostic_data(const ui_diagnostic_state_t *state)
+static ui_command_t update_diagnostic_data(const ui_diagnostic_state_t *state)
 {
-    const bool audio_toggle_requested = update_screen_from_input(state);
+    const ui_command_t command = update_screen_from_input(state);
     if (s_screen == UI_SCREEN_WIFI) {
         update_wifi_screen(state);
     } else if (s_screen == UI_SCREEN_AUDIO) {
@@ -424,7 +465,7 @@ static bool update_diagnostic_data(const ui_diagnostic_state_t *state)
     } else {
         update_encoder_screen(state);
     }
-    return audio_toggle_requested;
+    return command;
 }
 
 static esp_err_t create_main_screen(void)
@@ -518,14 +559,14 @@ static void diagnostic_task(void *context)
         if (s_diagnostic_provider(
                 &state,
                 s_diagnostic_provider_context) == ESP_OK) {
-            bool audio_toggle_requested = false;
+            ui_command_t command = UI_COMMAND_NONE;
             if (lvgl_port_lock(100)) {
-                audio_toggle_requested = update_diagnostic_data(&state);
+                command = update_diagnostic_data(&state);
                 lvgl_port_unlock();
             }
-            if (audio_toggle_requested && s_command_sink != NULL) {
+            if (command != UI_COMMAND_NONE && s_command_sink != NULL) {
                 (void)s_command_sink(
-                    UI_COMMAND_AUDIO_TEST_TOGGLE,
+                    command,
                     s_command_context);
             }
         }

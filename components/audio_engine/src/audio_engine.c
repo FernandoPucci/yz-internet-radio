@@ -89,6 +89,20 @@ struct audio_engine {
     audio_engine_snapshot_t snapshot;
 };
 
+static bool session_resources_present(const audio_engine_t *engine)
+{
+    return engine->transport != NULL ||
+           engine->decoder != NULL ||
+           engine->output != NULL ||
+           engine->session_task != NULL ||
+           engine->encoded_stream != NULL ||
+           engine->encoded_stream_control != NULL ||
+           engine->encoded_stream_storage != NULL ||
+           engine->encoded_buffer != NULL ||
+           engine->decode_pending != NULL ||
+           engine->pcm_buffer != NULL;
+}
+
 static void log_memory_snapshot(
     audio_engine_t *engine,
     const char *stage)
@@ -749,10 +763,23 @@ static void control_task(void *context)
         }
 
         if (command.type == AUDIO_ENGINE_COMMAND_SHUTDOWN) {
-            engine->session_accepting = false;
-            xSemaphoreTake(engine->lifecycle_mutex, portMAX_DELAY);
-            (void)session_cleanup(engine, ESP_OK);
-            xSemaphoreGive(engine->lifecycle_mutex);
+            for (;;) {
+                engine->session_accepting = false;
+                xSemaphoreTake(engine->lifecycle_mutex, portMAX_DELAY);
+                const esp_err_t cleanup_err =
+                    session_cleanup(engine, ESP_OK);
+                const bool cleanup_complete =
+                    !session_resources_present(engine);
+                xSemaphoreGive(engine->lifecycle_mutex);
+                if (cleanup_complete) {
+                    break;
+                }
+                ESP_LOGE(
+                    TAG,
+                    "shutdown cleanup incomplete: %s; retrying",
+                    esp_err_to_name(cleanup_err));
+                vTaskDelay(pdMS_TO_TICKS(100));
+            }
             break;
         }
 
@@ -780,19 +807,11 @@ static void control_task(void *context)
                 continue;
             }
             xSemaphoreTake(engine->lifecycle_mutex, portMAX_DELAY);
-            if (engine->transport != NULL ||
-                engine->decoder != NULL ||
-                engine->output != NULL ||
-                engine->session_task != NULL ||
-                engine->encoded_stream != NULL) {
+            if (session_resources_present(engine)) {
                 const esp_err_t cleanup_err =
                     session_cleanup(engine, ESP_OK);
                 if (cleanup_err != ESP_OK ||
-                    engine->transport != NULL ||
-                    engine->decoder != NULL ||
-                    engine->output != NULL ||
-                    engine->session_task != NULL ||
-                    engine->encoded_stream != NULL) {
+                    session_resources_present(engine)) {
                     xSemaphoreGive(engine->lifecycle_mutex);
                     set_state(
                         engine,
@@ -837,10 +856,14 @@ static void control_task(void *context)
                 command.error != ESP_OK
                     ? command.error
                     : engine->session_failure_error;
+            set_state(engine, AUDIO_ENGINE_STATE_STOPPING, ESP_OK);
             xSemaphoreTake(engine->lifecycle_mutex, portMAX_DELAY);
-            (void)session_cleanup(engine, requested_error);
+            const esp_err_t cleanup_err = session_cleanup(engine, ESP_OK);
             xSemaphoreGive(engine->lifecycle_mutex);
-            set_state(engine, AUDIO_ENGINE_STATE_ERROR, requested_error);
+            set_state(
+                engine,
+                AUDIO_ENGINE_STATE_ERROR,
+                cleanup_err != ESP_OK ? cleanup_err : requested_error);
         }
     }
 
@@ -990,6 +1013,10 @@ esp_err_t audio_engine_start(audio_engine_t *engine)
     }
     const audio_engine_state_t state = engine->snapshot.state;
     xSemaphoreGive(engine->state_mutex);
+    if (session_resources_present(engine)) {
+        xSemaphoreGive(engine->lifecycle_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
     if (engine->start_requested ||
         (state != AUDIO_ENGINE_STATE_IDLE &&
          state != AUDIO_ENGINE_STATE_ERROR)) {
@@ -1021,22 +1048,24 @@ esp_err_t audio_engine_stop(audio_engine_t *engine)
         TAG,
         "engine is not initialized");
 
+    if (xSemaphoreTake(engine->lifecycle_mutex, pdMS_TO_TICKS(100)) !=
+        pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
     audio_engine_state_t state;
     if (xSemaphoreTake(engine->state_mutex, pdMS_TO_TICKS(100)) !=
         pdTRUE) {
+        xSemaphoreGive(engine->lifecycle_mutex);
         return ESP_ERR_TIMEOUT;
     }
     state = engine->snapshot.state;
     xSemaphoreGive(engine->state_mutex);
     if (state == AUDIO_ENGINE_STATE_IDLE ||
-        state == AUDIO_ENGINE_STATE_ERROR ||
-        state == AUDIO_ENGINE_STATE_STOPPING) {
+        state == AUDIO_ENGINE_STATE_STOPPING ||
+        (state == AUDIO_ENGINE_STATE_ERROR &&
+         !session_resources_present(engine))) {
+        xSemaphoreGive(engine->lifecycle_mutex);
         return ESP_OK;
-    }
-
-    if (xSemaphoreTake(engine->lifecycle_mutex, pdMS_TO_TICKS(100)) !=
-        pdTRUE) {
-        return ESP_ERR_TIMEOUT;
     }
     const uint32_t generation = engine->active_generation != 0U
         ? engine->active_generation
@@ -1069,14 +1098,15 @@ esp_err_t audio_engine_set_volume(
         TAG,
         "invalid volume");
 
+    xSemaphoreTake(engine->lifecycle_mutex, portMAX_DELAY);
     if (xSemaphoreTake(engine->state_mutex, pdMS_TO_TICKS(100)) !=
         pdTRUE) {
+        xSemaphoreGive(engine->lifecycle_mutex);
         return ESP_ERR_TIMEOUT;
     }
     engine->snapshot.volume_percent = volume_percent;
     xSemaphoreGive(engine->state_mutex);
 
-    xSemaphoreTake(engine->lifecycle_mutex, portMAX_DELAY);
     audio_output_i2s_t *output = engine->output;
     esp_err_t output_error = ESP_OK;
     if (output != NULL) {
@@ -1146,6 +1176,10 @@ esp_err_t audio_engine_destroy(audio_engine_t *engine)
             pdTRUE) {
             return ESP_ERR_TIMEOUT;
         }
+    }
+
+    if (session_resources_present(engine)) {
+        return ESP_ERR_INVALID_STATE;
     }
 
     if (engine->command_queue != NULL) {

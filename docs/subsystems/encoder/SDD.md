@@ -299,6 +299,17 @@ A integração segue o contrato definido no SDD geral:
 7. O acesso LVGL permanece restrito ao contexto autorizado da UI, usando o
    mecanismo de sincronização do port.
 
+Na integração da Issue #4, o Input Service mantém o estado lógico do botão
+para reconhecer o gesto combinado. Se uma rotação válida ocorrer enquanto o
+botão estiver pressionado, o `BUTTON_CLICK` emitido na soltura é suprimido.
+O Application Controller registra contador e direção do gesto a partir dos
+eventos de pressão/rotação, permitindo que a UI alterne a tela mesmo depois da
+soltura, sem depender de uma janela de polling coincidente. O áudio não é
+interrompido durante a navegação.
+Clique simples não é convertido globalmente em comando de áudio: somente a
+tela de rádio solicita `AUDIO_PLAY` ou `AUDIO_STOP` por meio do Application
+Controller.
+
 O contrato preserva a implementação validada do driver e elimina a decisão
 pendente sobre fila de aplicação: existe uma fila central pertencente ao
 Application Controller, além da fila privada já existente no driver.

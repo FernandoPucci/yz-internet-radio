@@ -153,12 +153,24 @@ static esp_err_t ui_command_sink(ui_command_t command, void *context)
     if (firmware == NULL || firmware->application == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (command != UI_COMMAND_AUDIO_TEST_TOGGLE) {
+    application_event_type_t event_type;
+    switch (command) {
+    case UI_COMMAND_AUDIO_TEST_TOGGLE:
+        event_type = APPLICATION_EVENT_AUDIO_TEST_TOGGLE;
+        break;
+    case UI_COMMAND_AUDIO_PLAY:
+        event_type = APPLICATION_EVENT_AUDIO_PLAY;
+        break;
+    case UI_COMMAND_AUDIO_STOP:
+        event_type = APPLICATION_EVENT_AUDIO_STOP;
+        break;
+    case UI_COMMAND_NONE:
+    default:
         return ESP_ERR_NOT_SUPPORTED;
     }
 
     const application_event_t event = {
-        .type = APPLICATION_EVENT_AUDIO_TEST_TOGGLE,
+        .type = event_type,
         .origin = APPLICATION_EVENT_ORIGIN_UI,
         .payload = {
             .value = 0,
@@ -454,6 +466,10 @@ static esp_err_t ui_diagnostic_provider(
     ui_state->button_click_count = application_state.button_click_count;
     ui_state->central_queue_overflow_count =
         application_state.central_queue_overflow_count;
+    ui_state->navigation_gesture_count =
+        application_state.navigation_gesture_count;
+    ui_state->navigation_gesture_direction =
+        application_state.navigation_gesture_direction;
     ui_state->button_pressed = application_state.button_pressed;
     memset(&ui_state->wifi, 0, sizeof(ui_state->wifi));
     ui_state->wifi.state = UI_WIFI_STATE_UNAVAILABLE;
@@ -744,9 +760,6 @@ static esp_err_t start_application_stack(firmware_context_t *firmware)
     application_controller_config_default(&application_config);
     application_config.command_sink = application_command_sink;
     application_config.command_sink_context = firmware;
-#if CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
-    application_config.playback_control_enabled = false;
-#endif
     ESP_RETURN_ON_ERROR(
         application_controller_create(
             &firmware->application,

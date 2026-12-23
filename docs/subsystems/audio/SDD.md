@@ -1,10 +1,10 @@
 # SDD — Saída de áudio I²S / PCM5102A
 
-- **Status:** VALIDATED para o caminho físico de diagnóstico I²S → PCM5102A;
-  pipeline Internet/AAC implementado em integração de firmware, ainda PENDING
-  de validação física ponta a ponta. O handshake HTTPS é separado da criação
-  do pipeline de áudio para reduzir o pico de heap interno durante a validação
-  X.509.
+- **Status:** VALIDATED para o caminho físico de diagnóstico I²S → PCM5102A e
+  reprodução Internet/AAC confirmada fisicamente pelo usuário. A validação
+  final dos gestos da UI e dos ciclos repetidos de lifecycle ainda está
+  pendente. O handshake HTTPS é separado da criação do pipeline de áudio para
+  reduzir o pico de heap interno durante a validação X.509.
 - **Issue:** [#5 — Integrar saída I²S do ESP32-S3 ao DAC PCM5102A](https://github.com/FernandoPucci/yz-internet-radio/issues/5)
 - **Framework:** ESP-IDF 5.5.7
 - **Componente:** `components/audio_output_i2s`
@@ -176,11 +176,11 @@ acessado diretamente pela task de áudio.
   medidos frequência real, integridade elétrica, jitter, ruído, THD ou
   crosstalk.
 - não conectar fone de 24 Ω diretamente à P2 sem confirmar estágio amplificador.
-- `stream_transport`, `audio_decoder` e `audio_engine` já estão integrados no
-  firmware padrão, mas ainda não há confirmação do usuário de reprodução no
-  ESP32-S3 com o stream de referência.
-- A validação física do handshake isolado, dos ciclos START/STOP e da
-  estabilidade de memória ainda depende de flash e execução no hardware; os
-  snapshots necessários estão instrumentados no firmware.
+- `stream_transport`, `audio_decoder` e `audio_engine` estão integrados no
+  firmware padrão, e a reprodução física do stream de referência já foi
+  confirmada pelo usuário.
+- A validação física dos ciclos START/STOP, da estabilidade de memória e dos
+  gestos finais ainda depende de nova execução no hardware; os snapshots
+  necessários estão instrumentados no firmware.
 - O modo diagnóstico deve continuar sendo validado separadamente; ele não
   inicializa Wi-Fi nem o `AudioEngine`.
