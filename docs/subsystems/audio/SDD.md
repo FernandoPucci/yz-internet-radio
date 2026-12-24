@@ -214,6 +214,13 @@ válidos, ou imediatamente quando a disponibilidade muda. A propagação do
 formato continua orientada a eventos e não depende desse polling para manter o
 estado.
 
+Para tolerar jitter de rede sem alterar o DMA interno, a sessão utiliza
+`65536` bytes para o buffer encoded e `131072` bytes para o buffer PCM externo,
+ambos preferencialmente em PSRAM. A reprodução começa após acumular `65536`
+bytes de PCM. Em PCM S32 estéreo a 48 kHz, isso representa aproximadamente
+341 ms de reserva total e 171 ms antes do início da reprodução. Underflows
+continuam sendo contabilizados pelo snapshot do `audio_output_i2s`.
+
 ## 9. Limitações e próximos passos
 
 - Registro executado: [VALIDATION.md](VALIDATION.md).

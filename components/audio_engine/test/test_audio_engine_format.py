@@ -140,6 +140,17 @@ def test_source_contract_keeps_callback_outside_state_mutex():
     assert give < publish
 
 
+def test_audio_buffers_keep_jitter_reserve_in_psram():
+    assert "#define AUDIO_ENGINE_DEFAULT_ENCODED_BUFFER_BYTES 65536U" in SOURCE
+    assert (
+        "#define AUDIO_ENGINE_DEFAULT_PCM_START_THRESHOLD_BYTES 65536U"
+        in SOURCE
+    )
+    assert (
+        "config->output_config.external_pcm_buffer_bytes = 131072U;" in SOURCE
+    )
+
+
 if __name__ == "__main__":
     tests = [
         test_first_format_is_published,
@@ -149,6 +160,7 @@ if __name__ == "__main__":
         test_new_session_republishes_same_format,
         test_rapid_updates_keep_consistent_snapshots_and_callback_can_lock,
         test_source_contract_keeps_callback_outside_state_mutex,
+        test_audio_buffers_keep_jitter_reserve_in_psram,
     ]
     for test in tests:
         test()

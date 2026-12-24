@@ -22,10 +22,10 @@ static const char *TAG = "audio_engine";
 #define AUDIO_ENGINE_PSRAM_HEAP_CAPS \
     (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 
-#define AUDIO_ENGINE_DEFAULT_ENCODED_BUFFER_BYTES 16384U
+#define AUDIO_ENGINE_DEFAULT_ENCODED_BUFFER_BYTES 65536U
 #define AUDIO_ENGINE_DEFAULT_DECODE_CHUNK_BYTES 4096U
 #define AUDIO_ENGINE_DEFAULT_PCM_CONVERSION_BYTES 16384U
-#define AUDIO_ENGINE_DEFAULT_PCM_START_THRESHOLD_BYTES 8192U
+#define AUDIO_ENGINE_DEFAULT_PCM_START_THRESHOLD_BYTES 65536U
 #define AUDIO_ENGINE_DEFAULT_TASK_STACK_SIZE 8192U
 #define AUDIO_ENGINE_DEFAULT_TASK_PRIORITY 7U
 #define AUDIO_ENGINE_DEFAULT_OPERATION_TIMEOUT_MS 1000U
@@ -959,7 +959,7 @@ void audio_engine_config_default(audio_engine_config_t *config)
         AUDIO_ENGINE_DEFAULT_OPERATION_TIMEOUT_MS;
     audio_output_i2s_config_default(&config->output_config);
     config->output_config.mode = AUDIO_OUTPUT_I2S_MODE_EXTERNAL_PCM;
-    config->output_config.external_pcm_buffer_bytes = 32768U;
+    config->output_config.external_pcm_buffer_bytes = 131072U;
 }
 
 esp_err_t audio_engine_create(

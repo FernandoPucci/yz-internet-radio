@@ -107,6 +107,9 @@ não fornece essa medição diretamente nesta implementação.
 - A conversão da UI usa divisão inteira por 1000, com duas casas decimais;
   128000, 96000 e 192000 bps são apresentados como 128.00, 96.00 e
   192.00 kbps.
+- O buffer encoded foi ampliado para 64 KiB, o buffer PCM externo para 128 KiB
+  e o threshold inicial para 64 KiB, aumentando a tolerância a jitter de rede
+  sem alterar o DMA interno.
 - `firmware/sdkconfig` permanece inalterado e
   `CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC` continua desabilitado no build padrão.
 
