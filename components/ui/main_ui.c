@@ -4,6 +4,7 @@
 #include "esp_check.h"
 #include "esp_log.h"
 #include "esp_memory_utils.h"
+#include "esp_timer.h"
 #include "freertos/task.h"
 #include "lvgl.h"
 
@@ -882,13 +883,12 @@ static esp_err_t create_main_screen(void)
 static void diagnostic_task(void *context)
 {
     (void)context;
-    uint32_t bitrate_refresh_elapsed_ms =
-        MAIN_UI_BITRATE_UPDATE_PERIOD_MS;
+    int64_t next_bitrate_refresh_us = 0;
 
     while (true) {
         ui_diagnostic_state_t state;
-        const bool refresh_bitrate =
-            bitrate_refresh_elapsed_ms >= MAIN_UI_BITRATE_UPDATE_PERIOD_MS;
+        const int64_t now_us = esp_timer_get_time();
+        const bool refresh_bitrate = now_us >= next_bitrate_refresh_us;
         if (s_diagnostic_provider(
                 &state,
                 s_diagnostic_provider_context) == ESP_OK) {
@@ -900,12 +900,12 @@ static void diagnostic_task(void *context)
             if (command != UI_COMMAND_NONE && s_command_sink != NULL) {
                 (void)s_command_sink(
                     command,
-                s_command_context);
+                    s_command_context);
             }
-        }
-        bitrate_refresh_elapsed_ms += MAIN_UI_DIAGNOSTIC_UPDATE_PERIOD_MS;
-        if (bitrate_refresh_elapsed_ms >= MAIN_UI_BITRATE_UPDATE_PERIOD_MS) {
-            bitrate_refresh_elapsed_ms -= MAIN_UI_BITRATE_UPDATE_PERIOD_MS;
+            if (refresh_bitrate) {
+                next_bitrate_refresh_us =
+                    now_us + ((int64_t)MAIN_UI_BITRATE_UPDATE_PERIOD_MS * 1000);
+            }
         }
         vTaskDelay(pdMS_TO_TICKS(MAIN_UI_DIAGNOSTIC_UPDATE_PERIOD_MS));
     }

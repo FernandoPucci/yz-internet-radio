@@ -37,10 +37,11 @@ def test_ui_polling_period_is_one_second():
     assert "#define MAIN_UI_DIAGNOSTIC_UPDATE_PERIOD_MS 100U" in SOURCE
     assert "#define MAIN_UI_BITRATE_UPDATE_PERIOD_MS 1000U" in SOURCE
     assert (
-        "bitrate_refresh_elapsed_ms >= MAIN_UI_BITRATE_UPDATE_PERIOD_MS"
+        "now_us >= next_bitrate_refresh_us"
         in SOURCE
     )
     assert "bitrate_available != s_audio_bitrate_available" in SOURCE
+    assert "esp_timer_get_time()" in SOURCE
     assert "pdMS_TO_TICKS(MAIN_UI_DIAGNOSTIC_UPDATE_PERIOD_MS)" in SOURCE
 
 
