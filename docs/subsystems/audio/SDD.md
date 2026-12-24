@@ -209,9 +209,10 @@ evento redundante, mudança, invalidação, nova sessão, atualizações rápida
 snapshot consistente e callback fora do mutex. Os testes de UI cobrem a
 conversão de 128000, 96000 e 192000 bps e os valores indisponíveis.
 A task diagnóstica consulta o provider e atualiza as telas a cada 100 ms; o
-texto do bitrate é recalculado a cada 1000 ms (ou imediatamente quando fica
-indisponível). A propagação do formato continua orientada a eventos e não
-depende desse polling para manter o estado.
+texto do bitrate é recalculado a cada 1000 ms para mudanças entre valores
+válidos, ou imediatamente quando a disponibilidade muda. A propagação do
+formato continua orientada a eventos e não depende desse polling para manter o
+estado.
 
 ## 9. Limitações e próximos passos
 

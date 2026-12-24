@@ -27,6 +27,7 @@ static int32_t s_station_width;
 static char s_station_title[UI_AUDIO_METADATA_MAX_LEN + 1U];
 static bool s_station_title_initialized;
 static bool s_audio_bitrate_initialized;
+static bool s_audio_bitrate_available;
 static char s_audio_bitrate[32];
 static main_ui_diagnostic_provider_t s_diagnostic_provider;
 static void *s_diagnostic_provider_context;
@@ -630,11 +631,12 @@ static void update_audio_screen(
                 LV_PART_MAIN);
             return;
         }
+        const bool bitrate_available =
+            audio->format_valid && audio->audio_bitrate_bps > 0U;
         if (!s_audio_bitrate_initialized ||
             refresh_bitrate ||
-            !audio->format_valid ||
-            audio->audio_bitrate_bps == 0U) {
-            if (audio->format_valid && audio->audio_bitrate_bps > 0U) {
+            bitrate_available != s_audio_bitrate_available) {
+            if (bitrate_available) {
                 snprintf(
                     s_audio_bitrate,
                     sizeof(s_audio_bitrate),
@@ -648,6 +650,7 @@ static void update_audio_screen(
                     "indisponivel");
             }
             s_audio_bitrate_initialized = true;
+            s_audio_bitrate_available = bitrate_available;
         }
         if (audio->state == UI_AUDIO_STATE_ERROR) {
             const esp_err_t error = (esp_err_t)audio->last_error;
