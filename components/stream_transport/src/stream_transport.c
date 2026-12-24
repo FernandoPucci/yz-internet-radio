@@ -2333,6 +2333,7 @@ esp_err_t stream_transport_create(
             config->read_buffer_bytes <= INT_MAX &&
             config->task_stack_size > 0U &&
             config->max_redirects > 0U &&
+            config->max_redirects <= (uint32_t)INT_MAX &&
             strlen(config->url) < STREAM_TRANSPORT_URL_MAX_LEN,
         ESP_ERR_INVALID_ARG,
         TAG,
