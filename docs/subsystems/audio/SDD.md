@@ -173,7 +173,55 @@ A tela exibe o padrão, L/R ativos, frequência, formato, DMA, frames enviados,
 escritas, falhas, timeouts, tempo e último erro. O estado do áudio não é
 acessado diretamente pela task de áudio.
 
-## 8. Limitações e próximos passos
+## 8. Formato e bitrate durante a reprodução
+
+O `AudioDecoder` obtém `bitrate_bps` de `esp_audio_simple_dec_get_info()`,
+após a biblioteca disponibilizar um frame PCM. O valor é fornecido pela
+biblioteca em bits por segundo; não é estimado a partir do tráfego de rede.
+Como a biblioteca pode atualizar essa informação após o processamento de cada
+frame, o `AudioEngine` compara o formato recebido com o último formato
+publicado e só publica um novo evento quando há mudança efetiva.
+
+O caminho de propagação é:
+
+```text
+AudioDecoder
+  → AudioEngine snapshot protegido por state_mutex
+  → audio_engine_event_sink_t
+  → Application Controller
+  → UI Diagnostic Provider
+  → LVGL
+```
+
+O snapshot é copiado enquanto `state_mutex` está retido, mas o callback é
+executado somente depois da liberação do mutex. A invalidação do formato no
+cleanup da sessão é publicada pelo evento de estado subsequente. O início de
+uma nova sessão começa com formato inválido, garantindo que o primeiro formato
+válido seja publicado mesmo quando coincide com o da sessão anterior.
+
+A UI apresenta o valor em kilobits por segundo com duas casas decimais,
+calculadas por divisão inteira, sem ponto flutuante:
+`bitrate_kbps = bitrate_bps / 1000` e centésimos a partir do resto. Valores
+inválidos ou zero são exibidos como `Bitrate: indisponivel`.
+
+Os testes host-side de `audio_engine` cobrem primeiro valor, igualdade sem
+evento redundante, mudança, invalidação, nova sessão, atualizações rápidas,
+snapshot consistente e callback fora do mutex. Os testes de UI cobrem a
+conversão de 128000, 96000 e 192000 bps e os valores indisponíveis.
+A task diagnóstica consulta o provider e atualiza as telas a cada 100 ms; o
+texto do bitrate é recalculado a cada 1000 ms para mudanças entre valores
+válidos, ou imediatamente quando a disponibilidade muda. A propagação do
+formato continua orientada a eventos e não depende desse polling para manter o
+estado.
+
+Para tolerar jitter de rede sem alterar o DMA interno, a sessão utiliza
+`65536` bytes para o buffer encoded e `131072` bytes para o buffer PCM externo,
+ambos preferencialmente em PSRAM. A reprodução começa após acumular `65536`
+bytes de PCM. Em PCM S32 estéreo a 48 kHz, isso representa aproximadamente
+341 ms de reserva total e 171 ms antes do início da reprodução. Underflows
+continuam sendo contabilizados pelo snapshot do `audio_output_i2s`.
+
+## 9. Limitações e próximos passos
 
 - Registro executado: [VALIDATION.md](VALIDATION.md).
 - A validação física foi realizada por reprodução efetiva dos sinais de

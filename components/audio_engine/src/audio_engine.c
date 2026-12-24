@@ -22,10 +22,10 @@ static const char *TAG = "audio_engine";
 #define AUDIO_ENGINE_PSRAM_HEAP_CAPS \
     (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 
-#define AUDIO_ENGINE_DEFAULT_ENCODED_BUFFER_BYTES 16384U
+#define AUDIO_ENGINE_DEFAULT_ENCODED_BUFFER_BYTES 65536U
 #define AUDIO_ENGINE_DEFAULT_DECODE_CHUNK_BYTES 4096U
 #define AUDIO_ENGINE_DEFAULT_PCM_CONVERSION_BYTES 16384U
-#define AUDIO_ENGINE_DEFAULT_PCM_START_THRESHOLD_BYTES 8192U
+#define AUDIO_ENGINE_DEFAULT_PCM_START_THRESHOLD_BYTES 65536U
 #define AUDIO_ENGINE_DEFAULT_TASK_STACK_SIZE 8192U
 #define AUDIO_ENGINE_DEFAULT_TASK_PRIORITY 7U
 #define AUDIO_ENGINE_DEFAULT_OPERATION_TIMEOUT_MS 1000U
@@ -145,6 +145,18 @@ static void publish_event(
             snapshot,
             engine->event_context);
     }
+}
+
+static bool decoder_formats_equal(
+    const audio_decoder_format_t *left,
+    const audio_decoder_format_t *right)
+{
+    return left->codec == right->codec &&
+           left->sample_rate_hz == right->sample_rate_hz &&
+           left->channels == right->channels &&
+           left->bits_per_sample == right->bits_per_sample &&
+           left->sample_format == right->sample_format &&
+           left->bitrate_bps == right->bitrate_bps;
 }
 
 static void set_state(
@@ -350,12 +362,32 @@ static esp_err_t decoder_pcm_sink(
         return write_err;
     }
 
+    bool format_changed = false;
+    audio_engine_snapshot_t format_event_snapshot = {0};
     if (xSemaphoreTake(engine->state_mutex, pdMS_TO_TICKS(100)) ==
         pdTRUE) {
+        format_changed =
+            !engine->snapshot.format_valid ||
+            !decoder_formats_equal(&engine->snapshot.format, format);
         engine->snapshot.format = *format;
         engine->snapshot.format_valid = true;
         engine->snapshot.decoded_pcm_bytes += bytes;
+        if (format_changed) {
+            format_event_snapshot = engine->snapshot;
+        }
         xSemaphoreGive(engine->state_mutex);
+    }
+    if (format_changed) {
+        /*
+         * Format updates use the existing event path. The snapshot is copied
+         * while protected, but the application callback must never run while
+         * state_mutex is held.
+         */
+        publish_event(
+            engine,
+            format_event_snapshot.state,
+            ESP_OK,
+            &format_event_snapshot);
     }
 
     audio_output_i2s_snapshot_t output_snapshot;
@@ -927,7 +959,7 @@ void audio_engine_config_default(audio_engine_config_t *config)
         AUDIO_ENGINE_DEFAULT_OPERATION_TIMEOUT_MS;
     audio_output_i2s_config_default(&config->output_config);
     config->output_config.mode = AUDIO_OUTPUT_I2S_MODE_EXTERNAL_PCM;
-    config->output_config.external_pcm_buffer_bytes = 32768U;
+    config->output_config.external_pcm_buffer_bytes = 131072U;
 }
 
 esp_err_t audio_engine_create(

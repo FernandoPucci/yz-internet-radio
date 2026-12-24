@@ -4,6 +4,7 @@
 #include "esp_check.h"
 #include "esp_log.h"
 #include "esp_memory_utils.h"
+#include "esp_timer.h"
 #include "freertos/task.h"
 #include "lvgl.h"
 
@@ -15,6 +16,8 @@
 
 static const char *TAG = "main_ui";
 #define MAIN_UI_DIAGNOSTIC_TASK_STACK_SIZE 6144U
+#define MAIN_UI_DIAGNOSTIC_UPDATE_PERIOD_MS 100U
+#define MAIN_UI_BITRATE_UPDATE_PERIOD_MS 1000U
 
 static lv_display_t *s_display;
 static lv_obj_t *s_diagnostic_data;
@@ -24,6 +27,9 @@ static lv_obj_t *s_state;
 static int32_t s_station_width;
 static char s_station_title[UI_AUDIO_METADATA_MAX_LEN + 1U];
 static bool s_station_title_initialized;
+static bool s_audio_bitrate_initialized;
+static bool s_audio_bitrate_available;
+static char s_audio_bitrate[32];
 static main_ui_diagnostic_provider_t s_diagnostic_provider;
 static void *s_diagnostic_provider_context;
 static main_ui_command_sink_t s_command_sink;
@@ -588,11 +594,12 @@ static bool audio_state_shows_playback_data(ui_audio_state_t state)
            state == UI_AUDIO_STATE_ERROR;
 }
 
-static void update_audio_screen(const ui_diagnostic_state_t *state)
+static void update_audio_screen(
+    const ui_diagnostic_state_t *state,
+    bool refresh_bitrate)
 {
     const ui_audio_diagnostic_state_t *audio = &state->audio;
     char text[192];
-    char bitrate[32];
     const lv_color_t status_color = audio_state_color(audio->state);
 
     lv_label_set_text(
@@ -625,14 +632,26 @@ static void update_audio_screen(const ui_diagnostic_state_t *state)
                 LV_PART_MAIN);
             return;
         }
-        if (audio->format_valid && audio->audio_bitrate_bps > 0U) {
-            snprintf(
-                bitrate,
-                sizeof(bitrate),
-                "%lu bps",
-                (unsigned long)audio->audio_bitrate_bps);
-        } else {
-            snprintf(bitrate, sizeof(bitrate), "indisponivel");
+        const bool bitrate_available =
+            audio->format_valid && audio->audio_bitrate_bps > 0U;
+        if (!s_audio_bitrate_initialized ||
+            refresh_bitrate ||
+            bitrate_available != s_audio_bitrate_available) {
+            if (bitrate_available) {
+                snprintf(
+                    s_audio_bitrate,
+                    sizeof(s_audio_bitrate),
+                    "%lu.%02lu kbps",
+                    (unsigned long)(audio->audio_bitrate_bps / 1000U),
+                    (unsigned long)((audio->audio_bitrate_bps % 1000U) / 10U));
+            } else {
+                snprintf(
+                    s_audio_bitrate,
+                    sizeof(s_audio_bitrate),
+                    "indisponivel");
+            }
+            s_audio_bitrate_initialized = true;
+            s_audio_bitrate_available = bitrate_available;
         }
         if (audio->state == UI_AUDIO_STATE_ERROR) {
             const esp_err_t error = (esp_err_t)audio->last_error;
@@ -650,7 +669,7 @@ static void update_audio_screen(const ui_diagnostic_state_t *state)
                     : "indisponivel",
                 (unsigned long)audio->audio_sample_rate_hz,
                 (unsigned)audio->audio_channels,
-                bitrate,
+                s_audio_bitrate,
                 audio_error_description(display_error),
                 esp_err_to_name(display_error));
         } else {
@@ -666,7 +685,7 @@ static void update_audio_screen(const ui_diagnostic_state_t *state)
                     : "indisponivel",
                 (unsigned long)audio->audio_sample_rate_hz,
                 (unsigned)audio->audio_channels,
-                bitrate,
+                s_audio_bitrate,
                 audio_state_name(audio->state));
         }
     } else {
@@ -750,13 +769,18 @@ static ui_command_t update_screen_from_input(
     }
 }
 
-static ui_command_t update_diagnostic_data(const ui_diagnostic_state_t *state)
+static ui_command_t update_diagnostic_data(
+    const ui_diagnostic_state_t *state,
+    bool refresh_bitrate)
 {
+    const ui_screen_t previous_screen = s_screen;
     const ui_command_t command = update_screen_from_input(state);
     if (s_screen == UI_SCREEN_WIFI) {
         update_wifi_screen(state);
     } else if (s_screen == UI_SCREEN_AUDIO) {
-        update_audio_screen(state);
+        update_audio_screen(
+            state,
+            refresh_bitrate || previous_screen != UI_SCREEN_AUDIO);
     } else {
         update_encoder_screen(state);
     }
@@ -859,15 +883,18 @@ static esp_err_t create_main_screen(void)
 static void diagnostic_task(void *context)
 {
     (void)context;
+    int64_t next_bitrate_refresh_us = 0;
 
     while (true) {
         ui_diagnostic_state_t state;
+        const int64_t now_us = esp_timer_get_time();
+        const bool refresh_bitrate = now_us >= next_bitrate_refresh_us;
         if (s_diagnostic_provider(
                 &state,
                 s_diagnostic_provider_context) == ESP_OK) {
             ui_command_t command = UI_COMMAND_NONE;
             if (lvgl_port_lock(100)) {
-                command = update_diagnostic_data(&state);
+                command = update_diagnostic_data(&state, refresh_bitrate);
                 lvgl_port_unlock();
             }
             if (command != UI_COMMAND_NONE && s_command_sink != NULL) {
@@ -875,8 +902,12 @@ static void diagnostic_task(void *context)
                     command,
                     s_command_context);
             }
+            if (refresh_bitrate) {
+                next_bitrate_refresh_us =
+                    now_us + ((int64_t)MAIN_UI_BITRATE_UPDATE_PERIOD_MS * 1000);
+            }
         }
-        vTaskDelay(pdMS_TO_TICKS(100));
+        vTaskDelay(pdMS_TO_TICKS(MAIN_UI_DIAGNOSTIC_UPDATE_PERIOD_MS));
     }
 }
 
