@@ -30,14 +30,17 @@ def test_source_contract_uses_kbps_and_integer_division():
     assert '"%lu.%02lu kbps"' in SOURCE
     assert "audio->audio_bitrate_bps / 1000U" in SOURCE
     assert "(audio->audio_bitrate_bps % 1000U) / 10U" in SOURCE
-    assert 'snprintf(bitrate, sizeof(bitrate), "indisponivel")' in SOURCE
+    assert '"indisponivel");' in SOURCE
 
 
 def test_ui_polling_period_is_one_second():
-    assert "#define MAIN_UI_DIAGNOSTIC_UPDATE_PERIOD_MS 1000U" in SOURCE
+    assert "#define MAIN_UI_DIAGNOSTIC_UPDATE_PERIOD_MS 100U" in SOURCE
+    assert "#define MAIN_UI_BITRATE_UPDATE_PERIOD_MS 1000U" in SOURCE
     assert (
-        "pdMS_TO_TICKS(MAIN_UI_DIAGNOSTIC_UPDATE_PERIOD_MS)" in SOURCE
+        "bitrate_refresh_elapsed_ms >= MAIN_UI_BITRATE_UPDATE_PERIOD_MS"
+        in SOURCE
     )
+    assert "pdMS_TO_TICKS(MAIN_UI_DIAGNOSTIC_UPDATE_PERIOD_MS)" in SOURCE
 
 
 if __name__ == "__main__":
