@@ -180,11 +180,6 @@ static void audio_engine_event_sink(
         .timestamp_us = esp_timer_get_time(),
     };
     (void)application_controller_publish(firmware->application, &event);
-    ESP_LOGI(
-        TAG,
-        "audio engine state=%d error=%s",
-        (int)state,
-        esp_err_to_name(error));
 }
 #endif
 

@@ -104,8 +104,9 @@ não fornece essa medição diretamente nesta implementação.
 - O teste de formato cobre publicação inicial, ausência de evento redundante,
   mudança de bitrate, invalidação, nova sessão, atualizações rápidas, snapshot
   consistente e callback executado fora do mutex.
-- A conversão da UI usa divisão inteira por 1000; 128000, 96000 e 192000 bps
-  são apresentados como 128, 96 e 192 kbps.
+- A conversão da UI usa divisão inteira por 1000, com duas casas decimais;
+  128000, 96000 e 192000 bps são apresentados como 128.00, 96.00 e
+  192.00 kbps.
 - `firmware/sdkconfig` permanece inalterado e
   `CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC` continua desabilitado no build padrão.
 

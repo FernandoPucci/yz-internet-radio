@@ -15,6 +15,7 @@
 
 static const char *TAG = "main_ui";
 #define MAIN_UI_DIAGNOSTIC_TASK_STACK_SIZE 6144U
+#define MAIN_UI_DIAGNOSTIC_UPDATE_PERIOD_MS 1000U
 
 static lv_display_t *s_display;
 static lv_obj_t *s_diagnostic_data;
@@ -629,8 +630,9 @@ static void update_audio_screen(const ui_diagnostic_state_t *state)
             snprintf(
                 bitrate,
                 sizeof(bitrate),
-                "%lu kbps",
-                (unsigned long)(audio->audio_bitrate_bps / 1000U));
+                "%lu.%02lu kbps",
+                (unsigned long)(audio->audio_bitrate_bps / 1000U),
+                (unsigned long)((audio->audio_bitrate_bps % 1000U) / 10U));
         } else {
             snprintf(bitrate, sizeof(bitrate), "indisponivel");
         }
@@ -876,7 +878,7 @@ static void diagnostic_task(void *context)
                     s_command_context);
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(100));
+        vTaskDelay(pdMS_TO_TICKS(MAIN_UI_DIAGNOSTIC_UPDATE_PERIOD_MS));
     }
 }
 

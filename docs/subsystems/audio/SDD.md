@@ -199,14 +199,17 @@ cleanup da sessão é publicada pelo evento de estado subsequente. O início de
 uma nova sessão começa com formato inválido, garantindo que o primeiro formato
 válido seja publicado mesmo quando coincide com o da sessão anterior.
 
-A UI apresenta o valor em kilobits por segundo usando divisão inteira:
-`bitrate_kbps = bitrate_bps / 1000`. Valores inválidos ou zero são exibidos
-como `Bitrate: indisponivel`.
+A UI apresenta o valor em kilobits por segundo com duas casas decimais,
+calculadas por divisão inteira, sem ponto flutuante:
+`bitrate_kbps = bitrate_bps / 1000` e centésimos a partir do resto. Valores
+inválidos ou zero são exibidos como `Bitrate: indisponivel`.
 
 Os testes host-side de `audio_engine` cobrem primeiro valor, igualdade sem
 evento redundante, mudança, invalidação, nova sessão, atualizações rápidas,
 snapshot consistente e callback fora do mutex. Os testes de UI cobrem a
 conversão de 128000, 96000 e 192000 bps e os valores indisponíveis.
+A task diagnóstica consulta o provider a cada 1000 ms; a propagação do formato
+continua orientada a eventos e não depende desse polling para manter o estado.
 
 ## 9. Limitações e próximos passos
 
