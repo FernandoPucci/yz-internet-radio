@@ -173,7 +173,42 @@ A tela exibe o padrão, L/R ativos, frequência, formato, DMA, frames enviados,
 escritas, falhas, timeouts, tempo e último erro. O estado do áudio não é
 acessado diretamente pela task de áudio.
 
-## 8. Limitações e próximos passos
+## 8. Formato e bitrate durante a reprodução
+
+O `AudioDecoder` obtém `bitrate_bps` de `esp_audio_simple_dec_get_info()`,
+após a biblioteca disponibilizar um frame PCM. O valor é fornecido pela
+biblioteca em bits por segundo; não é estimado a partir do tráfego de rede.
+Como a biblioteca pode atualizar essa informação após o processamento de cada
+frame, o `AudioEngine` compara o formato recebido com o último formato
+publicado e só publica um novo evento quando há mudança efetiva.
+
+O caminho de propagação é:
+
+```text
+AudioDecoder
+  → AudioEngine snapshot protegido por state_mutex
+  → audio_engine_event_sink_t
+  → Application Controller
+  → UI Diagnostic Provider
+  → LVGL
+```
+
+O snapshot é copiado enquanto `state_mutex` está retido, mas o callback é
+executado somente depois da liberação do mutex. A invalidação do formato no
+cleanup da sessão é publicada pelo evento de estado subsequente. O início de
+uma nova sessão começa com formato inválido, garantindo que o primeiro formato
+válido seja publicado mesmo quando coincide com o da sessão anterior.
+
+A UI apresenta o valor em kilobits por segundo usando divisão inteira:
+`bitrate_kbps = bitrate_bps / 1000`. Valores inválidos ou zero são exibidos
+como `Bitrate: indisponivel`.
+
+Os testes host-side de `audio_engine` cobrem primeiro valor, igualdade sem
+evento redundante, mudança, invalidação, nova sessão, atualizações rápidas,
+snapshot consistente e callback fora do mutex. Os testes de UI cobrem a
+conversão de 128000, 96000 e 192000 bps e os valores indisponíveis.
+
+## 9. Limitações e próximos passos
 
 - Registro executado: [VALIDATION.md](VALIDATION.md).
 - A validação física foi realizada por reprodução efetiva dos sinais de

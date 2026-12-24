@@ -629,8 +629,8 @@ static void update_audio_screen(const ui_diagnostic_state_t *state)
             snprintf(
                 bitrate,
                 sizeof(bitrate),
-                "%lu bps",
-                (unsigned long)audio->audio_bitrate_bps);
+                "%lu kbps",
+                (unsigned long)(audio->audio_bitrate_bps / 1000U));
         } else {
             snprintf(bitrate, sizeof(bitrate), "indisponivel");
         }

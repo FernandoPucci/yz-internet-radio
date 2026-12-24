@@ -94,6 +94,33 @@ não fornece essa medição diretamente nesta implementação.
 - sem osciloscópio/analisador lógico, não medir frequência real, integridade,
   jitter, ruído, THD ou resposta analógica.
 
+## Validação adicional — Issue #53
+
+### Software
+
+- Branch: `fix/issue-53-bitrate-refresh`.
+- Teste host-side do `AudioEngine`: aprovado.
+- Teste host-side da apresentação de bitrate: aprovado.
+- O teste de formato cobre publicação inicial, ausência de evento redundante,
+  mudança de bitrate, invalidação, nova sessão, atualizações rápidas, snapshot
+  consistente e callback executado fora do mutex.
+- A conversão da UI usa divisão inteira por 1000; 128000, 96000 e 192000 bps
+  são apresentados como 128, 96 e 192 kbps.
+- `firmware/sdkconfig` permanece inalterado e
+  `CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC` continua desabilitado no build padrão.
+
+### Validação física pendente
+
+A validação física específica da Issue #53 ainda não foi executada nesta
+sessão. Portanto, não há evidência registrada de duas emissoras com mudança
+real de bitrate durante a mesma reprodução. Não deve ser usado bitrate
+estimado ou artificial como comprovação. Permanecem pendentes:
+
+- confirmar atualização sem reconexão em pelo menos dois streams;
+- confirmar troca de emissora sem retenção do bitrate anterior;
+- confirmar apresentação de bitrate indisponível;
+- confirmar reprodução contínua, sem estalos ou interrupções.
+
 ## Referências e rastreabilidade
 
 - [Issue #5 — I²S / PCM5102A](https://github.com/FernandoPucci/yz-internet-radio/issues/5).

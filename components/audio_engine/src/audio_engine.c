@@ -147,6 +147,18 @@ static void publish_event(
     }
 }
 
+static bool decoder_formats_equal(
+    const audio_decoder_format_t *left,
+    const audio_decoder_format_t *right)
+{
+    return left->codec == right->codec &&
+           left->sample_rate_hz == right->sample_rate_hz &&
+           left->channels == right->channels &&
+           left->bits_per_sample == right->bits_per_sample &&
+           left->sample_format == right->sample_format &&
+           left->bitrate_bps == right->bitrate_bps;
+}
+
 static void set_state(
     audio_engine_t *engine,
     audio_engine_state_t state,
@@ -350,12 +362,32 @@ static esp_err_t decoder_pcm_sink(
         return write_err;
     }
 
+    bool format_changed = false;
+    audio_engine_snapshot_t format_event_snapshot = {0};
     if (xSemaphoreTake(engine->state_mutex, pdMS_TO_TICKS(100)) ==
         pdTRUE) {
+        format_changed =
+            !engine->snapshot.format_valid ||
+            !decoder_formats_equal(&engine->snapshot.format, format);
         engine->snapshot.format = *format;
         engine->snapshot.format_valid = true;
         engine->snapshot.decoded_pcm_bytes += bytes;
+        if (format_changed) {
+            format_event_snapshot = engine->snapshot;
+        }
         xSemaphoreGive(engine->state_mutex);
+    }
+    if (format_changed) {
+        /*
+         * Format updates use the existing event path. The snapshot is copied
+         * while protected, but the application callback must never run while
+         * state_mutex is held.
+         */
+        publish_event(
+            engine,
+            format_event_snapshot.state,
+            ESP_OK,
+            &format_event_snapshot);
     }
 
     audio_output_i2s_snapshot_t output_snapshot;
