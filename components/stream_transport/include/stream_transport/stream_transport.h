@@ -82,6 +82,12 @@ void stream_transport_config_default(stream_transport_config_t *config);
 esp_err_t stream_transport_create(
     stream_transport_t **transport,
     const stream_transport_config_t *config);
+/*
+ * Initialization is single-owner and must complete before any lifecycle API
+ * is called. It must not run concurrently with another initialize() call or
+ * with connect(), start(), stop(), get_snapshot(), wait_connected(), or
+ * destroy().
+ */
 esp_err_t stream_transport_initialize(stream_transport_t *transport);
 /*
  * Starts the connection task. The task performs DNS/TCP/TLS, validates the
@@ -89,6 +95,15 @@ esp_err_t stream_transport_initialize(stream_transport_t *transport);
  * and then waits for stream_transport_start() before reading the body.
  */
 esp_err_t stream_transport_connect(stream_transport_t *transport);
+/*
+ * connection_done is a one-shot notification: at most one waiter consumes
+ * the notification for a connection generation. Additional consumers must
+ * use stream_transport_get_snapshot() after the notification was consumed.
+ * This function must not be called from any StreamTransport callback,
+ * including event_sink, audio_sink, or metadata_sink. The connection
+ * notification may depend on the callback returning, so waiting from the
+ * callback can deadlock the stream task.
+ */
 esp_err_t stream_transport_wait_connected(
     stream_transport_t *transport,
     TickType_t timeout_ticks);
@@ -97,4 +112,25 @@ esp_err_t stream_transport_stop(stream_transport_t *transport);
 esp_err_t stream_transport_get_snapshot(
     stream_transport_t *transport,
     stream_transport_snapshot_t *snapshot);
+/*
+ * The caller exclusively owns the raw pointer during destroy(). destroy()
+ * must not run concurrently with any other API using the object, including
+ * get_snapshot(), wait_connected(), lifecycle calls, or another destroy().
+ * If destroy() times out, the object remains valid and must be retained for
+ * a later retry.
+ *
+ * event_sink callbacks are serialized with respect to one another, but no
+ * absolute chronological ordering is promised. event_sink must be quick,
+ * non-blocking, and return in finite time. Callbacks run without the
+ * transport state or lifecycle mutex held. A callback may call
+ * get_snapshot(); reentrant lifecycle calls are rejected.
+ *
+ * For stop() and destroy(), failure to acquire callback_mutex can return
+ * ESP_ERR_TIMEOUT before the event_sink callback starts. Once a callback has
+ * started, user code cannot be cancelled safely; stop() and destroy() may
+ * therefore exceed their deadline while waiting for it to return. The
+ * transport object and its resources remain preserved while the callback is
+ * active, and the owner must wait for its return before continuing
+ * destruction.
+ */
 esp_err_t stream_transport_destroy(stream_transport_t *transport);
