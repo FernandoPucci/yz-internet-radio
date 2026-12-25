@@ -18,3 +18,10 @@
 #define YZ_BOARD_AUDIO_I2S_BCLK_GPIO 38
 #define YZ_BOARD_AUDIO_I2S_WS_GPIO   2
 #define YZ_BOARD_AUDIO_I2S_DOUT_GPIO 1
+
+/*
+ * BMP280 Gate 1 communication was physically observed at address 0x77 with
+ * these signals. The GPIO map remains the authority for validation status.
+ */
+#define YZ_BOARD_BMP280_SDA_GPIO 21
+#define YZ_BOARD_BMP280_SCL_GPIO 47

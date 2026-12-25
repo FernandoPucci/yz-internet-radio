@@ -29,7 +29,7 @@ shutdown_screen
     └─ animação + "Desligando..."
 
 standby_screen
-    └─ HH : MM + data + ano
+    └─ HH : MM + data + ano + temperatura/pressão
 ```
 
 A troca é feita exclusivamente na `diagnostic_task`, sob
@@ -72,6 +72,9 @@ STANDBY → REBOOT_PENDING
 - A transição shutdown → standby usa o fade nativo do LVGL; a confirmação
   `STANDBY_PRESENTED` ocorre no evento `LV_EVENT_SCREEN_LOADED`, após o fade.
 - O cleanup de áudio executa em task própria do coordenador.
+- A task de cleanup usa stack de 4096 bytes para preservar o heap interno
+  disponível durante a transição; falhas de alocação registram heap livre e
+  maior bloco interno.
 - A task da UI nunca aguarda AudioEngine.
 - O coordenador recebe confirmações por sua fila, sem callbacks bloqueantes de
   LVGL ou do transporte.
@@ -96,6 +99,9 @@ usa o timezone já configurado e não cria data fictícia.
 - Tela standby: `HH : MM`
 - Horário inválido: `-- : --`, `DATA INDISPONÍVEL`,
   `AGUARDANDO SNTP`
+- A parte inferior do standby apresenta um termômetro colorido com
+  `<valor>,<décimo>C` e um gauge colorido com `<valor>hPa`. Os ícones substituem
+  os prefixos `T` e `P`.
 
 Mudanças de geração, minuto, dia, mês, ano ou sincronização atualizam o
 snapshot apresentado.

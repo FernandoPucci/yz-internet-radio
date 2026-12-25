@@ -30,7 +30,7 @@ Hipótese de trabalho, não decisão: ESP-IDF nativo ou ESP-IDF com Arduino como
 - I²S TX com DMA para PCM5102A.
 - Uso criterioso de RAM interna e PSRAM.
 - Tarefas concorrentes para rede, decoder, I²S, interface, sensores e painel Web.
-- Display TFT, encoder e BME280.
+- Display TFT, encoder e BMP280.
 - Telemetria, logging, testes e build reproduzível.
 
 A memória é uma preocupação real. A Espressif explica que buffers dinâmicos de Wi-Fi e lwIP compartilham heap com a aplicação, que a configuração de buffers influencia throughput e memória disponível e que não existe configuração universal para todos os projetos. [R4]
@@ -80,7 +80,7 @@ Riscos:
 Comprovar:
 - Disponibilidade de componentes/decoders MP3 e AAC com licença, manutenção e desempenho adequados.
 - Complexidade real do pipeline stream, ICY, decoder, PCM e I²S.
-- Esforço de integração do display, encoder, BME280 e painel Web.
+- Esforço de integração do display, encoder, BMP280 e painel Web.
 
 ### C. ESP-IDF com Arduino-ESP32 como componente
 
@@ -140,7 +140,7 @@ A pesquisa da plataforma não pode se limitar ao caminho de áudio. O ESP-IDF de
 | Decodificação | `esp_audio_codec` / ESP-ADF / ESP-GMF ou decoder alternativo | MP3/AAC e possíveis formatos futuros | Licenças, memória, CPU, streaming incremental e latência |
 | Display TFT | driver LCD/SPI do ESP-IDF; LVGL como componente opcional | Interface local e atualização de tela | Controlador exato do display, DMA, taxa de atualização e impacto sobre áudio |
 | Encoder | GPIO, interrupções e/ou GPTimer | Navegação, seleção, volume e clique | Debounce, perda de eventos e interação com tarefas |
-| Sensor ambiental | driver I²C e componente BME280 | Temperatura, pressão e umidade | Endereço I²C, frequência de amostragem, tratamento de falha e dependência externa |
+| Sensor ambiental | driver I²C e componente BMP280 | Temperatura e pressão; umidade indisponível | Endereço I²C, frequência de amostragem, tratamento de falha e dependência externa |
 | Persistência | NVS e sistema de arquivos, se necessário | Wi-Fi, estações, favoritos, preferências e configuração | Limites de gravação, versionamento de schema, recuperação e partições |
 | Atualização | OTA e tabela de partições | Atualização de firmware pelo painel ou mecanismo definido | Espaço para duas imagens, rollback, assinatura e estratégia de recuperação |
 | Diagnóstico | ESP log, heap caps, watchdogs, event loop e métricas próprias | Telemetria, diagnóstico de falhas e suporte | Logs sem bloquear, métricas exportáveis e retenção de eventos |
@@ -149,7 +149,7 @@ A pesquisa da plataforma não pode se limitar ao caminho de áudio. O ESP-IDF de
 ### Evidências e implicações
 
 - **I²S:** o ESP32-S3 possui dois periféricos I²S e o driver nativo oferece modos Standard, TDM e PDM. Para o PCM5102A, o caso central é I²S TX em modo Standard estéreo. Isso favorece o controle de DMA, clocks e buffers no IDF. [R5]
-- **I²C:** deve ser tratado separadamente de I²S. O barramento I²C atende o BME280 e outros periféricos compatíveis; a configuração deve registrar controlador, pinos, frequência e endereços. O driver I²C é parte do ESP-IDF.
+- **I²C:** deve ser tratado separadamente de I²S. O barramento I²C atende o BMP280 e outros periféricos compatíveis; a configuração deve registrar controlador, pinos, frequência e endereços. O driver I²C é parte do ESP-IDF.
 - **HTTP/HTTPS:** o ESP-IDF fornece cliente HTTP e servidor HTTP como componentes oficiais. O cliente é candidato ao transporte dos streams; o servidor é candidato ao painel administrativo. A presença dessas APIs não resolve automaticamente parsing ICY, catálogo de estações, autenticação, segurança ou UX; essas são responsabilidades da aplicação. [R10]
 - **Áudio e codecs:** a biblioteca oficial `esp_audio_codec` declara suporte a MP3, AAC, FLAC, Opus, Vorbis e outros formatos, com compatibilidade documentada para ESP32-S3 em suas versões publicadas. A documentação alerta que AAC-Plus pode exigir mais CPU e memória e que a tarefa de decoder precisa de stack dimensionada. É necessário validar a versão exata e a licença de cada componente binário/fonte antes de aprovar. [R16]
 - **Pipeline de áudio:** o ESP-GMF possui exemplo oficial de reprodução HTTP com pipeline `io_http → decoder → efeitos → saída`, direcionado a ESP32-S3-Korvo V3 por padrão, e declara compatibilidade com linhas específicas do ESP-IDF 5.4 e 5.5. É uma evidência concreta de caminho de integração, mas não prova suporte pronto ao nosso hardware PCM5102A nem ao parsing ICY exigido. [R17]
@@ -179,7 +179,7 @@ A assistência de IA pode acelerar leitura de documentação, geração de códi
 - [ ] I²S TX, DMA, PCM5102A, clocks e buffers.
 - [ ] TFT 2,8", controlador real, SPI/LCD e LVGL.
 - [ ] Encoder, GPIO, debounce e eventos.
-- [ ] BME280 por I²C: driver, biblioteca e licença.
+- [x] BMP280 por I²C: componente próprio, compensação Bosch e licença sem dependência externa; validação física integrada permanece pendente.
 - [ ] NVS, filesystem, tabela de partições, OTA e rollback.
 - [ ] Heap interno, PSRAM, stack por tarefa, watchdog e observabilidade.
 - [ ] Dependências transitivas, licenças, manutenção e versões compatíveis.

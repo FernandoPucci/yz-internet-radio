@@ -27,6 +27,7 @@ Este diretório reúne a documentação técnica e arquitetural do projeto. O [R
 - [Encoder HW-040](subsystems/encoder/SDD.md)
 - [ConfigManager](subsystems/config-manager/SDD.md)
 - [Áudio / I²S / PCM5102A](subsystems/audio/SDD.md)
+- [BMP280](subsystems/bmp280/SDD.md)
 - [Standby e desligamento](subsystems/standby/SDD.md)
 
 ## Implementação e instruções de subsistemas

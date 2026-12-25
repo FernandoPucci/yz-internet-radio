@@ -2,9 +2,11 @@
 
 [← Inventário central de Hardware Tests](../README.md)
 
-Este é um firmware temporário para atualizar exclusivamente o perfil Wi-Fi
-`1` já existente na partição NVS `config`. Ele não inicializa WiFiService,
-display, encoder, Application Controller ou qualquer operação de conexão.
+Este é um firmware temporário para atualizar o perfil Wi-Fi `1` na partição
+NVS `config`. Se a configuração estiver vazia, ele cria o perfil `1`; se
+outros perfis existirem sem o ID `1`, encerra sem alterá-los. Ele não
+inicializa WiFiService, display, encoder, Application Controller ou qualquer
+operação de conexão.
 
 O projeto usa somente o componente `config_manager` e a tabela de partições
 idêntica à produção. Não há SSID ou senha no código-fonte.
@@ -57,12 +59,20 @@ O monitor solicitará o SSID e a senha. A senha não é ecoada pelo firmware e
 não é impressa nos logs. Desabilite o eco local do terminal e não salve a
 sessão serial que contenha a entrada local.
 
+Se a NVS `config` estiver corrompida (por exemplo, após gravar um teste com
+uma tabela de partições incorreta), o utilitário exibirá o erro e pedirá
+`RESET`. Digite exatamente `RESET` somente se aceitar apagar exclusivamente a
+partição `config` em `0x10000`; nenhuma outra partição será apagada. Em seguida,
+o programa solicitará o SSID e a senha para recriar o perfil `1`.
+
 O programa:
 
-1. inicializa o ConfigManager;
-2. exige que o perfil `1` exista;
+1. inicializa o ConfigManager ou recupera, mediante confirmação, uma NVS
+   `config` corrompida;
+2. verifica o perfil `1` ou confirma que a configuração está vazia;
 3. lê SSID e senha pela serial;
-4. chama `config_manager_update_wifi_profile(1, ...)`;
+4. chama `config_manager_update_wifi_profile(1, ...)` ou
+   `config_manager_add_wifi_profile(...)` quando a configuração está vazia;
 5. relê perfil e credencial e compara somente em RAM;
 6. executa `deinit → init`;
 7. relê e verifica novamente a persistência;

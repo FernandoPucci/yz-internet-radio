@@ -10,6 +10,7 @@ idf_component_register(
         "fonts/yz_font_liberation_sans_bold_68.c"
         "fonts/yz_font_liberation_sans_bold_72.c"
         "fonts/yz_font_liberation_sans_bold_italic_18.c"
+        "fonts/yz_font_dejavu_sans_bold_11.c"
         "fonts/yz_font_dejavu_sans_bold_14.c"
     INCLUDE_DIRS "include"
     REQUIRES

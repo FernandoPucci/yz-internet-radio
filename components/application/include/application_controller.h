@@ -64,6 +64,15 @@ esp_err_t application_controller_publish_audio_metadata(
     const char *metadata,
     size_t bytes);
 
+/*
+ * Publishes only the latest environmental snapshot. This operation is
+ * non-blocking; a newer BMP280 value replaces a value that has not yet been
+ * consumed by the controller.
+ */
+esp_err_t application_controller_publish_environmental(
+    application_controller_t *controller,
+    const application_environmental_state_t *environmental);
+
 esp_err_t application_controller_get_state(
     application_controller_t *controller,
     application_state_t *state);

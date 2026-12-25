@@ -67,7 +67,7 @@ A implementação deverá usar temporização não bloqueante, compatível com a
 | Conversão digital-analógica | DAC PCM5102A, conectado por I²S |
 | Interface visual | Display TFT colorido de 2,8 polegadas |
 | Controle físico | Encoder rotativo |
-| Sensor ambiental | BME280 — temperatura, umidade relativa e pressão atmosférica |
+| Sensor ambiental | BMP280 — temperatura e pressão; sem canal de umidade |
 | Conectividade | Wi-Fi para acesso aos streams e ao painel Web |
 | Áudio Bluetooth | Transmissor Bluetooth externo alimentado pela saída analógica de linha do PCM5102A |
 
@@ -90,7 +90,7 @@ flowchart LR
 
     C <--> J[Display TFT 2,8 pol.]
     C <--> K[Encoder]
-    C <--> L[BME280]
+    C <--> L[BMP280]
     C <--> M[ConfigManager]
     C <--> N[Painel Web]
     M <--> O[Estações e favoritos]
@@ -104,7 +104,8 @@ flowchart LR
 - **PCM5102A:** converte o áudio digital I²S em sinal analógico.
 - **Display TFT:** apresenta o estado do rádio em uma única tela principal.
 - **Encoder:** oferece interação física para seleção e controle.
-- **BME280:** fornece as grandezas ambientais.
+- **BMP280:** fornece temperatura e pressão; umidade relativa não está
+  disponível neste módulo.
 - **Painel Web:** permite administrar emissoras, favoritos, configurações e diagnósticos.
 
 ## Interface principal
@@ -123,9 +124,9 @@ deverão permanecer visíveis simultaneamente na tela normal:
 | Informação | Conteúdo |
 |---|---|
 | Data e hora | Relógio e data atuais |
-| Temperatura | Leitura do BME280 |
-| Umidade | Valor percentual identificado como **% UR** |
-| Pressão atmosférica | Leitura do BME280 |
+| Temperatura | Leitura do BMP280, apresentada como `27,4C` com ícone de termômetro |
+| Umidade | Indisponível no BMP280; não é exibida |
+| Pressão atmosférica | Leitura do BMP280, apresentada como `948hPa` com ícone de gauge |
 | Bateria | Indicador de nível, após validação do circuito de medição |
 | Wi-Fi | Estado da conectividade |
 | Estação | Nome da emissora selecionada |
@@ -139,7 +140,7 @@ O layout deverá ser compacto, colorido e legível no display de 2,8 polegadas. 
 
 A arquitetura de firmware está definida no **[SDD geral](docs/architecture/SDD.md)** e segue quatro camadas:
 
-1. **Drivers e Platform Services:** display, encoder, BME280, I²S, Wi-Fi, storage e serviços ESP-IDF.
+1. **Drivers e Platform Services:** display, encoder, BMP280, I²S, Wi-Fi, storage e serviços ESP-IDF.
 2. **Domain Services:** AudioEngine, StreamTransport, AudioDecoder, AudioOutput, StationManager, SensorManager e ConfigManager.
 3. **Application Controller:** fronteira única de comandos, coordenação dos casos de uso, estado agregado e fila central de eventos.
 4. **Presentation Adapters:** UI/LVGL e WebAdmin; enviam comandos ao Application Controller e apresentam estado/eventos, sem controlar diretamente os serviços de domínio.
@@ -161,7 +162,10 @@ O inventário, os procedimentos e os links para cada aplicação de teste estão
   usuário. Variantes de transporte (redirect, chunked, ICY e falhas
   injetadas), estabilidade prolongada e caracterização de desempenho/memória
   ainda requerem evidência individualizada.
-- **BME280:** driver e SensorManager para temperatura, umidade e pressão; interface/pinagem e validação pendentes.
+- **BMP280:** componente I²C com compensação Bosch, snapshot latest-value de
+  temperatura/pressão e integração ao Application Controller; umidade não faz
+  parte do escopo. Gate 1 confirmou `CHIP_ID=0x58` em `0x77`; validação do
+  firmware integrado ainda está pendente.
 - **ConfigManager:** Issue #2 validada em hardware, com persistência NVS dedicada, snapshots versionados, recuperação após reabertura, oito perfis e teste de capacidade; proteção criptográfica de produção pendente.
 - **StationManager e WebAdmin:** serviços futuros que seguem as mesmas fronteiras e não acessam diretamente a UI.
 
@@ -330,7 +334,7 @@ confirmados:
   demais e o valor validado foi restaurado para `2`.
 
 Essa evidência foi confirmada no equipamento pelo usuário; os logs completos
-do monitor não estão versionados. Wi-Fi, áudio, BME280 e WebAdmin continuam
+do monitor não estão versionados. Wi-Fi, áudio, BMP280 e WebAdmin continuam
 fora da Issue #22.
 
 ### Auditoria de reprodutibilidade — Issue #22
@@ -392,6 +396,8 @@ A arquitetura geral do produto está consolidada no **[SDD — Arquitetura geral
 - [SDD — Display TFT](docs/subsystems/display/SDD.md): ILI9341, SPI, Boot Splash, LVGL e interface validada.
 - [SDD — Encoder HW-040](docs/subsystems/encoder/SDD.md): quadratura, detents, botão, debounce e eventos.
 - [SDD — ConfigManager](docs/subsystems/config-manager/SDD.md): modelo, persistência NVS, snapshots, migração e segurança.
+- [SDD — BMP280](docs/subsystems/bmp280/SDD.md): temperatura, pressão,
+  compensação, snapshots e ausência explícita de umidade.
 - [Mapa centralizado de GPIOs](docs/hardware/GPIO_MAP.md).
 
 ### Plataforma de firmware
@@ -422,6 +428,8 @@ O projeto diferencia hardware e software validados, decisões aprovadas e itens 
 - Encoder HW-040 #1 validado: CLK GPIO 4, DT GPIO 5 e SW GPIO 6.
 - DAC PCM5102A por I²S: caminho físico validado na montagem documentada; reprodução do stream de referência confirmada. A validação de estabilidade prolongada e desempenho sob carga simultânea continua pendente.
 - Bluetooth: transmissor externo conectado à saída analógica do DAC.
+- BMP280 identificado no Gate 1 por `CHIP_ID=0x58` em `0x77`; a validação
+  física do firmware integrado e dos GPIOs candidatos 21/47 continua pendente.
 - Produto Internet-only, sem SI4732.
 - Desenvolvimento incremental, com validação dos subsistemas em bancada antes da PCB.
 
@@ -430,7 +438,8 @@ O projeto diferencia hardware e software validados, decisões aprovadas e itens 
 - Validar Wi-Fi e conectividade no hardware integrado.
 - Ampliar a validação de estabilidade do pipeline de áudio sob carga e caracterizar a saída analógica; consultar o SDD de áudio para os limites já observados e pendências de medição.
 - Selecionar decoder, codecs, buffers e estratégia de streaming.
-- Definir interface/GPIOs e validar BME280.
+- Validar o BMP280 no firmware integrado e concluir a validação dos GPIOs
+  candidatos 21/47.
 - Definir proteção criptográfica de credenciais para produção, painel Web e autenticação.
 - Validar circuito de bateria e método de medição, se mantido no escopo do produto.
 

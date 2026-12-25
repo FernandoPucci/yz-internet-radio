@@ -26,6 +26,9 @@ workspace. Quando fornecida, deve ser preservada em
 - [x] Boot Splash usa lifecycle atômico de cancelamento;
 - [x] relógio normal sem espaços: `HH:MM`;
 - [x] relógio standby com espaços: `HH : MM`;
+- [x] temperatura e pressão com ícones coloridos na parte inferior do standby;
+- [x] labels ambientais do standby sem prefixos `T` e `P`;
+- [x] stack da task de cleanup reduzida para 4096 bytes;
 - [x] build diagnóstico sem integração funcional de standby.
 
 ## Verificações automatizadas
@@ -52,9 +55,10 @@ observação direta no TFT.
 7. Confirmar `audio cleanup completed` ou o estado de erro correspondente.
 8. Confirmar `standby presentation confirmed`.
 9. Verificar relógio `HH : MM`, data e ano.
-10. Girar o encoder e confirmar um único reboot.
-11. Repetir usando `PRESS + RELEASE` e confirmar um único reboot.
-12. Repetir durante a Boot Splash.
+10. Verificar os ícones e valores de temperatura/pressão na parte inferior.
+11. Girar o encoder e confirmar um único reboot.
+12. Repetir usando `PRESS + RELEASE` e confirmar um único reboot.
+13. Repetir durante a Boot Splash.
 
 ## Cenários de falha
 

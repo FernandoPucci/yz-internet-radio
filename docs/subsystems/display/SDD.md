@@ -180,7 +180,7 @@ confirmá-las:
   fora do escopo; a extensão posterior documentada nas seções seguintes inclui
   uma prova mínima desses elementos.
 - Tela funcional definitiva do rádio.
-- Wi-Fi, streaming, Audio Engine, encoder e BME280.
+- Wi-Fi, streaming, Audio Engine, encoder e BMP280.
 - Touchscreen.
 - MicroSD.
 - Controle dinâmico do backlight, salvo diagnóstico necessário.

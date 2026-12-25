@@ -16,6 +16,7 @@ static const char *TAG = "application";
 struct application_controller {
     QueueHandle_t event_queue;
     QueueHandle_t metadata_queue;
+    QueueHandle_t environmental_queue;
     SemaphoreHandle_t state_mutex;
     SemaphoreHandle_t stopped;
     TaskHandle_t task;
@@ -180,12 +181,24 @@ static void update_metadata(
     xSemaphoreGive(controller->state_mutex);
 }
 
+static void update_environmental(
+    application_controller_t *controller,
+    const application_environmental_state_t *environmental)
+{
+    if (xSemaphoreTake(controller->state_mutex, portMAX_DELAY) != pdTRUE) {
+        return;
+    }
+    controller->state.environmental = *environmental;
+    xSemaphoreGive(controller->state_mutex);
+}
+
 static void application_task(void *context)
 {
     application_controller_t *controller =
         (application_controller_t *)context;
     application_event_t event;
     application_audio_metadata_t metadata;
+    application_environmental_state_t environmental;
 
     ESP_LOGI(TAG, "application controller task started");
 
@@ -193,6 +206,12 @@ static void application_task(void *context)
         if (xQueueReceive(controller->metadata_queue, &metadata, 0) ==
             pdPASS) {
             update_metadata(controller, &metadata);
+        }
+        if (xQueueReceive(
+                controller->environmental_queue,
+                &environmental,
+                0) == pdPASS) {
+            update_environmental(controller, &environmental);
         }
         if (xQueueReceive(
                 controller->event_queue,
@@ -254,10 +273,14 @@ esp_err_t application_controller_create(
     created->metadata_queue = xQueueCreate(
         1U,
         sizeof(application_audio_metadata_t));
+    created->environmental_queue = xQueueCreate(
+        1U,
+        sizeof(application_environmental_state_t));
     created->state_mutex = xSemaphoreCreateMutex();
     created->stopped = xSemaphoreCreateBinary();
     if (created->event_queue == NULL ||
         created->metadata_queue == NULL ||
+        created->environmental_queue == NULL ||
         created->state_mutex == NULL ||
         created->stopped == NULL) {
         if (created->event_queue != NULL) {
@@ -265,6 +288,9 @@ esp_err_t application_controller_create(
         }
         if (created->metadata_queue != NULL) {
             vQueueDelete(created->metadata_queue);
+        }
+        if (created->environmental_queue != NULL) {
+            vQueueDelete(created->environmental_queue);
         }
         if (created->state_mutex != NULL) {
             vSemaphoreDelete(created->state_mutex);
@@ -356,6 +382,9 @@ esp_err_t application_controller_destroy(application_controller_t *controller)
     if (controller->metadata_queue != NULL) {
         vQueueDelete(controller->metadata_queue);
     }
+    if (controller->environmental_queue != NULL) {
+        vQueueDelete(controller->environmental_queue);
+    }
     if (controller->state_mutex != NULL) {
         vSemaphoreDelete(controller->state_mutex);
     }
@@ -424,6 +453,25 @@ esp_err_t application_controller_publish_audio_metadata(
      * newer title replaces stale metadata without affecting audio or input.
      */
     return xQueueOverwrite(controller->metadata_queue, &item) == pdPASS
+               ? ESP_OK
+               : ESP_ERR_TIMEOUT;
+}
+
+esp_err_t application_controller_publish_environmental(
+    application_controller_t *controller,
+    const application_environmental_state_t *environmental)
+{
+    ESP_RETURN_ON_FALSE(
+        controller != NULL &&
+            controller->environmental_queue != NULL &&
+            environmental != NULL,
+        ESP_ERR_INVALID_ARG,
+        TAG,
+        "invalid environmental snapshot arguments");
+
+    return xQueueOverwrite(
+               controller->environmental_queue,
+               environmental) == pdPASS
                ? ESP_OK
                : ESP_ERR_TIMEOUT;
 }
