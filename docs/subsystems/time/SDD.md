@@ -63,6 +63,12 @@ O status informa estado, IPv4, lifecycle SNTP, validade, geração, último erro
 `--:--`, `struct tm` local, timestamp, geração e o prazo monotônico para a
 próxima virada de minuto.
 
+Na tela normal, a UI apresenta o texto compacto `HH:MM`. A tela de standby
+aplica somente uma formatação visual própria, `HH : MM`, sem alterar o snapshot
+ou duplicar a fonte civil. Data, mês e ano são derivados exclusivamente de
+`struct tm`; quando `valid == false`, a UI apresenta estado explícito de espera
+por SNTP.
+
 ### Rede
 
 ```c

@@ -597,6 +597,20 @@ funcionalidades de Wi-Fi, streaming ou áudio.
 | Corrente do display não medida | Reset, brownout ou sobrecarga | Não inferir capacidade; medir se houver sintoma |
 | `sdkconfig` local divergente do N16R8 | Flash/PSRAM mal configuradas | Reconciliar configuração antes do build |
 | Ambiente IDF ausente no shell | Build não reproduzível | Ativar export do ESP-IDF 5.5.7 e registrar versão; resolvido no build |
+
+## 16. Issue #56 — ownership visual durante standby
+
+O firmware integrado possui três telas LVGL distintas: normal, shutdown e
+standby. A troca ocorre somente na task de UI, sob `lvgl_port_lock()`, usando
+`lv_screen_load()`. A tela de shutdown não contém os labels do relógio ou da
+data; portanto, `Desligando...` não compartilha composição com
+`DATA INDISPONÍVEL`.
+
+A Boot Splash usa desenho direto RGB565 apenas antes da criação da UI LVGL.
+Seu cancelamento é decidido atomicamente com a task que faria a transição
+normal. A correção visual foi compilada nos dois perfis, mas ainda precisa de
+revalidação física no TFT. Os resultados devem ser registrados em
+`docs/subsystems/standby/VALIDATION.md`.
 | Dependência externa incompatível | Falha de build ou manutenção | Fixar versão após validar no IDF escolhido |
 | Tela branca confundida com SPI funcional | Diagnóstico falso | Exigir padrões controlados e logs |
 

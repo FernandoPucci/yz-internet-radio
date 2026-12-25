@@ -34,6 +34,7 @@ typedef struct {
 
 typedef struct {
     audio_engine_state_t state;
+    bool session_active;
     uint8_t volume_percent;
     bool format_valid;
     audio_decoder_format_t format;

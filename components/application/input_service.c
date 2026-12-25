@@ -2,11 +2,13 @@
 
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/task.h"
 
 #include <stdlib.h>
 
 static const char *TAG = "input_service";
+#define INPUT_SERVICE_LONG_PRESS_US (6LL * 1000LL * 1000LL)
 
 struct input_service {
     encoder_driver_t *encoder;
@@ -18,6 +20,8 @@ struct input_service {
     bool task_started;
     bool button_pressed;
     bool suppress_click;
+    bool long_press_fired;
+    int64_t button_pressed_since_us;
 };
 
 static bool translate_event(
@@ -47,6 +51,8 @@ static bool translate_event(
     case ENCODER_EVENT_BUTTON_PRESSED:
         service->button_pressed = true;
         service->suppress_click = false;
+        service->long_press_fired = false;
+        service->button_pressed_since_us = source->timestamp_us;
         target->type = APPLICATION_EVENT_INPUT_BUTTON_PRESSED;
         return true;
     case ENCODER_EVENT_BUTTON_RELEASED:
@@ -56,6 +62,7 @@ static bool translate_event(
     case ENCODER_EVENT_BUTTON_CLICK:
         if (service->suppress_click) {
             service->suppress_click = false;
+            service->long_press_fired = false;
             ESP_LOGI(TAG, "combined press-and-rotate gesture; click suppressed");
             return false;
         }
@@ -75,10 +82,48 @@ static void input_task(void *context)
     ESP_LOGI(TAG, "input service task started");
 
     while (service->running) {
+        if (service->button_pressed &&
+            !service->long_press_fired &&
+            esp_timer_get_time() - service->button_pressed_since_us >=
+                INPUT_SERVICE_LONG_PRESS_US) {
+            const application_event_t long_press_event = {
+                .type = APPLICATION_EVENT_INPUT_BUTTON_LONG_PRESS,
+                .origin = APPLICATION_EVENT_ORIGIN_ENCODER_1,
+                .payload = { .value = 0 },
+                .timestamp_us = esp_timer_get_time(),
+            };
+            service->long_press_fired = true;
+            service->suppress_click = true;
+            (void)application_controller_publish(
+                service->controller,
+                &long_press_event);
+            ESP_LOGI(TAG, "button long press detected at 6 seconds");
+            continue;
+        }
+
+        TickType_t receive_timeout = service->config.receive_timeout_ticks;
+        if (service->button_pressed && !service->long_press_fired) {
+            const int64_t remaining_us =
+                INPUT_SERVICE_LONG_PRESS_US -
+                (esp_timer_get_time() - service->button_pressed_since_us);
+            if (remaining_us <= 0) {
+                receive_timeout = 0;
+            } else {
+                TickType_t deadline_ticks = pdMS_TO_TICKS(
+                    (remaining_us + 999) / 1000);
+                if (deadline_ticks == 0) {
+                    deadline_ticks = 1;
+                }
+                if (deadline_ticks < receive_timeout) {
+                    receive_timeout = deadline_ticks;
+                }
+            }
+        }
+
         if (encoder_driver_get_event(
                 service->encoder,
                 &encoder_event,
-                service->config.receive_timeout_ticks) != ESP_OK) {
+                receive_timeout) != ESP_OK) {
             continue;
         }
 

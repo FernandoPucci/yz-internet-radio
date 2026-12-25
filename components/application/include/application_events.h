@@ -13,6 +13,7 @@ typedef enum {
     APPLICATION_EVENT_INPUT_BUTTON_PRESSED,
     APPLICATION_EVENT_INPUT_BUTTON_RELEASED,
     APPLICATION_EVENT_INPUT_BUTTON_CLICK,
+    APPLICATION_EVENT_INPUT_BUTTON_LONG_PRESS,
     APPLICATION_EVENT_AUDIO_TEST_TOGGLE,
     APPLICATION_EVENT_AUDIO_PLAY,
     APPLICATION_EVENT_AUDIO_STOP,
@@ -66,6 +67,7 @@ typedef struct {
     uint32_t button_press_count;
     uint32_t button_release_count;
     uint32_t button_click_count;
+    uint32_t button_long_press_count;
     uint32_t central_queue_overflow_count;
     uint32_t navigation_gesture_count;
     int32_t navigation_gesture_direction;

@@ -1,5 +1,7 @@
 idf_component_register(
-    SRCS "app_main.c"
+    SRCS
+        "app_main.c"
+        "standby_controller.c"
     INCLUDE_DIRS "."
     REQUIRES
         application

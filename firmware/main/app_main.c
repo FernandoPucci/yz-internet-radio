@@ -17,6 +17,7 @@
 #include "main_ui.h"
 #include "nvs_flash.h"
 #include "sdkconfig.h"
+#include "standby_controller.h"
 #include "time_service/time_service.h"
 
 #include <stdbool.h>
@@ -35,6 +36,8 @@ typedef struct {
     time_service_t *time;
     audio_engine_t *audio_engine;
     audio_output_i2s_t *audio_output;
+    standby_controller_t *standby;
+    uint32_t audio_shutdown_timeout_ms;
     bool display_initialized;
     bool encoder_initialized;
     bool ui_transition_attempted;
@@ -42,6 +45,8 @@ typedef struct {
 } firmware_context_t;
 
 static firmware_context_t s_context;
+
+static esp_err_t transition_to_main_ui(void *context);
 
 static esp_err_t application_command_sink(
     const application_event_t *event,
@@ -217,6 +222,186 @@ static esp_err_t ui_command_sink(ui_command_t command, void *context)
     };
     return application_controller_publish(firmware->application, &event);
 }
+
+static esp_err_t application_system_sink(
+    const application_event_t *event,
+    void *context)
+{
+    firmware_context_t *firmware = (firmware_context_t *)context;
+    if (firmware == NULL || firmware->standby == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return standby_controller_handle_input(firmware->standby, event);
+}
+
+static void ui_lifecycle_sink(
+    main_ui_lifecycle_event_t event,
+    void *context)
+{
+    firmware_context_t *firmware = (firmware_context_t *)context;
+    if (firmware == NULL || firmware->standby == NULL) {
+        return;
+    }
+    if (event == MAIN_UI_LIFECYCLE_ANIMATION_DONE) {
+        (void)standby_controller_notify_ui_event(
+            firmware->standby,
+            STANDBY_UI_EVENT_ANIMATION_DONE);
+    } else if (event == MAIN_UI_LIFECYCLE_PRESENTATION_STARTED) {
+        (void)standby_controller_notify_ui_event(
+            firmware->standby,
+            STANDBY_UI_EVENT_PRESENTATION_STARTED);
+    } else if (event == MAIN_UI_LIFECYCLE_STANDBY_PRESENTED) {
+        (void)standby_controller_notify_ui_event(
+            firmware->standby,
+            STANDBY_UI_EVENT_STANDBY_PRESENTED);
+    }
+}
+
+static esp_err_t standby_ui_request(
+    standby_ui_request_t request,
+    void *context)
+{
+    firmware_context_t *firmware = (firmware_context_t *)context;
+    if (firmware == NULL || !firmware->ui_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    main_ui_mode_t mode;
+    switch (request) {
+    case STANDBY_UI_REQUEST_SHUTDOWN_ANIMATION:
+        mode = MAIN_UI_MODE_SHUTDOWN_ANIMATION;
+        break;
+    case STANDBY_UI_REQUEST_STANDBY:
+        mode = MAIN_UI_MODE_STANDBY;
+        break;
+    case STANDBY_UI_REQUEST_ERROR:
+        mode = MAIN_UI_MODE_SHUTDOWN_ERROR;
+        break;
+    default:
+        return ESP_ERR_INVALID_ARG;
+    }
+    return main_ui_request_mode(mode);
+}
+
+static esp_err_t standby_prepare_ui(void *context)
+{
+    firmware_context_t *firmware = (firmware_context_t *)context;
+    if (firmware == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (firmware->ui_ready) {
+        return ESP_OK;
+    }
+
+    const esp_err_t cancel_err = boot_splash_cancel(&firmware->splash);
+    if (cancel_err == ESP_ERR_INVALID_STATE) {
+        const int64_t deadline =
+            esp_timer_get_time() + 2LL * 1000LL * 1000LL;
+        while (!firmware->ui_ready &&
+               esp_timer_get_time() < deadline) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        return firmware->ui_ready ? ESP_OK : ESP_ERR_TIMEOUT;
+    }
+    if (cancel_err != ESP_OK) {
+        return cancel_err;
+    }
+    return transition_to_main_ui(firmware);
+}
+
+#if !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
+static esp_err_t wait_audio_quiescent(
+    firmware_context_t *firmware,
+    uint32_t timeout_ms,
+    bool *retry_allowed)
+{
+    const int64_t deadline =
+        esp_timer_get_time() + (int64_t)timeout_ms * 1000LL;
+    audio_engine_snapshot_t snapshot;
+    while (esp_timer_get_time() < deadline) {
+        if (firmware->audio_engine == NULL) {
+            return ESP_OK;
+        }
+        const esp_err_t err = audio_engine_get_snapshot(
+            firmware->audio_engine,
+            &snapshot);
+        if (err == ESP_OK) {
+            if (!snapshot.session_active &&
+                (snapshot.state == AUDIO_ENGINE_STATE_IDLE ||
+                 snapshot.state == AUDIO_ENGINE_STATE_ERROR)) {
+                return ESP_OK;
+            }
+            if (retry_allowed != NULL &&
+                snapshot.state == AUDIO_ENGINE_STATE_ERROR) {
+                *retry_allowed = true;
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    return ESP_ERR_TIMEOUT;
+}
+
+static esp_err_t standby_audio_shutdown(void *context)
+{
+    firmware_context_t *firmware = (firmware_context_t *)context;
+    if (firmware == NULL || firmware->audio_engine == NULL) {
+        return ESP_OK;
+    }
+
+    const uint32_t timeout_ms =
+        firmware->audio_shutdown_timeout_ms > 0U
+            ? firmware->audio_shutdown_timeout_ms
+            : 11000U;
+    ESP_LOGI(TAG, "audio shutdown attempt 1");
+    esp_err_t err = audio_engine_stop(firmware->audio_engine);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "audio stop request failed: %s", esp_err_to_name(err));
+    }
+
+    bool retry_allowed = false;
+    err = wait_audio_quiescent(
+        firmware,
+        timeout_ms,
+        &retry_allowed);
+    if (err != ESP_OK && retry_allowed) {
+        ESP_LOGW(TAG, "audio cleanup reached ERROR; retrying stop once");
+        err = audio_engine_stop(firmware->audio_engine);
+        if (err == ESP_OK || err == ESP_ERR_INVALID_STATE) {
+            retry_allowed = false;
+            err = wait_audio_quiescent(
+                firmware,
+                timeout_ms,
+                &retry_allowed);
+        }
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "audio cleanup did not become quiescent: %s",
+            esp_err_to_name(err));
+        return err;
+    }
+
+    ESP_LOGI(TAG, "audio engine destroy barrier");
+    err = audio_engine_destroy(firmware->audio_engine);
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "audio engine destroy failed; preserving handle: %s",
+            esp_err_to_name(err));
+        return err;
+    }
+    firmware->audio_engine = NULL;
+    ESP_LOGI(TAG, "audio resources released for standby");
+    return ESP_OK;
+}
+#else
+static esp_err_t standby_audio_shutdown(void *context)
+{
+    (void)context;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+#endif
 
 static esp_err_t initialize_default_nvs(void)
 {
@@ -698,6 +883,9 @@ static esp_err_t ui_diagnostic_provider(
     case APPLICATION_EVENT_INPUT_BUTTON_CLICK:
         ui_state->last_event = UI_LAST_INPUT_EVENT_BUTTON_CLICK;
         break;
+    case APPLICATION_EVENT_INPUT_BUTTON_LONG_PRESS:
+        ui_state->last_event = UI_LAST_INPUT_EVENT_BUTTON_LONG_PRESS;
+        break;
     case APPLICATION_EVENT_AUDIO_TEST_TOGGLE:
         ui_state->last_event = UI_LAST_INPUT_EVENT_NONE;
         break;
@@ -736,6 +924,18 @@ static esp_err_t ui_clock_provider(
         ui_snapshot->text,
         sizeof(ui_snapshot->text),
         "--:--");
+    snprintf(
+        ui_snapshot->standby_text,
+        sizeof(ui_snapshot->standby_text),
+        "-- : --");
+    snprintf(
+        ui_snapshot->date_text,
+        sizeof(ui_snapshot->date_text),
+        "DATA INDISPONÍVEL");
+    snprintf(
+        ui_snapshot->year_text,
+        sizeof(ui_snapshot->year_text),
+        "AGUARDANDO SNTP");
     if (!refresh) {
         return ESP_OK;
     }
@@ -754,8 +954,45 @@ static esp_err_t ui_clock_provider(
     snprintf(
         ui_snapshot->text,
         sizeof(ui_snapshot->text),
-        "%s",
-        snapshot.text);
+        "%02d:%02d",
+        snapshot.local_time.tm_hour,
+        snapshot.local_time.tm_min);
+    snprintf(
+        ui_snapshot->standby_text,
+        sizeof(ui_snapshot->standby_text),
+        "%02d : %02d",
+        snapshot.local_time.tm_hour,
+        snapshot.local_time.tm_min);
+    if (snapshot.valid) {
+        static const char *const months[] = {
+            "JANEIRO",
+            "FEVEREIRO",
+            "MARÇO",
+            "ABRIL",
+            "MAIO",
+            "JUNHO",
+            "JULHO",
+            "AGOSTO",
+            "SETEMBRO",
+            "OUTUBRO",
+            "NOVEMBRO",
+            "DEZEMBRO",
+        };
+        const int month = snapshot.local_time.tm_mon;
+        const char *month_name =
+            month >= 0 && month < 12 ? months[month] : "MÊS INVÁLIDO";
+        snprintf(
+            ui_snapshot->date_text,
+            sizeof(ui_snapshot->date_text),
+            "%02d DE %s",
+            snapshot.local_time.tm_mday,
+            month_name);
+        snprintf(
+            ui_snapshot->year_text,
+            sizeof(ui_snapshot->year_text),
+            "%04d",
+            snapshot.local_time.tm_year + 1900);
+    }
     return ESP_OK;
 }
 
@@ -787,6 +1024,15 @@ static esp_err_t transition_to_main_ui(void *context)
         return err;
     }
 
+    err = main_ui_set_lifecycle_sink(ui_lifecycle_sink, firmware);
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "main UI lifecycle sink initialization failed: %s",
+            esp_err_to_name(err));
+        return err;
+    }
+
     firmware->ui_ready = true;
     ESP_LOGI(TAG, "main UI readiness confirmed");
     return ESP_OK;
@@ -794,6 +1040,13 @@ static esp_err_t transition_to_main_ui(void *context)
 
 static esp_err_t stop_application_stack(firmware_context_t *firmware)
 {
+    if (firmware->standby != NULL) {
+        esp_err_t err = standby_controller_destroy(firmware->standby);
+        if (err != ESP_OK) {
+            return err;
+        }
+        firmware->standby = NULL;
+    }
     if (firmware->audio_engine != NULL) {
         esp_err_t err = audio_engine_destroy(firmware->audio_engine);
         if (err != ESP_OK) {
@@ -924,6 +1177,10 @@ static esp_err_t start_application_stack(firmware_context_t *firmware)
     application_controller_config_default(&application_config);
     application_config.command_sink = application_command_sink;
     application_config.command_sink_context = firmware;
+#if !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
+    application_config.system_sink = application_system_sink;
+    application_config.system_sink_context = firmware;
+#endif
     ESP_RETURN_ON_ERROR(
         application_controller_create(
             &firmware->application,
@@ -955,6 +1212,8 @@ static esp_err_t start_application_stack(firmware_context_t *firmware)
             firmware),
         TAG,
         "audio engine creation failed");
+    firmware->audio_shutdown_timeout_ms =
+        audio_engine_config.operation_timeout_ms + 10000U;
     ESP_RETURN_ON_ERROR(
         audio_engine_initialize(firmware->audio_engine),
         TAG,
@@ -983,6 +1242,27 @@ static esp_err_t start_application_stack(firmware_context_t *firmware)
             "the error: %s",
             esp_err_to_name(audio_init_err));
     }
+#endif
+
+#if !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
+    standby_controller_config_t standby_config;
+    standby_controller_config_default(&standby_config);
+    standby_config.prepare_ui = standby_prepare_ui;
+    standby_config.prepare_ui_context = firmware;
+    standby_config.ui_request = standby_ui_request;
+    standby_config.ui_context = firmware;
+    standby_config.audio_shutdown = standby_audio_shutdown;
+    standby_config.audio_context = firmware;
+    ESP_RETURN_ON_ERROR(
+        standby_controller_create(
+            &firmware->standby,
+            &standby_config),
+        TAG,
+        "standby controller creation failed");
+    ESP_RETURN_ON_ERROR(
+        standby_controller_start(firmware->standby),
+        TAG,
+        "standby controller start failed");
 #endif
 
     encoder_driver_config_t encoder_config;

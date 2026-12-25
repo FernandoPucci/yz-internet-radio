@@ -180,6 +180,15 @@ Cada evento possui tipo e timestamp em microssegundos. A comunicação entre a
 tarefa do driver e a aplicação é feita por fila FreeRTOS. Fila cheia é
 registrada no log e não bloqueia a tarefa de polling.
 
+Na integração da Issue #56, o Input Service deriva um evento de
+`BUTTON_LONG_PRESS` após 6 segundos usando o timestamp monotônico do
+pressionamento. O evento é emitido uma vez por ciclo e o clique correspondente
+é suprimido. O `BUTTON_RELEASED` do gesto inicial nunca acorda o sistema:
+somente rotação posterior ou um novo ciclo `PRESS + RELEASE` é aceito pelo
+coordenador de standby. Uma pressão iniciada antes da primeira amostragem do
+encoder não gera evento retroativo; essa janela permanece documentada e
+intencional.
+
 A interface do hardware test permanece encapsulada no driver. Na integração,
 o Input Service consumirá os eventos desta fila privada e os publicará como
 eventos tipados na fila central de propriedade do Application Controller,

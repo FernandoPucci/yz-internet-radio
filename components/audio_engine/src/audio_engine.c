@@ -1219,6 +1219,7 @@ esp_err_t audio_engine_get_snapshot(
         return ESP_ERR_TIMEOUT;
     }
     *snapshot = engine->snapshot;
+    snapshot->session_active = session_resources_present(engine);
     xSemaphoreGive(engine->state_mutex);
 
     memset(&snapshot->transport, 0, sizeof(snapshot->transport));

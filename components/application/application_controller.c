@@ -29,6 +29,8 @@ static void update_state(
     application_controller_t *controller,
     const application_event_t *event)
 {
+    bool dispatch_system_event = false;
+
     if (xSemaphoreTake(controller->state_mutex, portMAX_DELAY) != pdTRUE) {
         return;
     }
@@ -62,6 +64,9 @@ static void update_state(
         break;
     case APPLICATION_EVENT_INPUT_BUTTON_CLICK:
         ++controller->state.button_click_count;
+        break;
+    case APPLICATION_EVENT_INPUT_BUTTON_LONG_PRESS:
+        ++controller->state.button_long_press_count;
         break;
     case APPLICATION_EVENT_AUDIO_TEST_TOGGLE:
     case APPLICATION_EVENT_AUDIO_PLAY:
@@ -114,6 +119,28 @@ static void update_state(
     }
 
     xSemaphoreGive(controller->state_mutex);
+
+    if (event->type == APPLICATION_EVENT_INPUT_ROTATE_CW ||
+        event->type == APPLICATION_EVENT_INPUT_ROTATE_CCW ||
+        event->type == APPLICATION_EVENT_INPUT_BUTTON_PRESSED ||
+        event->type == APPLICATION_EVENT_INPUT_BUTTON_RELEASED ||
+        event->type == APPLICATION_EVENT_INPUT_BUTTON_CLICK ||
+        event->type == APPLICATION_EVENT_INPUT_BUTTON_LONG_PRESS) {
+        dispatch_system_event = true;
+    }
+
+    if (dispatch_system_event &&
+        controller->config.system_sink != NULL) {
+        const esp_err_t err = controller->config.system_sink(
+            event,
+            controller->config.system_sink_context);
+        if (err != ESP_OK) {
+            ESP_LOGW(
+                TAG,
+                "application system event failed: %s",
+                esp_err_to_name(err));
+        }
+    }
 
     if ((event->type == APPLICATION_EVENT_AUDIO_TEST_TOGGLE ||
          event->type == APPLICATION_EVENT_AUDIO_PLAY ||

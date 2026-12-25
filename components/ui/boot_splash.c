@@ -48,12 +48,24 @@ static void boot_splash_task(void *context)
 
     if (!splash->display_ready) {
         ESP_LOGE(TAG, "main UI transition blocked: display is not ready");
+        atomic_store(&splash->lifecycle, BOOT_SPLASH_LIFECYCLE_FINISHED);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    uint_fast8_t expected = BOOT_SPLASH_LIFECYCLE_RUNNING;
+    if (!atomic_compare_exchange_strong(
+            &splash->lifecycle,
+            &expected,
+            BOOT_SPLASH_LIFECYCLE_TRANSITION_CLAIMED)) {
+        ESP_LOGI(TAG, "main UI transition cancelled before deadline");
         vTaskDelete(NULL);
         return;
     }
 
     if (splash->transition_started) {
         ESP_LOGE(TAG, "main UI transition already started; refusing duplicate call");
+        atomic_store(&splash->lifecycle, BOOT_SPLASH_LIFECYCLE_FINISHED);
         vTaskDelete(NULL);
         return;
     }
@@ -70,6 +82,7 @@ static void boot_splash_task(void *context)
         splash->ui_ready = true;
         ESP_LOGI(TAG, "main UI transition completed");
     }
+    atomic_store(&splash->lifecycle, BOOT_SPLASH_LIFECYCLE_FINISHED);
     vTaskDelete(NULL);
 }
 
@@ -93,6 +106,7 @@ esp_err_t boot_splash_start(
     splash->display_ready = true;
     splash->transition_started = false;
     splash->ui_ready = false;
+    atomic_store(&splash->lifecycle, BOOT_SPLASH_LIFECYCLE_RUNNING);
 
     ESP_LOGI(TAG, "drawing embedded RGB565 splash");
     ESP_RETURN_ON_ERROR(
@@ -152,4 +166,32 @@ esp_err_t boot_splash_start(
 
     ESP_LOGI(TAG, "splash visible for at least 5000 ms");
     return ESP_OK;
+}
+
+esp_err_t boot_splash_cancel(boot_splash_t *splash)
+{
+    if (splash == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    uint_fast8_t expected = BOOT_SPLASH_LIFECYCLE_RUNNING;
+    if (!atomic_compare_exchange_strong(
+            &splash->lifecycle,
+            &expected,
+            BOOT_SPLASH_LIFECYCLE_CANCELLED)) {
+        return expected == BOOT_SPLASH_LIFECYCLE_TRANSITION_CLAIMED
+                   ? ESP_ERR_INVALID_STATE
+                   : ESP_OK;
+    }
+    ESP_LOGI(TAG, "main UI transition cancelled by standby request");
+    return ESP_OK;
+}
+
+boot_splash_lifecycle_t boot_splash_get_lifecycle(
+    const boot_splash_t *splash)
+{
+    if (splash == NULL) {
+        return BOOT_SPLASH_LIFECYCLE_FINISHED;
+    }
+    return (boot_splash_lifecycle_t)atomic_load(&splash->lifecycle);
 }

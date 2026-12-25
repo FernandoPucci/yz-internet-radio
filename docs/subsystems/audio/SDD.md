@@ -108,6 +108,13 @@ Stop e ERROR usam a mesma rotina de cleanup. Ela interrompe a leitura,
 aguarda as tasks, fecha o cliente HTTPS, destrói decoder/I²S e libera os
 buffers antes de publicar STANDBY ou ERROR.
 
+Na Issue #56, o `standby_controller` inicia esse cleanup em uma task própria,
+em paralelo com a animação visual. O coordenador recebe o resultado pela
+própria fila e não bloqueia a task LVGL. `audio_engine_stop()` é uma solicitação
+assíncrona; `audio_engine_destroy()` só ocorre uma vez, após confirmação de que
+não há recursos de sessão. Timeout ou falha mantém os handles válidos, registra
+o diagnóstico e bloqueia STANDBY.
+
 ## 4. Observabilidade do diagnóstico
 
 O snapshot publicado pelo componente contém somente métricas observáveis pela

@@ -109,7 +109,16 @@ flowchart LR
 
 ## Interface principal
 
-A primeira versão prevê uma única tela, sem alternância de páginas ou telas secundárias. As informações abaixo deverão permanecer visíveis simultaneamente:
+O modo de desligamento e relógio em standby da Issue #56 está documentado em
+[docs/subsystems/standby/SDD.md](docs/subsystems/standby/SDD.md). A correção da
+composição visual foi compilada, mas a nova validação física no TFT ainda está
+pendente; os resultados devem ser registrados em
+[VALIDATION.md](docs/subsystems/standby/VALIDATION.md).
+
+A tela normal prevê uma única composição, sem alternância de páginas durante a
+reprodução. O lifecycle de desligamento possui telas LVGL dedicadas de
+animação e standby, documentadas no SDD da Issue #56. As informações abaixo
+deverão permanecer visíveis simultaneamente na tela normal:
 
 | Informação | Conteúdo |
 |---|---|

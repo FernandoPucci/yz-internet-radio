@@ -202,7 +202,8 @@ firmware/
 ├── sdkconfig.defaults
 └── main/
     ├── CMakeLists.txt
-    └── app_main.c
+    ├── app_main.c
+    └── standby_controller.c/.h
 
 hardware-tests/
 ├── esp32s3-tft/
@@ -241,6 +242,10 @@ Display Platform possui o driver ILI9341/SPI e fornece a capacidade de display. 
 
 A Splash deve manter o contrato validado: exibição mínima aproximada de cinco segundos, transição não bloqueante, readiness visual e tratamento de falha conforme SDD do display. A versão será fornecida pelo componente de identidade de firmware da Issue #24.
 
+Para a Issue #56, a UI mantém três telas LVGL distintas — normal, shutdown e
+standby — e faz a troca exclusivamente no contexto autorizado da UI. A tela
+direta da Splash não permanece ativa depois que a UI LVGL é criada.
+
 ### 7.3 Encoder / Input Service
 
 - **Estado:** primeiro HW-040 VALIDATED isoladamente e no firmware integrado; Input Service e Application Controller validados por build e teste físico.
@@ -267,6 +272,10 @@ O Application Controller é o único ponto de entrada para comandos originados n
 - UI e WebAdmin recebem projeções/snapshots de estado e notificações por interfaces de apresentação; não leem diretamente estruturas internas de serviços.
 - Produtores não devem bloquear indefinidamente ao publicar. Política de capacidade, prioridade, descarte/coalescência e métricas de overflow deve ser definida na implementação da fila e documentada. Eventos de controle não podem ser silenciosamente perdidos.
 - A fila central não é um canal para transportar blocos PCM ou payloads de stream. Dados volumosos usam buffers/ring buffers próprios do subsistema responsável.
+
+O `standby_controller` recebe os eventos de entrada por um sink não bloqueante,
+coordena o long press, os epochs de wake e as confirmações de apresentação.
+Ele não acessa LVGL nem substitui a propriedade da fila central.
 
 ### 7.5 WiFiService
 

@@ -9,7 +9,10 @@
 
 #define UI_WIFI_SSID_MAX_LEN 32U
 #define UI_AUDIO_METADATA_MAX_LEN 256U
-#define UI_CLOCK_TEXT_MAX_LEN 5U
+#define UI_CLOCK_TEXT_MAX_LEN 8U
+#define UI_STANDBY_CLOCK_TEXT_MAX_LEN 8U
+#define UI_CLOCK_DATE_MAX_LEN 32U
+#define UI_CLOCK_YEAR_MAX_LEN 20U
 
 typedef enum {
     UI_LAST_INPUT_EVENT_NONE = 0,
@@ -18,6 +21,7 @@ typedef enum {
     UI_LAST_INPUT_EVENT_BUTTON_PRESSED,
     UI_LAST_INPUT_EVENT_BUTTON_RELEASED,
     UI_LAST_INPUT_EVENT_BUTTON_CLICK,
+    UI_LAST_INPUT_EVENT_BUTTON_LONG_PRESS,
 } ui_last_input_event_t;
 
 typedef enum {
@@ -126,15 +130,34 @@ typedef enum {
     UI_COMMAND_AUDIO_STOP,
 } ui_command_t;
 
+typedef enum {
+    MAIN_UI_MODE_NORMAL = 0,
+    MAIN_UI_MODE_SHUTDOWN_ANIMATION,
+    MAIN_UI_MODE_STANDBY,
+    MAIN_UI_MODE_SHUTDOWN_ERROR,
+} main_ui_mode_t;
+
+typedef enum {
+    MAIN_UI_LIFECYCLE_PRESENTATION_STARTED = 0,
+    MAIN_UI_LIFECYCLE_ANIMATION_DONE,
+    MAIN_UI_LIFECYCLE_STANDBY_PRESENTED,
+} main_ui_lifecycle_event_t;
+
 typedef esp_err_t (*main_ui_diagnostic_provider_t)(
     ui_diagnostic_state_t *state,
     void *context);
 typedef esp_err_t (*main_ui_command_sink_t)(
     ui_command_t command,
     void *context);
+typedef void (*main_ui_lifecycle_sink_t)(
+    main_ui_lifecycle_event_t event,
+    void *context);
 typedef struct {
     bool valid;
     char text[UI_CLOCK_TEXT_MAX_LEN + 1U];
+    char standby_text[UI_STANDBY_CLOCK_TEXT_MAX_LEN + 1U];
+    char date_text[UI_CLOCK_DATE_MAX_LEN + 1U];
+    char year_text[UI_CLOCK_YEAR_MAX_LEN + 1U];
     uint32_t generation;
     int64_t next_minute_monotonic_us;
 } main_ui_clock_snapshot_t;
@@ -142,6 +165,12 @@ typedef esp_err_t (*main_ui_clock_provider_t)(
     bool refresh,
     main_ui_clock_snapshot_t *snapshot,
     void *context);
+
+esp_err_t main_ui_set_lifecycle_sink(
+    main_ui_lifecycle_sink_t sink,
+    void *context);
+
+esp_err_t main_ui_request_mode(main_ui_mode_t mode);
 
 esp_err_t main_ui_start(void *context);
 esp_err_t main_ui_start_with_provider(
