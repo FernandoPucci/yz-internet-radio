@@ -951,19 +951,19 @@ static esp_err_t ui_clock_provider(
     ui_snapshot->generation = snapshot.generation;
     ui_snapshot->next_minute_monotonic_us =
         snapshot.next_minute_monotonic_us;
-    snprintf(
-        ui_snapshot->text,
-        sizeof(ui_snapshot->text),
-        "%02d:%02d",
-        snapshot.local_time.tm_hour,
-        snapshot.local_time.tm_min);
-    snprintf(
-        ui_snapshot->standby_text,
-        sizeof(ui_snapshot->standby_text),
-        "%02d : %02d",
-        snapshot.local_time.tm_hour,
-        snapshot.local_time.tm_min);
     if (snapshot.valid) {
+        snprintf(
+            ui_snapshot->text,
+            sizeof(ui_snapshot->text),
+            "%02d:%02d",
+            snapshot.local_time.tm_hour,
+            snapshot.local_time.tm_min);
+        snprintf(
+            ui_snapshot->standby_text,
+            sizeof(ui_snapshot->standby_text),
+            "%02d : %02d",
+            snapshot.local_time.tm_hour,
+            snapshot.local_time.tm_min);
         static const char *const months[] = {
             "JANEIRO",
             "FEVEREIRO",

@@ -1195,11 +1195,30 @@ static esp_err_t create_main_screen(void)
         lv_obj_remove_style_all(s_signal_bars[index]);
         lv_obj_set_style_radius(
             s_signal_bars[index],
-            LV_RADIUS_CIRCLE,
+            6,
+            LV_PART_MAIN);
+        lv_obj_set_style_border_width(
+            s_signal_bars[index],
+            0,
+            LV_PART_MAIN);
+        lv_obj_set_style_shadow_width(
+            s_signal_bars[index],
+            0,
             LV_PART_MAIN);
         lv_obj_set_style_bg_opa(
             s_signal_bars[index],
             LV_OPA_COVER,
+            LV_PART_MAIN);
+        lv_obj_set_size(s_signal_bars[index], 13, 18);
+        lv_obj_set_pos(
+            s_signal_bars[index],
+            30 + (int32_t)index * 32,
+            97);
+        lv_obj_set_style_bg_color(
+            s_signal_bars[index],
+            index % 2U == 0U
+                ? lv_color_hex(0x00D9FF)
+                : lv_color_hex(0xB26BFF),
             LV_PART_MAIN);
     }
 
