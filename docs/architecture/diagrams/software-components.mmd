@@ -21,6 +21,7 @@ flowchart TB
       INPUT["Input Service / Encoder Adapter"]
       ENC["Encoder Driver"]
       WIFI["WiFiService"]
+      TIME["TimeService\nSNTP + local time"]
       NET["Connectivity Abstraction"]
       BME["BME280 Driver"]
       DISPLAY["Display Platform"]
@@ -30,7 +31,9 @@ flowchart TB
 
     COMPOSE -->|"creates/configures"| APP
     COMPOSE -->|"creates/configures"| WIFI
+    COMPOSE -->|"creates/configures"| TIME
     COMPOSE -.->|"binds event sink context"| WIFI
+    WIFI -.->|"IPv4/reconnection events"| TIME
     UI -->|"commands"| APP
     APP -->|"view state / events"| UI
     WEB -->|"authenticated commands"| APP
@@ -38,6 +41,8 @@ flowchart TB
     ENC -->|"private driver queue"| INPUT
     INPUT -->|"typed input events"| APP
     WIFI -->|"contract"| NET
+    TIME -->|"clock snapshots"| COMPOSE
+    COMPOSE -->|"generic clock provider"| UI
     NET -->|"network capability / link state"| STREAM
     WEB -.->|"HTTP server uses network stack"| NET
     APP --> STATION

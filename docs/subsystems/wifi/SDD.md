@@ -80,6 +80,13 @@ aplicação.
 O event sink recebe eventos por valor. O WiFiService não transfere ownership
 de memória interna e não mantém o contexto fornecido pelo consumidor.
 
+Na Issue #51, a composição também fornece o `TimeService` ao callback de
+eventos. Eventos com IPv4 pronto notificam
+`TIME_SERVICE_NETWORK_EVENT_IPV4_ACQUIRED`; perda de IPv4 ou desconexão
+notificam `TIME_SERVICE_NETWORK_EVENT_IPV4_LOST`. O callback não chama SNTP
+nem LVGL e a notificação é não bloqueante. Os detalhes de horário, timezone e
+lifecycle SNTP estão no [SDD do TimeService](../time/SDD.md).
+
 ## 4. Dependências
 
 O contrato público depende somente de:
@@ -468,6 +475,13 @@ O portal Web não faz parte deste componente.
 O AudioEngine poderá consumir eventos de perda/recuperação de conectividade e
 alteração de IP. O WiFiService não controla streams, buffers, decoder ou
 AudioOutput.
+
+### Issue #51 — TimeService
+
+O WiFiService não controla horário nem servidores NTP. Ele somente informa
+eventos de IPv4 e reconexão através do event sink da composição. O TimeService
+mantém o horário já sincronizado durante uma perda temporária e solicita nova
+sincronização quando o IPv4 retorna.
 
 ## 12. Segurança e observabilidade
 

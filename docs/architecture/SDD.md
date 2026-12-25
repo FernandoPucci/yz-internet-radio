@@ -186,6 +186,7 @@ components/
 ├── encoder/
 ├── application/
 ├── wifi_service/          # etapa futura
+├── time_service/          # Issue #51; horário e SNTP
 ├── stream_transport/      # Issue #4; HTTP/HTTPS + ICY
 ├── audio_engine/          # Issue #4; coordenação de playback
 ├── audio_decoder/         # Issue #4; AAC/AAC-Plus
@@ -296,6 +297,29 @@ O canal do SoftAP é validado conforme o domínio regulatório efetivamente
 configurado no ESP-IDF. O WiFiService não escolhe país, região, domínio
 regulatório ou uma faixa universal de canais.
 
+### 7.6 TimeService
+
+- **Estado:** implementado; validação física pendente.
+- **SDD específico:** [SDD do TimeService](../subsystems/time/SDD.md).
+
+O TimeService é o proprietário do horário civil, timezone e sincronização
+SNTP. Ele usa as APIs nativas `esp_netif_sntp_*`, recebe notificações
+não bloqueantes do WiFiService e não conhece UI, áudio ou emissoras.
+
+O timezone inicial lógico é `America/Sao_Paulo`, representado por `BRT3`
+(UTC−3 fixo). A conversão é centralizada no TimeService e protegida contra
+concorrência porque `TZ` é estado global da biblioteca C.
+
+O serviço mantém snapshots e uma geração de relógio. A UI consulta a geração
+e obtém o snapshot somente na virada do minuto ou após sincronização NTP/
+alteração de timezone. O Application Controller não transporta o relógio e
+nenhum componente chama LVGL diretamente.
+
+`CONFIG_LWIP_SNTP_MAX_SERVERS=4` define somente a capacidade máxima de
+servidores. Valores efetivos de timezone e NTP são configuração de runtime,
+com persistência futura no ConfigManager e edição pelo WebAdmin, sem exigir
+novo build ou `menuconfig`.
+
 ### 7.6 Arquitetura de áudio
 
 - **Estado:** PROVISIONAL; diagnóstico PCM local implementado, PCM5102A e caminho
@@ -374,6 +398,8 @@ O identificador de produção deriva dos sete primeiros caracteres do SHA do com
 | Input Service | Application Controller | Eventos tipados na fila central |
 | WiFiService | Abstração de conectividade | Estado e capacidade de rede |
 | WiFiService | Event sink da aplicação | Eventos de lifecycle, associação, IP e falha |
+| WiFiService | TimeService | Notificações não bloqueantes de IPv4 |
+| TimeService | Composição/UI | Snapshots genéricos de relógio |
 | StreamTransport | Abstração de conectividade | Consome conectividade; não depende da implementação Wi-Fi |
 | StationManager | Application Controller | Modelo/descrição normalizada da estação |
 | Application Controller | AudioEngine | Comandos de reprodução e controle |
@@ -413,9 +439,13 @@ O identificador de produção deriva dos sete primeiros caracteres do SHA do com
    autorizados.
 9. Inicializar e iniciar o WiFiService somente após o contrato do ConfigManager
    estar disponível; a conexão permanece assíncrona e não bloqueante.
-10. Iniciar SensorManager e demais serviços de forma independente quando
-    disponíveis.
+10. Iniciar TimeService e os demais serviços de forma independente quando
+   disponíveis.
 11. Cada subsistema publica readiness e falhas por contrato.
+
+O TimeService é iniciado sem aguardar NTP. O SNTP só é iniciado após o
+WiFiService informar IPv4 disponível; em reconexões, o módulo é reiniciado
+com `esp_netif_sntp_start()` sem nova chamada a `esp_netif_sntp_init()`.
 
 Wi-Fi, BME280, áudio e WebAdmin não são pré-requisitos para a UI local estar disponível. Falhas devem ser representadas como estados degradados/indisponíveis e permitir recuperação sem reinicialização global quando tecnicamente possível.
 
@@ -450,6 +480,7 @@ Ownership mínimo:
 - AudioEngine: estado de reprodução, volume lógico e coordenação do pipeline.
 - AudioOutput: periférico I²S/DMA e sua configuração.
 - WiFiService: lifecycle da conectividade Wi-Fi.
+- TimeService: timezone, SNTP, validade do horário e snapshots civis.
 - SensorManager: agenda/estado de aquisição do BME280.
 - ConfigManager: acesso e integridade da persistência.
 
@@ -509,6 +540,8 @@ fora do escopo atual e deverão ser definidos para produção.
 | D-20 | WiFiService é proprietário do lifecycle de Wi-Fi, interfaces e handlers | DECIDED — Issue #3 |
 | D-21 | Command Queue e Internal Event Queue são separadas; callbacks são não bloqueantes | DECIDED — Issue #3 |
 | D-22 | SoftAP usa configuração runtime e não persiste credenciais nesta etapa | DECIDED — Issue #3 |
+| D-23 | TimeService é proprietário do horário, timezone e SNTP | DECIDED — Issue #51 |
+| D-24 | Perda de Wi-Fi não invalida horário já sincronizado | DECIDED — Issue #51 |
 
 ## 14. Pendências e próximos SDDs
 
@@ -524,6 +557,7 @@ fora do escopo atual e deverão ser definidos para produção.
 | P-08 | WebAdmin, API e autenticação | PENDING | SDD WebAdmin |
 | P-09 | Versionamento automático e exibição | PENDING | Issue #24 |
 | P-10 | Bateria e medição | PENDING | Definir se permanece no escopo e validar circuito |
+| P-11 | Validação física do TimeService e relógio | PENDING | Testar NTP, timezone, reconexão e header no ESP32-S3 |
 
 Os SDDs específicos futuros devem seguir este contrato e detalhar APIs, estados, erros, concorrência, testes e critérios de validação sem contradizer as fronteiras acima. Mudanças necessárias devem propor atualização arquitetural antes da implementação dependente.
 
@@ -545,6 +579,7 @@ A ordem detalhada pode ser ajustada por Issues, mas nenhuma etapa pode violar os
 - [SDD Display](../subsystems/display/SDD.md)
 - [SDD Encoder](../subsystems/encoder/SDD.md)
 - [Mapa de GPIOs](../hardware/GPIO_MAP.md)
+- [SDD do TimeService](../subsystems/time/SDD.md)
 - [Arquitetura funcional de Web Radio](WEB_RADIO_ARCHITECTURE.md)
 - [Issue #22 — Firmware integrado](https://github.com/FernandoPucci/yz-internet-radio/issues/22)
 - [Issue #24 — Versionamento](https://github.com/FernandoPucci/yz-internet-radio/issues/24)

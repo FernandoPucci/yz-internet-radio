@@ -12,6 +12,7 @@ idf_component_register(
         encoder
         firmware_version
         stream_transport
+        time_service
         ui
         wifi_service
 )

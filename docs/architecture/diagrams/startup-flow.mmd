@@ -14,14 +14,18 @@ flowchart TD
 
     L --> CONFIG["Initialize ConfigManager\npublish status before WiFi"]
     CONFIG --> WIFI["Initialize/start WiFiService\nonly after ConfigManager"]
+    CONFIG --> TIME["Initialize TimeService\nwithout waiting for NTP"]
+    WIFI -. "IPv4 event" .-> TIME
+    TIME --> SNTP["Start SNTP after IPv4"]
     L --> SENSOR["SensorManager / BME280"]
-    L --> AUDIO["Audio services when configured"]
+     L --> AUDIO["Audio services when configured"]
     L --> WEB["WebAdmin when configured"]
 
     WIFI --> EVENTS["Publish readiness / fault events\nthrough event sink"]
     SENSOR --> EVENTS
     CONFIG --> EVENTS
     AUDIO --> EVENTS
+    TIME --> EVENTS
     WEB --> EVENTS
     F --> EVENTS
     EVENTS --> APP["Application Controller updates app state"]

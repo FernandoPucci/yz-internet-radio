@@ -20,6 +20,7 @@ static const char *TAG = "main_ui";
 #define MAIN_UI_BITRATE_UPDATE_PERIOD_MS 1000U
 
 static lv_display_t *s_display;
+static lv_obj_t *s_clock;
 static lv_obj_t *s_diagnostic_data;
 static lv_obj_t *s_section_title;
 static lv_obj_t *s_station;
@@ -34,6 +35,12 @@ static main_ui_diagnostic_provider_t s_diagnostic_provider;
 static void *s_diagnostic_provider_context;
 static main_ui_command_sink_t s_command_sink;
 static void *s_command_context;
+static main_ui_clock_provider_t s_clock_provider;
+static void *s_clock_context;
+static char s_clock_text[UI_CLOCK_TEXT_MAX_LEN + 1U];
+static bool s_clock_initialized;
+static uint32_t s_clock_generation;
+static int64_t s_clock_next_minute_monotonic_us;
 static uint32_t s_previous_button_click_count;
 static uint32_t s_previous_navigation_gesture_count;
 
@@ -793,10 +800,37 @@ static esp_err_t create_main_screen(void)
     lv_obj_set_style_bg_color(screen, lv_color_hex(0x04101D), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, LV_PART_MAIN);
 
+    s_clock = lv_label_create(screen);
+    lv_label_set_text(s_clock, "--:--");
+    set_label_style(
+        s_clock,
+        &yz_font_dejavu_sans_bold_14,
+        lv_color_hex(0xFFFFFF));
+    lv_obj_set_width(s_clock, 48);
+    lv_obj_set_style_text_align(
+        s_clock,
+        LV_TEXT_ALIGN_LEFT,
+        LV_PART_MAIN);
+    lv_obj_align(s_clock, LV_ALIGN_TOP_LEFT, 0, 8);
+
     lv_obj_t *header = lv_label_create(screen);
     lv_label_set_text(header, "YZ INTERNET RÁDIO");
     set_label_style(header, &yz_font_dejavu_sans_bold_14, lv_color_hex(0x00D9FF));
     lv_obj_align(header, LV_ALIGN_TOP_MID, 0, 8);
+    lv_obj_update_layout(screen);
+    const int32_t clock_right =
+        lv_obj_get_x(s_clock) + lv_obj_get_width(s_clock);
+    const int32_t header_left =
+        lv_obj_get_x(header);
+    if (clock_right + 8 > header_left) {
+        ESP_LOGE(
+            TAG,
+            "header clock/title overlap: clock_right=%" PRId32
+            " title_left=%" PRId32,
+            clock_right,
+            header_left);
+        return ESP_ERR_INVALID_SIZE;
+    }
 
     lv_obj_t *header_rule = lv_obj_create(screen);
     lv_obj_remove_style_all(header_rule);
@@ -889,11 +923,48 @@ static void diagnostic_task(void *context)
         ui_diagnostic_state_t state;
         const int64_t now_us = esp_timer_get_time();
         const bool refresh_bitrate = now_us >= next_bitrate_refresh_us;
+        main_ui_clock_snapshot_t clock_snapshot = {
+            .valid = false,
+            .text = "--:--",
+        };
+        bool refresh_clock = false;
+        if (s_clock_provider != NULL) {
+            if (s_clock_provider(
+                    false,
+                    &clock_snapshot,
+                    s_clock_context) == ESP_OK) {
+                refresh_clock =
+                    !s_clock_initialized ||
+                    clock_snapshot.generation != s_clock_generation ||
+                    now_us >= s_clock_next_minute_monotonic_us;
+                if (refresh_clock) {
+                    (void)s_clock_provider(
+                        true,
+                        &clock_snapshot,
+                        s_clock_context);
+                }
+            }
+        }
         if (s_diagnostic_provider(
                 &state,
                 s_diagnostic_provider_context) == ESP_OK) {
             ui_command_t command = UI_COMMAND_NONE;
             if (lvgl_port_lock(100)) {
+                if (refresh_clock && s_clock != NULL) {
+                    if (!s_clock_initialized ||
+                        strcmp(s_clock_text, clock_snapshot.text) != 0) {
+                        snprintf(
+                            s_clock_text,
+                            sizeof(s_clock_text),
+                            "%s",
+                            clock_snapshot.text);
+                        lv_label_set_text(s_clock, s_clock_text);
+                    }
+                    s_clock_initialized = true;
+                    s_clock_generation = clock_snapshot.generation;
+                    s_clock_next_minute_monotonic_us =
+                        clock_snapshot.next_minute_monotonic_us;
+                }
                 command = update_diagnostic_data(&state, refresh_bitrate);
                 lvgl_port_unlock();
             }
@@ -935,6 +1006,25 @@ esp_err_t main_ui_start_with_provider_and_command(
     void *provider_context,
     main_ui_command_sink_t command_sink,
     void *command_context)
+{
+    return main_ui_start_with_provider_and_command_and_clock(
+        context,
+        provider,
+        provider_context,
+        command_sink,
+        command_context,
+        NULL,
+        NULL);
+}
+
+esp_err_t main_ui_start_with_provider_and_command_and_clock(
+    void *context,
+    main_ui_diagnostic_provider_t provider,
+    void *provider_context,
+    main_ui_command_sink_t command_sink,
+    void *command_context,
+    main_ui_clock_provider_t clock_provider,
+    void *clock_context)
 {
     display_platform_t *display = (display_platform_t *)context;
     if (display == NULL || display->io == NULL || display->panel == NULL) {
@@ -993,6 +1083,11 @@ esp_err_t main_ui_start_with_provider_and_command(
         s_diagnostic_provider_context = provider_context;
         s_command_sink = command_sink;
         s_command_context = command_context;
+        s_clock_provider = clock_provider;
+        s_clock_context = clock_context;
+        s_clock_initialized = false;
+        s_clock_generation = 0;
+        s_clock_next_minute_monotonic_us = 0;
         if (provider != NULL &&
             xTaskCreate(
                 diagnostic_task,
