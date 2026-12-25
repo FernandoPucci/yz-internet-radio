@@ -1,6 +1,7 @@
 #include "standby_controller.h"
 
 #include "esp_check.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -195,7 +196,12 @@ static void process_input(
                 &controller->audio_task) != pdPASS) {
             ESP_LOGE(
                 TAG,
-                "audio cleanup task could not be created");
+                "audio cleanup task could not be created: stack=%u "
+                "free_internal=%u largest_internal=%u",
+                (unsigned)controller->config.audio_task_stack_size,
+                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                (unsigned)heap_caps_get_largest_free_block(
+                    MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
             controller->audio_task_started = false;
             set_state(controller, STANDBY_CONTROLLER_ERROR);
             if (controller->config.ui_request != NULL) {

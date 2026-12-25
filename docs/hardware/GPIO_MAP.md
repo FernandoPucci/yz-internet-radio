@@ -42,7 +42,8 @@ Não reutilizar GPIOs `reserved`, `candidate` ou `validated` sem revisar explici
 | 2 | PCM5102A LRCK/WS | validated | Validação física concluída no caminho I²S → PCM5102A. |
 | 1 | PCM5102A DOUT | validated | Validação física concluída no caminho I²S → PCM5102A. |
 | TBD | Encoder 2 | available | Segundo HW-040 planejado; não reservar GPIOs específicos ainda. |
-| TBD | BME280 | available | Interface e GPIOs ainda não definidos. |
+| 21 | BMP280 SDA | candidate | Gate 1 respondeu; validar disponibilidade na placa exata e níveis I²C antes de promover. |
+| 47 | BMP280 SCL | candidate | Gate 1 respondeu; validar disponibilidade na placa exata e níveis I²C antes de promover. |
 
 **Atenção:** o status `validated` da TFT registra o uso funcional desses sinais no bring-up documentado. Antes de consolidar a PCB, conferir também o pinout do módulo e o esquemático da placa de desenvolvimento.
 
@@ -61,6 +62,7 @@ Não reutilizar GPIOs `reserved`, `candidate` ou `validated` sem revisar explici
 - **2026-12-20:** usuário confirmou a validação funcional do HW-040 nos dois sentidos e do botão. GPIOs 4, 5 e 6 promovidos para `validated`.
 - **2026-12-19:** definido que a pinagem I²S permanece em aberto; a GPIO Matrix permite selecionar GPIOs compatíveis após o levantamento global.
 - **2026-12-22:** validação física do caminho I²S → PCM5102A concluída na configuração testada; GPIO38/2/1 promovidos de `candidate` para `validated`.
+- **2026-12-25:** GPIO21 (SDA) e GPIO47 (SCL) registrados como candidatos para o Gate 1 do BMP280; o módulo respondeu em `0x77` com `CHIP_ID=0x58`, mas a atribuição permanece não validada na placa exata.
 - **2026-12-19:** estabelecida a regra de manter este mapa centralizado e atualizá-lo a cada nova atribuição ou validação.
 
 ## 5. Referências

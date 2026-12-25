@@ -13,7 +13,7 @@
 | Informação destacada | Liberation Sans | Bold | 20 px |
 | Emissora e placeholder principal | Liberation Sans | Bold | 28 px |
 | Ênfase | Liberation Sans | Bold Italic | 18 px |
-| Cabeçalhos e destaques maiores | DejaVu Sans | Bold | 14–20 px |
+| Cabeçalhos e destaques maiores | DejaVu Sans | Bold | 11–20 px |
 
 O cabeçalho `FONT GALLERY` foi aprovado como referência visual para títulos e
 destaques. A fonte usada nele é **DejaVu Sans Bold**.
@@ -25,6 +25,8 @@ destaques. A fonte usada nele é **DejaVu Sans Bold**.
   prioritários.
 - `Bold Italic` deve ser usado com moderação para assinatura ou ênfase.
 - `DejaVu Sans Bold` fica reservado para cabeçalhos e elementos de identidade.
+- O cabeçalho compacto de uma linha usa DejaVu Sans Bold 11 px para acomodar
+  relógio, título e leituras ambientais em 320 px.
 - Os glifos devem ser rasterizados fora do firmware e convertidos para bitmap.
 - A cobertura deve incluir caracteres portugueses, por exemplo:
   `Á À Ã Â É Ê Í Ó Ô Õ Ú Ü Ç ç`.

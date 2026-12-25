@@ -32,7 +32,9 @@ def test_timezone_mapping_and_sntp_lifecycle_are_owned_by_service():
 
 
 def test_clock_contract_is_minute_aligned_and_starts_unknown():
-    assert 'lv_label_set_text(s_clock, "--:--");' in UI_SOURCE
+    assert 'lv_label_set_text(s_clock, "--");' in UI_SOURCE
+    assert 'lv_label_set_text(s_clock_colon, ":");' in UI_SOURCE
+    assert 'lv_label_set_text(s_clock_minutes, "--");' in UI_SOURCE
     assert "LV_ALIGN_TOP_LEFT" in UI_SOURCE
     assert "lvgl_port_lock(100)" in UI_SOURCE
     assert "next_minute_monotonic_us" in SOURCE

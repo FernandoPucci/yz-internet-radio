@@ -62,6 +62,17 @@ typedef struct {
 } application_event_t;
 
 typedef struct {
+    bool initialized;
+    bool valid;
+    bool ever_valid;
+    bool humidity_available;
+    float temperature_c;
+    float pressure_hpa;
+    int64_t timestamp_us;
+    int32_t last_error;
+} application_environmental_state_t;
+
+typedef struct {
     uint32_t rotate_cw_count;
     uint32_t rotate_ccw_count;
     uint32_t button_press_count;
@@ -87,6 +98,7 @@ typedef struct {
     bool audio_metadata_truncated;
     size_t audio_metadata_bytes;
     char audio_metadata[APPLICATION_AUDIO_METADATA_MAX_LEN + 1U];
+    application_environmental_state_t environmental;
 } application_state_t;
 
 typedef struct {
@@ -94,4 +106,3 @@ typedef struct {
     size_t bytes;
     char text[APPLICATION_AUDIO_METADATA_MAX_LEN + 1U];
 } application_audio_metadata_t;
-

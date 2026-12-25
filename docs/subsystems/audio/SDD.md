@@ -113,7 +113,9 @@ em paralelo com a animação visual. O coordenador recebe o resultado pela
 própria fila e não bloqueia a task LVGL. `audio_engine_stop()` é uma solicitação
 assíncrona; `audio_engine_destroy()` só ocorre uma vez, após confirmação de que
 não há recursos de sessão. Timeout ou falha mantém os handles válidos, registra
-o diagnóstico e bloqueia STANDBY.
+o diagnóstico e bloqueia STANDBY. A task de cleanup usa stack de 4096 bytes;
+se a alocação falhar, o firmware registra o heap interno livre e o maior bloco
+disponível.
 
 ## 4. Observabilidade do diagnóstico
 

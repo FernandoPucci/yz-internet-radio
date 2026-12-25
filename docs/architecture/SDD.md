@@ -18,10 +18,10 @@ O desenvolvimento é incremental. Cada subsistema deve ser implementado e valida
 Princípios obrigatórios:
 
 1. **Dependências em uma direção:** drivers e serviços de plataforma não dependem de UI ou de regras de domínio; serviços de domínio não dependem de UI/WebAdmin.
-2. **Application Controller como fronteira:** comandos originados na UI local ou no WebAdmin entram pela interface da aplicação. Nenhuma dessas interfaces controla diretamente AudioEngine, StationManager, ConfigManager, WiFiService ou SensorManager.
+2. **Application Controller como fronteira:** comandos originados na UI local ou no WebAdmin entram pela interface da aplicação. Nenhuma dessas interfaces controla diretamente AudioEngine, StationManager, ConfigManager, WiFiService ou o serviço de aquisição do BMP280.
 3. **Eventos tipados:** eventos de hardware, plataforma e domínio são encaminhados à aplicação por contratos definidos; produtores não chamam a UI diretamente.
 4. **Ownership explícito:** cada estado mutável, fila, periférico e recurso concorrente tem um único proprietário lógico.
-5. **Falha isolada:** indisponibilidade de Wi-Fi, áudio ou BME280 não deve impedir a interface local de iniciar, salvo dependência explicitamente justificada.
+5. **Falha isolada:** indisponibilidade de Wi-Fi, áudio ou BMP280 não deve impedir a interface local de iniciar, salvo dependência explicitamente justificada.
 6. **Validação incremental:** decisões elétricas e parâmetros de desempenho só são promovidos após evidência no hardware real.
 7. **Documentação como contrato:** mudanças de arquitetura exigem justificativa e atualização deste SDD, dos SDDs afetados, diagramas e Issues antes ou junto da implementação.
 
@@ -32,7 +32,8 @@ Princípios obrigatórios:
 - Saída analógica para amplificação ou transmissor Bluetooth externo.
 - Interface visual TFT com LVGL.
 - Controle local pelo primeiro encoder rotativo HW-040.
-- Leitura ambiental pelo BME280, após validação.
+- Leitura de temperatura e pressão pelo BMP280, após validação do firmware integrado.
+- Umidade relativa não faz parte do produto porque o módulo instalado é BMP280.
 - Gerenciamento de estações, favoritos e configurações.
 - Painel Web administrativo protegido por autenticação.
 - Identificação do firmware na Boot Splash.
@@ -70,7 +71,7 @@ Uma implementação isolada VALIDATED não significa que o subsistema esteja int
 | FR-04 | Permitir interação pelo primeiro encoder HW-040 | VALIDATED isoladamente e no firmware integrado |
 | FR-05 | Gerenciar estações e favoritos | PROPOSED |
 | FR-06 | Disponibilizar painel Web administrativo | PROPOSED |
-| FR-07 | Ler temperatura, umidade e pressão via BME280 | PENDING |
+| FR-07 | Ler temperatura e pressão via BMP280; representar umidade como indisponível | IMPLEMENTED; validação física integrada pendente |
 | FR-08 | Apresentar identificador do firmware na Boot Splash | DECIDED; implementação na Issue #24 |
 
 ### 3.2 Requisitos não funcionais
@@ -88,7 +89,7 @@ Uma implementação isolada VALIDATED não significa que o subsistema esteja int
 
 ## 4. Contexto do sistema
 
-O ESP32-S3 é o controlador central. O Wi-Fi fornece conectividade à Internet e à rede local. O firmware coordena o pipeline de áudio, a interface local, os controles, o sensor BME280, a persistência e o painel Web.
+O ESP32-S3 é o controlador central. O Wi-Fi fornece conectividade à Internet e à rede local. O firmware coordena o pipeline de áudio, a interface local, os controles, o BMP280, a persistência e o painel Web.
 
 O áudio digital segue por I²S até o PCM5102A e depois como sinal analógico para equipamento externo. O painel Web e a UI local são interfaces de apresentação e administração; ambos usam a mesma fronteira de aplicação.
 
@@ -106,7 +107,7 @@ Ver [diagrama de contexto](diagrams/context.mmd).
 | TFT 2,8" ILI9341 | Interface SPI, 240 × 320 físico | VALIDATED isoladamente |
 | Encoder HW-040 #1 | Entrada rotativa e botão | VALIDATED isoladamente |
 | PCM5102A | DAC estéreo I²S | DECIDED; validação pendente |
-| BME280 | Temperatura, umidade e pressão | Previsto; validação pendente |
+| BMP280 | Temperatura e pressão; sem umidade | Gate 1 confirmado; integração física pendente |
 | Transmissor Bluetooth externo | Recebe saída analógica do DAC | DECIDED |
 | Alimentação/medição de bateria | Alimentação e indicador futuro | PENDING |
 
@@ -130,7 +131,7 @@ O TFT utiliza SPI2, modo 0, clock de 10 MHz no hardware test. A UI foi validada 
 ### 5.3 Pinagem pendente
 
 - PCM5102A: BCLK, LRCK/WS e DOUT.
-- BME280: interface, endereço e GPIOs.
+- BMP280: GPIOs e validação do firmware integrado; endereço `0x77` e `CHIP_ID=0x58` confirmados no Gate 1.
 - Segundo encoder: sem GPIO reservado.
 - Bateria: circuito de medição e GPIO.
 
@@ -151,12 +152,12 @@ Arduino-ESP32 poderá ser integrado como componente ESP-IDF somente se uma neces
 A arquitetura lógica é organizada em quatro camadas:
 
 1. **Drivers e Platform Services**
-   - Drivers de hardware: display, encoder, BME280, I²S/DAC.
+    - Drivers de hardware: display, encoder, BMP280, I²S/DAC.
    - Serviços de plataforma: WiFiService, relógio, storage, logging e identidade de build.
    - Conhecem ESP-IDF e os recursos físicos que possuem; não conhecem UI nem regras de domínio.
 
 2. **Domain Services**
-   - AudioEngine, StreamTransport, AudioDecoder, AudioOutput, StationManager, ConfigManager e SensorManager.
+    - AudioEngine, StreamTransport, AudioDecoder, AudioOutput, StationManager, ConfigManager e aquisição do BMP280.
    - Implementam capacidades do produto e dependem de interfaces de plataforma/abstrações, nunca de UI ou WebAdmin.
 
 3. **Application Controller**
@@ -168,7 +169,7 @@ A arquitetura lógica é organizada em quatro camadas:
 4. **Presentation Adapters**
    - UI local (LVGL) e WebAdmin.
    - Enviam comandos ao Application Controller e consomem estado/eventos publicados pela aplicação.
-   - Não chamam diretamente AudioEngine, StationManager, ConfigManager, WiFiService ou SensorManager.
+    - Não chamam diretamente AudioEngine, StationManager, ConfigManager, WiFiService ou o driver BMP280.
 
 Direção obrigatória dos comandos: **UI/WebAdmin → Application Controller → Domain Services**. Eventos e snapshots de estado retornam do Application Controller para os adapters de apresentação. Serviços de plataforma e domínio publicam eventos para a aplicação; não atualizam a UI diretamente.
 
@@ -192,7 +193,7 @@ components/
 ├── audio_decoder/         # Issue #4; AAC/AAC-Plus
 ├── audio_output_i2s/      # Issue #5; diagnóstico PCM local inicial
 ├── station_manager/       # etapa futura
-├── sensor_bme280/         # etapa futura
+├── bmp280/                # componente implementado; integração física pendente
 ├── config_manager/        # Issue #2; implementação inicial
 ├── web_admin/             # etapa futura
 └── firmware_version/      # etapa da Issue #24
@@ -207,7 +208,8 @@ firmware/
 
 hardware-tests/
 ├── esp32s3-tft/
-└── esp32s3-encoder/
+├── esp32s3-encoder/
+└── esp32s3-bmp280/
 ```
 
 Regras:
@@ -368,14 +370,25 @@ Biblioteca de decoder, codecs iniciais, tamanhos de buffers, tarefas, prioridade
 
 Gerencia modelo de estações, catálogo, URLs, importação de playlists, seleção e favoritos. Não abre sockets, não trata HTTP e não decodifica áudio. Entrega descrição normalizada ao caso de uso da aplicação; Application Controller solicita ao AudioEngine a reprodução.
 
-### 7.8 BME280 / SensorManager
+### 7.8 BMP280 / aquisição ambiental
 
-- **Estado:** PENDING; sensor ainda não validado.
-- **SDD específico:** a criar.
+- **Estado:** IMPLEMENTED; Gate 1 confirmado; validação física do firmware
+  integrado pendente.
+- **SDD específico:** [SDD BMP280](../subsystems/bmp280/SDD.md).
 
-O driver BME280 é responsável pela comunicação de baixo nível e conversão conforme datasheet/biblioteca escolhida. SensorManager é responsável pelo ciclo de aquisição, periodicidade, validade, erros e disponibilização das leituras à aplicação.
+O componente `bmp280` é responsável pela comunicação I²C nativa, confirmação de
+`CHIP_ID=0x58`, leitura dos coeficientes e compensação Bosch de temperatura e
+pressão. Uma tarefa de aquisição executa conversões forced, mantém um snapshot
+thread-safe latest-value e publica validade, timestamp e erro.
 
-SensorManager publica leituras/eventos tipados; não atualiza UI diretamente. Application Controller mantém o estado ambiental e o apresenta aos adapters. Interface (I²C/SPI), endereço, GPIOs, frequência de amostragem, calibração e política de falha permanecem pendentes. Não presumir pinagem.
+O Application Controller recebe o snapshot em uma fila de capacidade um e o
+expõe ao adapter da UI. O driver não atualiza LVGL diretamente. O módulo
+BMP280 não possui umidade; qualquer campo de umidade permanece explicitamente
+indisponível, sem estimativa ou valor derivado.
+
+O Gate 1 confirmou `0x77` em I²C a 100 kHz com SDA GPIO21 e SCL GPIO47. Os
+GPIOs continuam `candidate` no mapa até a validação da placa exata, dos
+pull-ups e da integração física.
 
 ### 7.9 ConfigManager / Storage
 
@@ -417,7 +430,7 @@ O identificador de produção deriva dos sete primeiros caracteres do SHA do com
 | AudioDecoder | PCM Buffer / AudioEngine | Blocos PCM e metadados de formato |
 | AudioEngine | AudioOutput | Configuração de formato e controle de saída |
 | AudioOutput | PCM5102A | Sinais I²S |
-| SensorManager | Application Controller | Leituras, validade e falhas do BME280 |
+| BMP280/acquisition task | Application Controller | Snapshot latest-value de temperatura, pressão, validade e falhas |
 | ConfigManager | Application Controller / serviços autorizados | Leitura e alteração de configuração por interface |
 | UI LVGL | Application Controller | Comandos e consumo de estado |
 | WebAdmin | Application Controller | Comandos autenticados e consumo de estado |
@@ -430,7 +443,7 @@ O identificador de produção deriva dos sete primeiros caracteres do SHA do com
 - AudioEngine/StreamTransport/AudioDecoder/AudioOutput → UI/WebAdmin.
 - StreamTransport → implementação concreta de WiFiService.
 - WiFiService → Application Controller concreto; a integração usa event sink.
-- SensorManager/driver BME280 → UI/LVGL.
+- Driver/acquisition task BMP280 → UI/LVGL.
 - UI ou WebAdmin → acesso direto a serviços de domínio ou storage.
 - app_main → lógica de domínio, widgets LVGL ou manipulação de PCM.
 - Dependências circulares entre componentes.
@@ -456,7 +469,7 @@ O TimeService é iniciado sem aguardar NTP. O SNTP só é iniciado após o
 WiFiService informar IPv4 disponível; em reconexões, o módulo é reiniciado
 com `esp_netif_sntp_start()` sem nova chamada a `esp_netif_sntp_init()`.
 
-Wi-Fi, BME280, áudio e WebAdmin não são pré-requisitos para a UI local estar disponível. Falhas devem ser representadas como estados degradados/indisponíveis e permitir recuperação sem reinicialização global quando tecnicamente possível.
+Wi-Fi, BMP280, áudio e WebAdmin não são pré-requisitos para a UI local estar disponível. Falhas devem ser representadas como estados degradados/indisponíveis e permitir recuperação sem reinicialização global quando tecnicamente possível.
 
 A Splash mantém o contrato do SDD do display: duração mínima aproximada de cinco segundos, sem bloquear desnecessariamente a inicialização. A versão deve estar disponível desde a primeira apresentação, conforme Issue #24.
 
@@ -490,7 +503,7 @@ Ownership mínimo:
 - AudioOutput: periférico I²S/DMA e sua configuração.
 - WiFiService: lifecycle da conectividade Wi-Fi.
 - TimeService: timezone, SNTP, validade do horário e snapshots civis.
-- SensorManager: agenda/estado de aquisição do BME280.
+- BMP280/acquisition task: agenda, snapshot e estado de aquisição do sensor.
 - ConfigManager: acesso e integridade da persistência.
 
 O WiFiService possui filas independentes para comandos e eventos internos,
@@ -536,14 +549,14 @@ fora do escopo atual e deverão ser definidos para produção.
 | D-07 | Encoder #1 HW-040 nos GPIOs 4/5/6 | VALIDATED — SDD Encoder |
 | D-08 | Saída analógica alimenta transmissor Bluetooth externo | DECIDED |
 | D-09 | Segundo encoder fora do escopo atual, sem GPIO reservado | DECIDED |
-| D-10 | GPIOs I²S e BME280 não definidos até validação | PENDING |
+| D-10 | GPIOs I²S e BMP280 só são promovidos após validação física | DECIDED; GPIO21/47 continuam `candidate` |
 | D-11 | Versionamento SHA curto + timestamp UTC na Splash | DECIDED — Issue #24 |
 | D-12 | ESP-IDF 5.5.7 como baseline do firmware integrado | DECIDED |
 | D-13 | Estrutura compartilhada `components/`, projeto `firmware/` e hardware tests consumidores | DECIDED |
 | D-14 | Application Controller como fronteira única de comandos e proprietário da fila central | DECIDED |
 | D-15 | UI e WebAdmin não acessam serviços de domínio diretamente | DECIDED |
 | D-16 | AudioEngine, StreamTransport, AudioDecoder e AudioOutput separados | DECIDED |
-| D-17 | BME280 acessado por driver/SensorManager, sem dependência de UI | DECIDED |
+| D-17 | BMP280 acessado por driver/acquisition task, sem dependência de UI; snapshot passa pelo Application Controller | DECIDED |
 | D-18 | WiFiService independente do Application Controller, com event sink | DECIDED — Issue #3 |
 | D-19 | ConfigManager é a única fonte de perfis persistidos; sem campo `enabled` nesta etapa | DECIDED — Issue #3 |
 | D-20 | WiFiService é proprietário do lifecycle de Wi-Fi, interfaces e handlers | DECIDED — Issue #3 |
@@ -560,7 +573,7 @@ fora do escopo atual e deverão ser definidos para produção.
 | P-02 | Wi-Fi e provisionamento | Station e desconexão implementados; validação física incremental pendente | Completar profile change/SoftAP e executar matriz física |
 | P-03 | PCM5102A, pinagem e saída I²S | PENDING | Hardware test de áudio |
 | P-04 | Decoder, codecs e transporte de stream | PENDING | Pesquisa, PoC e SDD de áudio |
-| P-05 | BME280, interface, endereço e GPIOs | PENDING | Hardware test/SDD BME280 |
+| P-05 | Validação física do BMP280 integrado e dos GPIOs 21/47 | PENDING | Hardware test/SDD BMP280 |
 | P-06 | Tarefas, prioridades, buffers e memória | PENDING | Medição por subsistema integrado |
 | P-07 | Persistência e partições da Issue #2 | CONCLUÍDA | Manter testes de capacidade e recuperação |
 | P-08 | WebAdmin, API e autenticação | PENDING | SDD WebAdmin |
@@ -575,12 +588,12 @@ Os SDDs específicos futuros devem seguir este contrato e detalhar APIs, estados
 1. **Issue #22:** concluída; firmware integrado display + encoder validado.
 2. **Issue #24:** versionamento automático e exibição na Boot Splash.
 3. **Wi-Fi:** SDD e validação de conectividade no hardware integrado.
-4. **BME280:** SDD, interface/pinagem e validação isolada.
+4. **BMP280:** SDD, componente, integração do snapshot e validação física.
 5. **Áudio:** SDD, validação elétrica do PCM5102A, PoC I²S, transporte, decoder e pipeline.
 6. **ConfigManager:** Issue #2 concluída; persistência após reboot, capacidade e recuperação validadas no hardware de bancada.
 7. **StationManager e WebAdmin:** conforme contratos e dependências definidos.
 
-A ordem detalhada pode ser ajustada por Issues, mas nenhuma etapa pode violar os contratos deste SDD. Áudio, Wi-Fi e BME280 fazem parte da arquitetura do produto e não estão descartados pela delimitação da #22.
+A ordem detalhada pode ser ajustada por Issues, mas nenhuma etapa pode violar os contratos deste SDD. Áudio, Wi-Fi e BMP280 fazem parte da arquitetura do produto e não estão descartados pela delimitação da #22.
 
 ## 16. Referências
 
@@ -598,7 +611,7 @@ A ordem detalhada pode ser ajustada por Issues, mas nenhuma etapa pode violar os
 | Data | Alteração |
 |---|---|
 | 20/12/2026 | Primeira versão do SDD geral, com visão do produto, camadas e diagramas. |
-| 20/12/2026 | Revisão arquitetural: contratos de dependência, Application Controller, fila central, ownership LVGL, separação do pipeline de áudio, WiFiService, BME280, estrutura de componentes compartilhados e baseline ESP-IDF 5.5.7 formalizados. |
+| 20/12/2026 | Revisão arquitetural: contratos de dependência, Application Controller, fila central, ownership LVGL, separação do pipeline de áudio, WiFiService, sensor ambiental, estrutura de componentes compartilhados e baseline ESP-IDF 5.5.7 formalizados. |
 | 20/12/2026 | Firmware integrado compilado com Display Platform, UI, Encoder Driver, Input Service e Application Controller; registro anterior à validação física integrada. |
 | 20/12/2026 | Issue #22 validada no hardware: firmware gravado, Boot Splash/UI observada e encoder integrado calibrado com duas transições por detent. |
 | 20/12/2026 | Issue #2 validada no hardware: recuperação de oito perfis após reabertura, 1000 atualizações, `generation=1034→2034`, e NVS com `used=61/free=1955/available=1829/total=2016`. |

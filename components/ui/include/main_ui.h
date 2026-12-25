@@ -109,6 +109,17 @@ typedef struct {
 } ui_audio_diagnostic_state_t;
 
 typedef struct {
+    bool initialized;
+    bool valid;
+    bool ever_valid;
+    bool humidity_available;
+    float temperature_c;
+    float pressure_hpa;
+    int64_t timestamp_us;
+    int32_t last_error;
+} ui_environmental_state_t;
+
+typedef struct {
     uint32_t rotate_cw_count;
     uint32_t rotate_ccw_count;
     uint32_t button_press_count;
@@ -121,6 +132,7 @@ typedef struct {
     bool button_pressed;
     ui_wifi_diagnostic_state_t wifi;
     ui_audio_diagnostic_state_t audio;
+    ui_environmental_state_t environmental;
 } ui_diagnostic_state_t;
 
 typedef enum {

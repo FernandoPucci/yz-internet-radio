@@ -33,7 +33,7 @@ Uma tecnologia pode ter estados diferentes por camada. Por exemplo, o PCM5102A e
 | Encoder rotativo HW-040 / KY-040 #1 | Entrada de rotação e botão | VALIDATED em bancada e integrado | [SDD Encoder](../subsystems/encoder/SDD.md) |
 | DAC PCM5102A | Conversão de áudio digital I²S para saída analógica estéreo | DECIDED; caminho I²S e reprodução de referência validados na montagem documentada | [SDD Áudio](../subsystems/audio/SDD.md) |
 | Transmissor Bluetooth externo | Recebe áudio analógico do DAC | DECIDED; não é um subsistema A2DP do ESP32 | [README principal](../../README.md) |
-| BME280 | Temperatura, umidade relativa e pressão atmosférica | PROPOSED / PENDING validação e pinagem | [SDD geral](../architecture/SDD.md) |
+| BMP280 | Temperatura e pressão; sem umidade relativa | IMPLEMENTED; Gate 1 confirmado, integração física pendente | [SDD BMP280](../subsystems/bmp280/SDD.md) |
 | Segundo encoder HW-040 | Entrada física adicional | PROPOSED; sem GPIO reservado | [Mapa de GPIOs](../hardware/GPIO_MAP.md) |
 | Circuito/medição de bateria | Alimentação e indicação de nível | PENDING | [SDD geral](../architecture/SDD.md) |
 
@@ -197,7 +197,8 @@ Os itens abaixo aparecem nos documentos de arquitetura como possibilidades ou et
 - **StationManager e catálogo de estações:** Radio Browser, SHOUTcast, Icecast e URLs personalizadas.
 - **Importação de playlists:** M3U, PLS e XSPF.
 - **WebAdmin:** painel administrativo autenticado para estações, favoritos, configurações e diagnóstico.
-- **BME280 / SensorManager:** integração e validação elétrica/funcional.
+- **BMP280:** validação elétrica/funcional do firmware integrado e dos GPIOs
+  candidatos; consulte o [SDD BMP280](../subsystems/bmp280/SDD.md).
 - **Medição de bateria:** circuito, leitura e calibração.
 - **Segundo encoder:** definição de interface, GPIOs e comportamento.
 - **Segurança de armazenamento:** avaliar NVS Encryption, Flash Encryption e Secure Boot para uma versão de produção; não declarar esses mecanismos ativos sem evidência de configuração.

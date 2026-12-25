@@ -42,6 +42,16 @@ def test_clock_spacing_is_specific_to_each_screen():
     assert "if (snapshot.valid) {" in APP_SOURCE
 
 
+def test_clock_colons_blink_in_sync_every_500_ms():
+    assert "#define MAIN_UI_CLOCK_COLON_BLINK_PERIOD_MS 500U" in UI_SOURCE
+    assert "static bool s_clock_colon_visible = true;" in UI_SOURCE
+    assert "update_clock_colon_blink(now_us)" in UI_SOURCE
+    assert "reset_clock_colon_blink(now_us)" in UI_SOURCE
+    assert "lv_obj_set_hidden(colon_label, true)" in UI_SOURCE
+    assert "lv_obj_set_hidden(colon_label, false)" in UI_SOURCE
+    assert "update_standby_clock(\n                        &clock_snapshot,\n                        s_clock_colon_visible)" in UI_SOURCE
+
+
 def test_audio_cleanup_is_not_run_in_the_coordinator_task():
     assert 'xTaskCreate(\n                audio_shutdown_task' in STANDBY_SOURCE
     assert "audio cleanup started independently of UI animation" in STANDBY_SOURCE
@@ -53,6 +63,7 @@ if __name__ == "__main__":
         test_three_lvgl_screens_are_loaded_exclusively,
         test_animation_and_standby_widgets_have_different_parents,
         test_clock_spacing_is_specific_to_each_screen,
+        test_clock_colons_blink_in_sync_every_500_ms,
         test_audio_cleanup_is_not_run_in_the_coordinator_task,
     ]
     for test in tests:

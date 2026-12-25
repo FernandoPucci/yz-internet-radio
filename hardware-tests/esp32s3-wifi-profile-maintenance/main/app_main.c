@@ -156,30 +156,87 @@ void app_main(void)
 {
     config_manager_wifi_profile_input_t input;
     config_manager_wifi_profile_view_t existing;
+    uint8_t confirmation[8];
     memset(&input, 0, sizeof(input));
     memset(&existing, 0, sizeof(existing));
+    memset(confirmation, 0, sizeof(confirmation));
 
     bool manager_initialized = false;
+    bool profile_exists = false;
     esp_err_t result = config_manager_init();
     if (result != ESP_OK) {
-        report_error("config_manager_init", result);
-        goto cleanup;
+        config_manager_status_t status;
+        const bool context_initialized =
+            config_manager_get_status(&status) == ESP_OK;
+        if (!context_initialized) {
+            report_error("config_manager_init", result);
+            goto cleanup;
+        }
+        manager_initialized = true;
+        if (!status.storage_ready ||
+            (result != ESP_ERR_INVALID_CRC &&
+             result != ESP_ERR_NOT_SUPPORTED)) {
+            report_error("config_manager_init", result);
+            goto cleanup;
+        }
+
+        printf(
+            "persisted Wi-Fi configuration is invalid (%s).\n"
+            "This will erase only the ConfigManager partition at 0x10000.\n"
+            "Type RESET and press Enter to recreate profile 1, or anything "
+            "else to cancel:\n> ",
+            esp_err_to_name(result));
+        fflush(stdout);
+        size_t confirmation_length = 0U;
+        if (!read_serial_line(
+                confirmation,
+                sizeof(confirmation),
+                &confirmation_length) ||
+            confirmation_length != 5U ||
+            memcmp(confirmation, "RESET", 5U) != 0) {
+            printf("recovery cancelled; no persistent data was changed\n");
+            goto cleanup;
+        }
+        secure_clear(confirmation, sizeof(confirmation));
+        result = config_manager_reset_persistent_storage();
+        if (result != ESP_OK) {
+            report_error("config_manager_reset_persistent_storage", result);
+            goto cleanup;
+        }
+        printf("ConfigManager partition reset; profile 1 will be created\n");
+    } else {
+        manager_initialized = true;
     }
-    manager_initialized = true;
 
     result = config_manager_get_wifi_profile(
         MAINTENANCE_PROFILE_ID,
         &existing);
     if (result == ESP_ERR_NOT_FOUND) {
-        printf("profile 1 not found; no profile was created\n");
-        goto cleanup;
-    }
-    if (result != ESP_OK) {
+        size_t profile_count = 0U;
+        result = config_manager_get_wifi_profiles(
+            NULL,
+            0U,
+            &profile_count);
+        if (result != ESP_OK) {
+            report_error("config_manager_get_wifi_profiles", result);
+            goto cleanup;
+        }
+        if (profile_count != 0U) {
+            printf(
+                "profile 1 not found while %u other profile(s) exist; "
+                "no update performed\n",
+                (unsigned)profile_count);
+            goto cleanup;
+        }
+        printf("profile 1 not found; an empty configuration will create it\n");
+        input.priority = 0U;
+    } else if (result != ESP_OK) {
         report_error("config_manager_get_wifi_profile", result);
         goto cleanup;
+    } else {
+        profile_exists = true;
+        input.priority = existing.priority;
     }
-
-    input.priority = existing.priority;
     input.security_type = CONFIG_MANAGER_WIFI_SECURITY_WPA2_PSK;
     input.hidden = false;
 
@@ -213,14 +270,35 @@ void app_main(void)
         goto cleanup;
     }
 
-    result = config_manager_update_wifi_profile(
-        MAINTENANCE_PROFILE_ID,
-        &input);
+    uint32_t profile_id = MAINTENANCE_PROFILE_ID;
+    if (profile_exists) {
+        result = config_manager_update_wifi_profile(
+            MAINTENANCE_PROFILE_ID,
+            &input);
+    } else {
+        result = config_manager_add_wifi_profile(
+            &input,
+            &profile_id);
+    }
     if (result != ESP_OK) {
-        report_error("config_manager_update_wifi_profile", result);
+        report_error(
+            profile_exists
+                ? "config_manager_update_wifi_profile"
+                : "config_manager_add_wifi_profile",
+            result);
         goto cleanup;
     }
-    printf("profile 1 update returned ESP_OK\n");
+    if (profile_id != MAINTENANCE_PROFILE_ID) {
+        printf(
+            "unexpected profile id %u; expected %u\n",
+            (unsigned)profile_id,
+            (unsigned)MAINTENANCE_PROFILE_ID);
+        goto cleanup;
+    }
+    printf(
+        profile_exists
+            ? "profile 1 update returned ESP_OK\n"
+            : "profile 1 creation returned ESP_OK\n");
 
     result = verify_profile(&input);
     if (result != ESP_OK) {
@@ -254,6 +332,7 @@ void app_main(void)
 cleanup:
     secure_clear(&existing, sizeof(existing));
     secure_clear(&input, sizeof(input));
+    secure_clear(confirmation, sizeof(confirmation));
     if (manager_initialized) {
         esp_err_t deinit_result = config_manager_deinit();
         if (deinit_result != ESP_OK) {

@@ -66,6 +66,7 @@ evidência correspondente.
 | [`esp32s3-encoder`](esp32s3-encoder/) | Validação isolada do encoder HW-040 | Validação funcional inicial concluída; driver compartilhado | [README](esp32s3-encoder/README.md) |
 | [`esp32s3-config`](esp32s3-config/) | Capacidade, persistência, recuperação e fault injection do ConfigManager/NVS | Harness de teste controlado; não é firmware de produção | [README](esp32s3-config/README.md) |
 | [`esp32s3-wifi-profile-maintenance`](esp32s3-wifi-profile-maintenance/) | Atualizar o perfil Wi-Fi 1 já existente na NVS `config` | Utilitário operacional de manutenção; uso pontual e controlado | [README](esp32s3-wifi-profile-maintenance/README.md) |
+| [`esp32s3-bmp280`](esp32s3-bmp280/) | Scanner I²C e identificação por CHIP ID do módulo BMP280 | Gate 1 executado; CHIP ID `0x58` confirmou BMP280 | [README](esp32s3-bmp280/README.md) |
 
 ### 2.1 `esp32s3-hello` — smoke test de inicialização
 
@@ -137,10 +138,10 @@ executar, especialmente as instruções de preparação de uma rodada limpa.
 
 ### 2.5 `esp32s3-wifi-profile-maintenance` — manutenção de perfil Wi-Fi
 
-Firmware temporário que atualiza exclusivamente o perfil Wi-Fi `1` já
-existente na partição NVS `config`. Não inicializa WiFiService, não conecta
-a uma rede e não executa o firmware integrado. Solicita SSID e senha pelo
-console USB Serial/JTAG, não ecoa a senha e verifica a persistência após
+Firmware temporário que atualiza o perfil Wi-Fi `1` na partição NVS `config`
+ou o cria quando a configuração está vazia. Não inicializa WiFiService, não
+conecta a uma rede e não executa o firmware integrado. Solicita SSID e senha
+pelo console USB Serial/JTAG, não ecoa a senha e verifica a persistência após
 `deinit → init`.
 
 Este utilitário deve ser gravado sem apagar a Flash. Depois da atualização,

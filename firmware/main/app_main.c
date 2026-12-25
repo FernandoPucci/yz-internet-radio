@@ -1,6 +1,7 @@
 #include "application_controller.h"
 #include "audio_engine/audio_engine.h"
 #include "audio_output_i2s.h"
+#include "bmp280/bmp280.h"
 #include "board_config.h"
 #include "boot_splash.h"
 #include "config_manager/config_manager.h"
@@ -33,6 +34,7 @@ typedef struct {
     application_controller_t *application;
     input_service_t *input;
     wifi_service_t *wifi;
+    bmp280_t *bmp280;
     time_service_t *time;
     audio_engine_t *audio_engine;
     audio_output_i2s_t *audio_output;
@@ -189,6 +191,32 @@ static void audio_engine_event_sink(
     (void)application_controller_publish(firmware->application, &event);
 }
 #endif
+
+static void bmp280_snapshot_sink(
+    const bmp280_snapshot_t *snapshot,
+    void *context)
+{
+    firmware_context_t *firmware = (firmware_context_t *)context;
+    if (firmware == NULL ||
+        firmware->application == NULL ||
+        snapshot == NULL) {
+        return;
+    }
+
+    const application_environmental_state_t environmental = {
+        .initialized = snapshot->initialized,
+        .valid = snapshot->valid,
+        .ever_valid = snapshot->ever_valid,
+        .humidity_available = false,
+        .temperature_c = snapshot->temperature_c,
+        .pressure_hpa = snapshot->pressure_hpa,
+        .timestamp_us = snapshot->timestamp_us,
+        .last_error = (int32_t)snapshot->last_error,
+    };
+    (void)application_controller_publish_environmental(
+        firmware->application,
+        &environmental);
+}
 
 static esp_err_t ui_command_sink(ui_command_t command, void *context)
 {
@@ -706,6 +734,22 @@ static esp_err_t ui_diagnostic_provider(
     ui_state->navigation_gesture_direction =
         application_state.navigation_gesture_direction;
     ui_state->button_pressed = application_state.button_pressed;
+    ui_state->environmental.initialized =
+        application_state.environmental.initialized;
+    ui_state->environmental.valid =
+        application_state.environmental.valid;
+    ui_state->environmental.ever_valid =
+        application_state.environmental.ever_valid;
+    ui_state->environmental.humidity_available =
+        application_state.environmental.humidity_available;
+    ui_state->environmental.temperature_c =
+        application_state.environmental.temperature_c;
+    ui_state->environmental.pressure_hpa =
+        application_state.environmental.pressure_hpa;
+    ui_state->environmental.timestamp_us =
+        application_state.environmental.timestamp_us;
+    ui_state->environmental.last_error =
+        application_state.environmental.last_error;
     memset(&ui_state->wifi, 0, sizeof(ui_state->wifi));
     ui_state->wifi.state = UI_WIFI_STATE_UNAVAILABLE;
     memset(&ui_state->audio, 0, sizeof(ui_state->audio));
@@ -1054,6 +1098,13 @@ static esp_err_t stop_application_stack(firmware_context_t *firmware)
         }
         firmware->audio_engine = NULL;
     }
+    if (firmware->bmp280 != NULL) {
+        esp_err_t err = bmp280_destroy(firmware->bmp280);
+        if (err != ESP_OK) {
+            return err;
+        }
+        firmware->bmp280 = NULL;
+    }
     cleanup_wifi_service(firmware);
     if (firmware->time != NULL) {
         esp_err_t err = time_service_destroy(firmware->time);
@@ -1119,6 +1170,41 @@ static esp_err_t start_time_service(firmware_context_t *firmware)
     ESP_LOGI(
         TAG,
         "TimeService ready; waiting for IPv4/NTP synchronization");
+    return ESP_OK;
+}
+
+static esp_err_t start_bmp280_service(firmware_context_t *firmware)
+{
+    bmp280_config_t config;
+    bmp280_config_default(&config);
+    config.sda_gpio = YZ_BOARD_BMP280_SDA_GPIO;
+    config.scl_gpio = YZ_BOARD_BMP280_SCL_GPIO;
+    config.i2c_address = BMP280_DEFAULT_I2C_ADDRESS;
+    config.snapshot_sink = bmp280_snapshot_sink;
+    config.snapshot_sink_context = firmware;
+
+    esp_err_t err = bmp280_create(&firmware->bmp280, &config);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = bmp280_initialize(firmware->bmp280);
+    if (err != ESP_OK) {
+        (void)bmp280_destroy(firmware->bmp280);
+        firmware->bmp280 = NULL;
+        return err;
+    }
+    err = bmp280_start(firmware->bmp280);
+    if (err != ESP_OK) {
+        (void)bmp280_destroy(firmware->bmp280);
+        firmware->bmp280 = NULL;
+        return err;
+    }
+    ESP_LOGI(
+        TAG,
+        "BMP280 service started: SDA=%d SCL=%d address=0x%02X",
+        config.sda_gpio,
+        config.scl_gpio,
+        config.i2c_address);
     return ESP_OK;
 }
 
@@ -1191,6 +1277,14 @@ static esp_err_t start_application_stack(firmware_context_t *firmware)
         application_controller_start(firmware->application),
         TAG,
         "application controller start failed");
+
+    esp_err_t bmp280_err = start_bmp280_service(firmware);
+    if (bmp280_err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "BMP280 unavailable; environmental header will show placeholders: %s",
+            esp_err_to_name(bmp280_err));
+    }
 
 #if !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
     audio_engine_config_t audio_engine_config;
@@ -1332,6 +1426,15 @@ void app_main(void)
             TAG,
             "config manager unavailable; continuing without persistence: %s",
             esp_err_to_name(err));
+    } else {
+        config_manager_status_t config_status;
+        if (config_manager_get_status(&config_status) == ESP_OK) {
+            ESP_LOGI(
+                TAG,
+                "ConfigManager ready: profiles=%u storage_ready=%s",
+                (unsigned)config_status.wifi_profile_count,
+                config_status.storage_ready ? "true" : "false");
+        }
     }
 
     err = start_time_service(&s_context);

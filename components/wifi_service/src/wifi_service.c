@@ -1092,6 +1092,9 @@ static esp_err_t connect_selected_profile(
     if (profile_count == 0U) {
         service->retry_profile_count = 0U;
         set_last_error(service, ESP_ERR_NOT_FOUND);
+        ESP_LOGW(
+            TAG,
+            "no Wi-Fi profiles configured; connection cannot start");
         return ESP_ERR_NOT_FOUND;
     }
 

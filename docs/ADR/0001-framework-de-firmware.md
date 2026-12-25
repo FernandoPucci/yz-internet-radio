@@ -7,7 +7,7 @@
 
 ## Contexto
 
-O YZ INTERNET RÁDIO utiliza ESP32-S3-WROOM-1 N16R8, PCM5102A por I²S, reprodução de streams de Internet, display TFT, encoder, BME280 e painel Web. Continuidade do áudio, uso controlado de RAM/PSRAM, observabilidade e manutenção são requisitos importantes.
+O YZ INTERNET RÁDIO utiliza ESP32-S3-WROOM-1 N16R8, PCM5102A por I²S, reprodução de streams de Internet, display TFT, encoder, BMP280 e painel Web. Continuidade do áudio, uso controlado de RAM/PSRAM, observabilidade e manutenção são requisitos importantes.
 
 ## Decisão
 

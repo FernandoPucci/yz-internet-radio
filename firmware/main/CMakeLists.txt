@@ -8,6 +8,7 @@ idf_component_register(
         audio_engine
         audio_decoder
         audio_output_i2s
+        bmp280
         board_config
         config_manager
         display_platform
