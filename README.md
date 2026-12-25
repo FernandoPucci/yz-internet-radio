@@ -128,13 +128,32 @@ deverão permanecer visíveis simultaneamente na tela normal:
 | Umidade | Indisponível no BMP280; não é exibida |
 | Pressão atmosférica | Leitura do BMP280, apresentada como `948hPa` com ícone de gauge |
 | Bateria | Indicador de nível, após validação do circuito de medição |
-| Wi-Fi | Estado da conectividade |
+| Wi-Fi | Estado da conectividade no diagnóstico; ícone no header ainda não incluído |
 | Estação | Nome da emissora selecionada |
 | Stream | Codec/formato e bitrate, quando disponibilizados |
 | Reprodução | Estado atual do player |
 | Volume | Nível configurado |
 
 O layout deverá ser compacto, colorido e legível no display de 2,8 polegadas. Quando uma informação não estiver disponível, a interface deverá indicar isso explicitamente, sem apresentar valores fictícios.
+
+### Escopo efetivamente entregue nesta etapa
+
+O foco desta entrega foi alterado para a integração do **BMP280** e sua
+apresentação ambiental na UI. O sensor integrado fornece temperatura e pressão,
+com ícones próprios no header e na parte inferior do standby. O relógio também
+mantém os dígitos estáveis e alterna somente o `:` a cada 500 ms.
+
+Esta decisão de escopo não representa a composição visual completa do produto.
+Permanecem explicitamente para uma etapa posterior:
+
+- ícone/indicador de Wi-Fi no header ou no standby; o estado de conectividade
+  continua disponível no painel de diagnóstico e no WiFiService;
+- indicador de bateria, enquanto o circuito de medição não estiver validado;
+- qualquer campo, ícone ou estimativa de umidade, pois o módulo instalado é
+  BMP280 e não possui esse canal.
+
+Portanto, a ausência desses ícones nesta versão é deliberada, não uma falha de
+leitura do BMP280 nem uma inferência de estado de rede a partir do sensor.
 
 ## Arquitetura de software
 

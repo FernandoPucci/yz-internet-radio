@@ -67,7 +67,8 @@ Na tela normal, a UI apresenta o texto compacto `HH:MM`. A tela de standby
 aplica somente uma formatação visual própria, `HH : MM`, sem alterar o snapshot
 ou duplicar a fonte civil. Data, mês e ano são derivados exclusivamente de
 `struct tm`; quando `valid == false`, a UI apresenta estado explícito de espera
-por SNTP.
+por SNTP. Os dois-pontos dos relógios são alternados visualmente pela UI a cada
+500 ms, sem alterar o snapshot do TimeService.
 
 ### Rede
 
@@ -209,13 +210,16 @@ O header apresenta:
 Antes da sincronização, o texto é `--:--`.
 
 A tarefa diagnóstica consulta uma geração/validade leve a cada ciclo e obtém o
-snapshot completo somente na virada do minuto ou quando a geração muda. O
-label somente recebe `lv_label_set_text()` quando o texto muda. Toda operação
-LVGL ocorre sob `lvgl_port_lock()`.
+snapshot completo somente na inicialização, na virada do minuto, quando a
+geração muda ou durante o standby. A consulta leve não chama SNTP/NTP nem
+substitui o texto do relógio por placeholders. Horas e minutos são labels
+independentes e só recebem `lv_label_set_text()` quando mudam; o `:` é um
+widget separado, ocultado/mostrado a cada 500 ms. Toda operação LVGL ocorre sob
+`lvgl_port_lock()`.
 
 O próximo minuto é calculado a partir do horário civil do sistema, mas a espera
 usa tempo monotônico. Não há contador incremental nem atualização visual por
-segundo.
+segundo dos dígitos; somente o separador visual alterna a cada 500 ms.
 
 ## 10. Configuração e falhas
 

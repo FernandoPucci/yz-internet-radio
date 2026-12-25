@@ -81,6 +81,13 @@ valores em uma única linha compacta:
 - placeholders para temperatura e pressão quando não há leitura válida;
 - estado de Wi-Fi separado, sem usar o valor do sensor para inferi-lo.
 
+O escopo visual desta entrega foi deliberadamente concentrado no BMP280:
+temperatura e pressão são os únicos indicadores ambientais promovidos ao header
+e ao standby. O ícone de Wi-Fi e outros indicadores de produto, como bateria,
+ainda não foram incluídos; a conectividade permanece representada pelos
+serviços e pela tela de diagnóstico. Isso não altera o contrato do WiFiService
+nem transforma o BMP280 em fonte de estado de rede.
+
 ## 5. Critérios de validação
 
 ### Gate 1 — identificação isolada

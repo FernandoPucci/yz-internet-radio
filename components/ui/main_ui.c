@@ -19,10 +19,13 @@ static const char *TAG = "main_ui";
 #define MAIN_UI_DIAGNOSTIC_TASK_STACK_SIZE 6144U
 #define MAIN_UI_DIAGNOSTIC_UPDATE_PERIOD_MS 100U
 #define MAIN_UI_BITRATE_UPDATE_PERIOD_MS 1000U
+#define MAIN_UI_CLOCK_COLON_BLINK_PERIOD_MS 500U
 #define MAIN_UI_SCREEN_FADE_DURATION_MS 600U
 
 static lv_display_t *s_display;
 static lv_obj_t *s_clock;
+static lv_obj_t *s_clock_colon;
+static lv_obj_t *s_clock_minutes;
 static lv_obj_t *s_environment_temperature;
 static lv_obj_t *s_environment_pressure;
 static lv_obj_t *s_diagnostic_data;
@@ -52,6 +55,8 @@ static char s_clock_text[UI_CLOCK_TEXT_MAX_LEN + 1U];
 static bool s_clock_initialized;
 static uint32_t s_clock_generation;
 static int64_t s_clock_next_minute_monotonic_us;
+static bool s_clock_colon_visible = true;
+static int64_t s_clock_next_colon_blink_monotonic_us;
 static char s_environment_temperature_text[16];
 static char s_environment_pressure_text[16];
 static bool s_environment_header_initialized;
@@ -85,6 +90,9 @@ static lv_obj_t *s_shutdown_standby_view;
 static lv_obj_t *s_shutdown_title;
 static lv_obj_t *s_signal_bars[9];
 static lv_obj_t *s_standby_clock;
+static lv_obj_t *s_standby_clock_hours;
+static lv_obj_t *s_standby_clock_colon;
+static lv_obj_t *s_standby_clock_minutes;
 static lv_obj_t *s_standby_date;
 static lv_obj_t *s_standby_year;
 static lv_obj_t *s_standby_temperature;
@@ -178,6 +186,54 @@ static const lv_font_t *select_standby_clock_font(void)
     return &yz_font_liberation_sans_bold_64;
 }
 
+static void update_split_clock_labels(
+    lv_obj_t *hours_label,
+    lv_obj_t *minutes_label,
+    const char *clock_text,
+    size_t minutes_offset)
+{
+    if (hours_label == NULL ||
+        minutes_label == NULL ||
+        clock_text == NULL) {
+        return;
+    }
+
+    char hours_text[3] = "--";
+    char minutes_text[3] = "--";
+    const size_t text_length = strlen(clock_text);
+    if (text_length >= 2U) {
+        hours_text[0] = clock_text[0];
+        hours_text[1] = clock_text[1];
+    }
+    if (text_length >= minutes_offset + 2U) {
+        minutes_text[0] = clock_text[minutes_offset];
+        minutes_text[1] = clock_text[minutes_offset + 1U];
+    }
+
+    if (strcmp(lv_label_get_text(hours_label), hours_text) != 0) {
+        lv_label_set_text(hours_label, hours_text);
+    }
+    if (strcmp(lv_label_get_text(minutes_label), minutes_text) != 0) {
+        lv_label_set_text(minutes_label, minutes_text);
+    }
+}
+
+static void set_clock_colon_visibility(
+    lv_obj_t *colon_label,
+    bool visible)
+{
+    if (colon_label == NULL) {
+        return;
+    }
+
+    const bool hidden = lv_obj_is_hidden(colon_label);
+    if (visible && hidden) {
+        lv_obj_set_hidden(colon_label, false);
+    } else if (!visible && !hidden) {
+        lv_obj_set_hidden(colon_label, true);
+    }
+}
+
 static void standby_screen_loaded_cb(lv_event_t *event)
 {
     (void)event;
@@ -225,13 +281,85 @@ static void set_mode_visibility(main_ui_mode_t mode)
 static void configure_standby_layout(void)
 {
     const lv_font_t *clock_font = select_standby_clock_font();
-    lv_obj_set_style_text_font(
-        s_standby_clock,
-        clock_font,
-        LV_PART_MAIN);
+    const int32_t clock_width = font_text_width(clock_font, "00 : 00");
+    const int32_t clock_start_x = (304 - clock_width) / 2;
+    const int32_t colon_x =
+        clock_start_x + font_text_width(clock_font, "00 ");
+    const int32_t minutes_x =
+        clock_start_x + font_text_width(clock_font, "00 : ");
+
     lv_obj_set_width(s_standby_clock, 304);
     lv_obj_set_height(s_standby_clock, clock_font->line_height + 8);
     lv_obj_align(s_standby_clock, LV_ALIGN_TOP_MID, 0, 16);
+    lv_obj_set_style_text_font(
+        s_standby_clock_hours,
+        clock_font,
+        LV_PART_MAIN);
+    lv_obj_set_style_text_font(
+        s_standby_clock_colon,
+        clock_font,
+        LV_PART_MAIN);
+    lv_obj_set_style_text_font(
+        s_standby_clock_minutes,
+        clock_font,
+        LV_PART_MAIN);
+    set_label_style(
+        s_standby_clock_hours,
+        clock_font,
+        lv_color_hex(0xFFFFFF));
+    set_label_style(
+        s_standby_clock_colon,
+        clock_font,
+        lv_color_hex(0xFFFFFF));
+    set_label_style(
+        s_standby_clock_minutes,
+        clock_font,
+        lv_color_hex(0xFFFFFF));
+    lv_obj_set_style_text_align(
+        s_standby_clock_hours,
+        LV_TEXT_ALIGN_LEFT,
+        LV_PART_MAIN);
+    lv_obj_set_style_text_align(
+        s_standby_clock_colon,
+        LV_TEXT_ALIGN_LEFT,
+        LV_PART_MAIN);
+    lv_obj_set_style_text_align(
+        s_standby_clock_minutes,
+        LV_TEXT_ALIGN_LEFT,
+        LV_PART_MAIN);
+    lv_obj_set_width(
+        s_standby_clock_hours,
+        font_text_width(clock_font, "00"));
+    lv_obj_set_width(
+        s_standby_clock_colon,
+        font_text_width(clock_font, ":"));
+    lv_obj_set_width(
+        s_standby_clock_minutes,
+        font_text_width(clock_font, "00"));
+    lv_obj_set_height(
+        s_standby_clock_hours,
+        clock_font->line_height);
+    lv_obj_set_height(
+        s_standby_clock_colon,
+        clock_font->line_height);
+    lv_obj_set_height(
+        s_standby_clock_minutes,
+        clock_font->line_height);
+    lv_obj_align(
+        s_standby_clock_hours,
+        LV_ALIGN_LEFT_MID,
+        clock_start_x,
+        0);
+    lv_obj_align(
+        s_standby_clock_colon,
+        LV_ALIGN_LEFT_MID,
+        colon_x,
+        0);
+    lv_obj_align(
+        s_standby_clock_minutes,
+        LV_ALIGN_LEFT_MID,
+        minutes_x,
+        0);
 
     set_label_style(
         s_standby_date,
@@ -339,22 +467,52 @@ static void update_shutdown_visual(int64_t now_us)
 }
 
 static void update_standby_clock(
-    const main_ui_clock_snapshot_t *snapshot)
+    const main_ui_clock_snapshot_t *snapshot,
+    bool colon_visible)
 {
     if (snapshot == NULL ||
         s_shutdown_standby_view == NULL) {
         return;
     }
 
-    lv_label_set_text(
-        s_standby_clock,
-        snapshot->valid ? snapshot->standby_text : "-- : --");
+    update_split_clock_labels(
+        s_standby_clock_hours,
+        s_standby_clock_minutes,
+        snapshot->valid ? snapshot->standby_text : "-- : --",
+        5U);
+    set_clock_colon_visibility(
+        s_standby_clock_colon,
+        colon_visible);
     lv_label_set_text(
         s_standby_date,
         snapshot->valid ? snapshot->date_text : "DATA INDISPONÍVEL");
     lv_label_set_text(
         s_standby_year,
         snapshot->valid ? snapshot->year_text : "AGUARDANDO SNTP");
+}
+
+static bool update_clock_colon_blink(int64_t now_us)
+{
+    if (s_clock_next_colon_blink_monotonic_us == 0) {
+        s_clock_next_colon_blink_monotonic_us =
+            now_us + ((int64_t)MAIN_UI_CLOCK_COLON_BLINK_PERIOD_MS * 1000);
+        return false;
+    }
+
+    if (now_us >= s_clock_next_colon_blink_monotonic_us) {
+        s_clock_colon_visible = !s_clock_colon_visible;
+        s_clock_next_colon_blink_monotonic_us =
+            now_us + ((int64_t)MAIN_UI_CLOCK_COLON_BLINK_PERIOD_MS * 1000);
+        return true;
+    }
+    return false;
+}
+
+static void reset_clock_colon_blink(int64_t now_us)
+{
+    s_clock_colon_visible = true;
+    s_clock_next_colon_blink_monotonic_us =
+        now_us + ((int64_t)MAIN_UI_CLOCK_COLON_BLINK_PERIOD_MS * 1000);
 }
 
 static uint32_t decode_utf8_character(
@@ -1231,18 +1389,56 @@ static esp_err_t create_main_screen(void)
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, LV_PART_MAIN);
 
     s_clock = lv_label_create(screen);
-    lv_label_set_text(s_clock, "--:--");
+    s_clock_colon = lv_label_create(screen);
+    s_clock_minutes = lv_label_create(screen);
+    lv_label_set_text(s_clock, "--");
+    lv_label_set_text(s_clock_colon, ":");
+    lv_label_set_text(s_clock_minutes, "--");
     set_label_style(
         s_clock,
         &yz_font_dejavu_sans_bold_11,
         lv_color_hex(0xFFFFFF));
+    set_label_style(
+        s_clock_colon,
+        &yz_font_dejavu_sans_bold_11,
+        lv_color_hex(0xFFFFFF));
+    set_label_style(
+        s_clock_minutes,
+        &yz_font_dejavu_sans_bold_11,
+        lv_color_hex(0xFFFFFF));
     lv_label_set_long_mode(s_clock, LV_LABEL_LONG_MODE_CLIP);
+    lv_label_set_long_mode(s_clock_colon, LV_LABEL_LONG_MODE_CLIP);
+    lv_label_set_long_mode(s_clock_minutes, LV_LABEL_LONG_MODE_CLIP);
     lv_obj_set_width(s_clock, 43);
+    lv_obj_set_width(
+        s_clock_colon,
+        font_text_width(&yz_font_dejavu_sans_bold_11, ":"));
+    lv_obj_set_width(
+        s_clock_minutes,
+        font_text_width(&yz_font_dejavu_sans_bold_11, "00"));
     lv_obj_set_style_text_align(
         s_clock,
         LV_TEXT_ALIGN_LEFT,
         LV_PART_MAIN);
+    lv_obj_set_style_text_align(
+        s_clock_colon,
+        LV_TEXT_ALIGN_LEFT,
+        LV_PART_MAIN);
+    lv_obj_set_style_text_align(
+        s_clock_minutes,
+        LV_TEXT_ALIGN_LEFT,
+        LV_PART_MAIN);
     lv_obj_align(s_clock, LV_ALIGN_TOP_LEFT, 2, 5);
+    lv_obj_align(
+        s_clock_colon,
+        LV_ALIGN_TOP_LEFT,
+        2 + font_text_width(&yz_font_dejavu_sans_bold_11, "00"),
+        5);
+    lv_obj_align(
+        s_clock_minutes,
+        LV_ALIGN_TOP_LEFT,
+        2 + font_text_width(&yz_font_dejavu_sans_bold_11, "00:"),
+        5);
 
     lv_obj_t *header = lv_label_create(screen);
     lv_label_set_text(header, "YZ INTERNET RADIO");
@@ -1485,11 +1681,12 @@ static esp_err_t create_main_screen(void)
             LV_PART_MAIN);
     }
 
-    s_standby_clock = lv_label_create(s_shutdown_standby_view);
-    set_label_style(
-        s_standby_clock,
-        &yz_font_liberation_sans_bold_72,
-        lv_color_hex(0xFFFFFF));
+    s_standby_clock = lv_obj_create(s_shutdown_standby_view);
+    lv_obj_remove_style_all(s_standby_clock);
+    lv_obj_set_scrollable(s_standby_clock, false);
+    s_standby_clock_hours = lv_label_create(s_standby_clock);
+    s_standby_clock_colon = lv_label_create(s_standby_clock);
+    s_standby_clock_minutes = lv_label_create(s_standby_clock);
     s_standby_date = lv_label_create(s_shutdown_standby_view);
     s_standby_year = lv_label_create(s_shutdown_standby_view);
     create_temperature_icon(s_shutdown_standby_view, 35, 198, 24, 28);
@@ -1497,7 +1694,9 @@ static esp_err_t create_main_screen(void)
     s_standby_pressure = lv_label_create(s_shutdown_standby_view);
     create_pressure_icon(s_shutdown_standby_view, 165, 198, 28);
     configure_standby_layout();
-    lv_label_set_text(s_standby_clock, "-- : --");
+    lv_label_set_text(s_standby_clock_hours, "--");
+    lv_label_set_text(s_standby_clock_colon, ":");
+    lv_label_set_text(s_standby_clock_minutes, "--");
     lv_label_set_text(s_standby_date, "DATA INDISPONÍVEL");
     lv_label_set_text(s_standby_year, "AGUARDANDO SNTP");
     lv_label_set_text(s_standby_temperature, "--,-C");
@@ -1517,6 +1716,8 @@ static void diagnostic_task(void *context)
         ui_diagnostic_state_t state;
         const int64_t now_us = esp_timer_get_time();
         const bool refresh_bitrate = now_us >= next_bitrate_refresh_us;
+        const bool colon_visibility_changed =
+            update_clock_colon_blink(now_us);
         main_ui_mode_t requested_mode;
         if (s_mode_queue != NULL &&
             xQueueReceive(s_mode_queue, &requested_mode, 0) == pdPASS) {
@@ -1526,6 +1727,13 @@ static void diagnostic_task(void *context)
                 s_shutdown_animation_notified = false;
             }
             s_mode = requested_mode;
+            if (s_mode == MAIN_UI_MODE_NORMAL ||
+                s_mode == MAIN_UI_MODE_STANDBY) {
+                reset_clock_colon_blink(now_us);
+                if (s_mode == MAIN_UI_MODE_NORMAL) {
+                    s_clock_initialized = false;
+                }
+            }
             if (s_mode == MAIN_UI_MODE_STANDBY) {
                 s_standby_presented_notified = false;
             }
@@ -1551,11 +1759,13 @@ static void diagnostic_task(void *context)
             .year_text = "AGUARDANDO SNTP",
         };
         bool refresh_clock = false;
+        bool clock_snapshot_available = false;
         if (s_clock_provider != NULL) {
             if (s_clock_provider(
                     false,
                     &clock_snapshot,
                     s_clock_context) == ESP_OK) {
+                clock_snapshot_available = true;
                 refresh_clock =
                     !s_clock_initialized ||
                     clock_snapshot.generation != s_clock_generation ||
@@ -1574,28 +1784,45 @@ static void diagnostic_task(void *context)
                 s_diagnostic_provider_context) == ESP_OK) {
             ui_command_t command = UI_COMMAND_NONE;
             if (lvgl_port_lock(100)) {
-                if (refresh_clock &&
+                if (clock_snapshot_available &&
                     s_clock != NULL &&
                     s_mode == MAIN_UI_MODE_NORMAL) {
-                    if (!s_clock_initialized ||
-                        strcmp(s_clock_text, clock_snapshot.text) != 0) {
-                        snprintf(
-                            s_clock_text,
-                            sizeof(s_clock_text),
-                            "%s",
-                            clock_snapshot.text);
-                        lv_label_set_text(s_clock, s_clock_text);
+                    if (refresh_clock) {
+                        const char *normal_clock_text =
+                            clock_snapshot.valid
+                                ? clock_snapshot.text
+                                : "--:--";
+                        if (!s_clock_initialized ||
+                            strcmp(s_clock_text, normal_clock_text) != 0) {
+                            snprintf(
+                                s_clock_text,
+                                sizeof(s_clock_text),
+                                "%s",
+                                normal_clock_text);
+                            update_split_clock_labels(
+                                s_clock,
+                                s_clock_minutes,
+                                s_clock_text,
+                                3U);
+                        }
+                        s_clock_initialized = true;
+                        s_clock_generation = clock_snapshot.generation;
+                        s_clock_next_minute_monotonic_us =
+                            clock_snapshot.next_minute_monotonic_us;
                     }
-                    s_clock_initialized = true;
-                    s_clock_generation = clock_snapshot.generation;
-                    s_clock_next_minute_monotonic_us =
-                        clock_snapshot.next_minute_monotonic_us;
+                    if (refresh_clock || colon_visibility_changed) {
+                        set_clock_colon_visibility(
+                            s_clock_colon,
+                            s_clock_colon_visible);
+                    }
                 }
                 if (s_mode == MAIN_UI_MODE_SHUTDOWN_ANIMATION ||
                     s_mode == MAIN_UI_MODE_SHUTDOWN_ERROR) {
                     update_shutdown_visual(now_us);
                 } else if (s_mode == MAIN_UI_MODE_STANDBY) {
-                    update_standby_clock(&clock_snapshot);
+                    update_standby_clock(
+                        &clock_snapshot,
+                        s_clock_colon_visible);
                     update_standby_environment(&state.environmental);
                 } else {
                     update_environmental_header(&state.environmental);
@@ -1728,6 +1955,7 @@ esp_err_t main_ui_start_with_provider_and_command_and_clock(
         s_clock_initialized = false;
         s_clock_generation = 0;
         s_clock_next_minute_monotonic_us = 0;
+        reset_clock_colon_blink(esp_timer_get_time());
         if (provider != NULL &&
             xTaskCreate(
                 diagnostic_task,

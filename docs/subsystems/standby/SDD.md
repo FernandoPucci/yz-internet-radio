@@ -97,6 +97,8 @@ usa o timezone já configurado e não cria data fictícia.
 
 - Tela normal: `HH:MM`
 - Tela standby: `HH : MM`
+- Os dois-pontos (`:`) dos dois relógios alternam visibilidade a cada 500 ms,
+  usando o mesmo estado de fase e sem criar task adicional.
 - Horário inválido: `-- : --`, `DATA INDISPONÍVEL`,
   `AGUARDANDO SNTP`
 - A parte inferior do standby apresenta um termômetro colorido com
