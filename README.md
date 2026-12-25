@@ -144,6 +144,8 @@ O inventário, os procedimentos e os links para cada aplicação de teste estão
 - **Display/UI:** [SDD Display](docs/subsystems/display/SDD.md) — TFT ILI9341, SPI, Boot Splash e LVGL; validado isoladamente.
 - **Encoder:** [SDD Encoder](docs/subsystems/encoder/SDD.md) — primeiro HW-040, quadratura, detents, botão e eventos; validado isoladamente.
 - **Wi-Fi:** WiFiService — conexão, reconexão e abstração de conectividade; pendente de validação.
+- **Horário:** [TimeService](docs/subsystems/time/SDD.md) — horário local,
+  timezone e sincronização SNTP; validação física pendente.
 - **Áudio:** AudioEngine, StreamTransport, AudioDecoder e AudioOutput/I²S;
   pipeline de streaming implementado, caminho I²S/PCM5102A validado na
   montagem documentada e reprodução do stream de referência confirmada pelo
@@ -153,6 +155,19 @@ O inventário, os procedimentos e os links para cada aplicação de teste estão
 - **BME280:** driver e SensorManager para temperatura, umidade e pressão; interface/pinagem e validação pendentes.
 - **ConfigManager:** Issue #2 validada em hardware, com persistência NVS dedicada, snapshots versionados, recuperação após reabertura, oito perfis e teste de capacidade; proteção criptográfica de produção pendente.
 - **StationManager e WebAdmin:** serviços futuros que seguem as mesmas fronteiras e não acessam diretamente a UI.
+
+### TimeService e relógio
+
+O relógio do header é fornecido pelo
+[TimeService](docs/subsystems/time/SDD.md). A fonte é o relógio do sistema
+sincronizado por SNTP; antes da primeira sincronização a UI exibe `--:--`.
+O timezone lógico inicial é `America/Sao_Paulo`, representado por `BRT3`
+(UTC−3 fixo). A lista de servidores e o lifecycle SNTP estão documentados no
+SDD específico.
+
+`CONFIG_LWIP_SNTP_MAX_SERVERS=4` define apenas a capacidade compilada. A
+configuração efetiva deverá ser persistida e alterável pelo futuro WebAdmin,
+sem novo build ou `menuconfig`.
 
 ### Plataforma de firmware
 

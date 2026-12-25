@@ -17,6 +17,7 @@
 #include "main_ui.h"
 #include "nvs_flash.h"
 #include "sdkconfig.h"
+#include "time_service/time_service.h"
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -31,6 +32,7 @@ typedef struct {
     application_controller_t *application;
     input_service_t *input;
     wifi_service_t *wifi;
+    time_service_t *time;
     audio_engine_t *audio_engine;
     audio_output_i2s_t *audio_output;
     bool display_initialized;
@@ -236,9 +238,21 @@ static void wifi_event_sink(
     const wifi_service_event_t *event,
     void *context)
 {
-    (void)context;
     if (event == NULL) {
         return;
+    }
+    firmware_context_t *firmware = (firmware_context_t *)context;
+    if (firmware != NULL && firmware->time != NULL) {
+        if (event->status.ipv4_ready) {
+            (void)time_service_notify_network_event(
+                firmware->time,
+                TIME_SERVICE_NETWORK_EVENT_IPV4_ACQUIRED);
+        } else if (event->type == WIFI_SERVICE_EVENT_IP_LOST ||
+                   event->type == WIFI_SERVICE_EVENT_DISCONNECTED) {
+            (void)time_service_notify_network_event(
+                firmware->time,
+                TIME_SERVICE_NETWORK_EVENT_IPV4_LOST);
+        }
     }
     ESP_LOGI(
         "wifi_service",
@@ -696,6 +710,55 @@ static esp_err_t ui_diagnostic_provider(
     return ESP_OK;
 }
 
+static esp_err_t ui_clock_provider(
+    bool refresh,
+    main_ui_clock_snapshot_t *ui_snapshot,
+    void *context)
+{
+    firmware_context_t *firmware = (firmware_context_t *)context;
+    if (firmware == NULL || firmware->time == NULL ||
+        ui_snapshot == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    time_service_status_t status;
+    esp_err_t err = time_service_get_status(
+        firmware->time,
+        &status);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    memset(ui_snapshot, 0, sizeof(*ui_snapshot));
+    ui_snapshot->valid = status.has_valid_time;
+    ui_snapshot->generation = status.generation;
+    snprintf(
+        ui_snapshot->text,
+        sizeof(ui_snapshot->text),
+        "--:--");
+    if (!refresh) {
+        return ESP_OK;
+    }
+
+    time_service_clock_snapshot_t snapshot;
+    err = time_service_get_clock_snapshot(
+        firmware->time,
+        &snapshot);
+    if (err != ESP_OK) {
+        return err;
+    }
+    ui_snapshot->valid = snapshot.valid;
+    ui_snapshot->generation = snapshot.generation;
+    ui_snapshot->next_minute_monotonic_us =
+        snapshot.next_minute_monotonic_us;
+    snprintf(
+        ui_snapshot->text,
+        sizeof(ui_snapshot->text),
+        "%s",
+        snapshot.text);
+    return ESP_OK;
+}
+
 static esp_err_t transition_to_main_ui(void *context)
 {
     firmware_context_t *firmware = (firmware_context_t *)context;
@@ -708,11 +771,13 @@ static esp_err_t transition_to_main_ui(void *context)
     }
 
     firmware->ui_transition_attempted = true;
-    esp_err_t err = main_ui_start_with_provider_and_command(
+    esp_err_t err = main_ui_start_with_provider_and_command_and_clock(
         &firmware->display,
         ui_diagnostic_provider,
         firmware,
         ui_command_sink,
+        firmware,
+        ui_clock_provider,
         firmware);
     if (err != ESP_OK) {
         ESP_LOGE(
@@ -737,6 +802,13 @@ static esp_err_t stop_application_stack(firmware_context_t *firmware)
         firmware->audio_engine = NULL;
     }
     cleanup_wifi_service(firmware);
+    if (firmware->time != NULL) {
+        esp_err_t err = time_service_destroy(firmware->time);
+        if (err != ESP_OK) {
+            return err;
+        }
+        firmware->time = NULL;
+    }
     if (firmware->input != NULL) {
         esp_err_t err = input_service_destroy(firmware->input);
         if (err != ESP_OK) {
@@ -766,6 +838,34 @@ static esp_err_t stop_application_stack(firmware_context_t *firmware)
         firmware->application = NULL;
     }
 
+    return ESP_OK;
+}
+
+static esp_err_t start_time_service(firmware_context_t *firmware)
+{
+    time_service_config_t config;
+    time_service_config_default(&config);
+    esp_err_t err = time_service_create(
+        &firmware->time,
+        &config);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = time_service_initialize(firmware->time);
+    if (err != ESP_OK) {
+        (void)time_service_destroy(firmware->time);
+        firmware->time = NULL;
+        return err;
+    }
+    err = time_service_start(firmware->time);
+    if (err != ESP_OK) {
+        (void)time_service_destroy(firmware->time);
+        firmware->time = NULL;
+        return err;
+    }
+    ESP_LOGI(
+        TAG,
+        "TimeService ready; waiting for IPv4/NTP synchronization");
     return ESP_OK;
 }
 
@@ -951,6 +1051,14 @@ void app_main(void)
         ESP_LOGW(
             TAG,
             "config manager unavailable; continuing without persistence: %s",
+            esp_err_to_name(err));
+    }
+
+    err = start_time_service(&s_context);
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "TimeService unavailable; clock will remain --:--: %s",
             esp_err_to_name(err));
     }
 

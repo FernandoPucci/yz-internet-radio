@@ -9,6 +9,7 @@
 
 #define UI_WIFI_SSID_MAX_LEN 32U
 #define UI_AUDIO_METADATA_MAX_LEN 256U
+#define UI_CLOCK_TEXT_MAX_LEN 5U
 
 typedef enum {
     UI_LAST_INPUT_EVENT_NONE = 0,
@@ -131,6 +132,16 @@ typedef esp_err_t (*main_ui_diagnostic_provider_t)(
 typedef esp_err_t (*main_ui_command_sink_t)(
     ui_command_t command,
     void *context);
+typedef struct {
+    bool valid;
+    char text[UI_CLOCK_TEXT_MAX_LEN + 1U];
+    uint32_t generation;
+    int64_t next_minute_monotonic_us;
+} main_ui_clock_snapshot_t;
+typedef esp_err_t (*main_ui_clock_provider_t)(
+    bool refresh,
+    main_ui_clock_snapshot_t *snapshot,
+    void *context);
 
 esp_err_t main_ui_start(void *context);
 esp_err_t main_ui_start_with_provider(
@@ -143,3 +154,11 @@ esp_err_t main_ui_start_with_provider_and_command(
     void *provider_context,
     main_ui_command_sink_t command_sink,
     void *command_context);
+esp_err_t main_ui_start_with_provider_and_command_and_clock(
+    void *context,
+    main_ui_diagnostic_provider_t provider,
+    void *provider_context,
+    main_ui_command_sink_t command_sink,
+    void *command_context,
+    main_ui_clock_provider_t clock_provider,
+    void *clock_context);
