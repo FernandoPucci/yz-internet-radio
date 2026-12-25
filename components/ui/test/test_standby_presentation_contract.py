@@ -39,6 +39,7 @@ def test_clock_spacing_is_specific_to_each_screen():
     assert '"%02d:%02d"' in APP_SOURCE
     assert '"%02d : %02d"' in APP_SOURCE
     assert "standby_text" in UI_HEADER
+    assert "if (snapshot.valid) {" in APP_SOURCE
 
 
 def test_audio_cleanup_is_not_run_in_the_coordinator_task():
