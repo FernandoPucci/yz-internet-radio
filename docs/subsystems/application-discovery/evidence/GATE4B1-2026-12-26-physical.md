@@ -35,6 +35,31 @@ O AudioOutput foi então antecipado para reservar e inicializar seus recursos
 DMA antes da abertura do decoder AAC. A imagem corrigida foi recompilada e
 gravada; ainda falta repetir playback AAC/HE-AAC após essa última correção.
 
+## Repetição após a correção DMA
+
+Em nova tentativa física, a memória permaneceu saudável:
+
+```text
+before_http_client_init: dma_free=43075 dma_largest=31744
+after_http_client_init:  dma_free=36687 dma_largest=31744
+after_http_client_cleanup: dma_free=42763 dma_largest=31744
+standby_after_cleanup:   dma_free=62535 dma_largest=31744
+```
+
+O fluxo falhou antes de abrir o decoder/I²S, com:
+
+```text
+esp-tls: Failed to open new connection in specified timeout
+HTTP_CLIENT: Connection failed, sock < 0
+result=ESP_ERR_HTTP_CONNECT(28674)
+```
+
+Não houve `INTERNAL|DMA`; os recursos foram recuperados após a falha.
+No host, a mesma URL respondeu `HTTP/1.1 200 OK` por HTTP e HTTPS com
+`Content-Type: audio/aacp`. Assim, permanece uma limitação de
+interoperabilidade/conectividade entre o ESP-TLS/servidor, ainda não
+caracterizada como defeito do pipeline de áudio.
+
 ## Limitações desta sessão
 
 Não foi possível acionar deterministicamente o encoder/display para iniciar
