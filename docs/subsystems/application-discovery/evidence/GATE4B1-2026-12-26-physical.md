@@ -69,9 +69,10 @@ Certificate matched but signature verification failed
 mbedtls_ssl_handshake returned -0x3000
 ```
 
-O endpoint entrega uma cadeia Sectigo R46 cross-signed. A tentativa com a
-raiz R46 isolada não fechou a cadeia (`tls_flags=0x8`); o transporte passou a
-usar a raiz USERTrust RSA embarcada, que assina a variante R46 enviada pelo
+O endpoint entrega uma cadeia Sectigo R46 cross-signed. As tentativas com as
+raízes R46 e USERTrust isoladas não fecharam a cadeia (`tls_flags=0x8`); o
+transporte passou a usar a CA intermediária Sectigo Public Server
+Authentication CA DV R36 embarcada, que assina diretamente o certificado do
 servidor, especificamente para `brasilstream.com.br`. A validação HTTPS não
 é desabilitada. Esta imagem ainda precisa ser compilada e confirmada na placa.
 

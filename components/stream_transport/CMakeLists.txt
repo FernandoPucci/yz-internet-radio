@@ -5,7 +5,7 @@ idf_component_register(
         "src/stream_transport_icy.c"
     INCLUDE_DIRS "include"
     EMBED_TXTFILES
-        "certs/usertrust_rsa_certification_authority.pem"
+        "certs/sectigo_public_server_authentication_ca_dv_r36.pem"
     REQUIRES
         esp_common
         esp_http_client
