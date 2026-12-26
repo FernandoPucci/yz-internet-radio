@@ -602,16 +602,46 @@ esp_err_t audio_output_i2s_create(
         TAG,
         "invalid I2S configuration");
 
+    const size_t pcm_buffer_bytes =
+        config->dma_frame_num * 2U * sizeof(int32_t);
+    ESP_LOGI(
+        TAG,
+        "PCM DMA allocation: requested=%zu free=%zu largest=%zu",
+        pcm_buffer_bytes,
+        heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA),
+        heap_caps_get_largest_free_block(
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+    /*
+     * This must be the first session allocation. The internal heap is also
+     * used by mutexes, stream-buffer control blocks and the I2S driver. If
+     * those objects are allocated first, they can fragment the last
+     * DMA-capable block even when the aggregate free heap is sufficient.
+     */
+    int32_t *pcm_buffer = heap_caps_malloc(
+        pcm_buffer_bytes,
+        MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    if (pcm_buffer == NULL) {
+        ESP_LOGE(
+            TAG,
+            "create allocation failed: PCM work buffer requested=%zu bytes "
+            "caps=INTERNAL|DMA",
+            pcm_buffer_bytes);
+        return ESP_ERR_NO_MEM;
+    }
+
     audio_output_i2s_t *created = calloc(1, sizeof(*created));
     if (created == NULL) {
         ESP_LOGE(
             TAG,
             "create allocation failed: output structure requested=%zu bytes",
             sizeof(*created));
+        heap_caps_free(pcm_buffer);
         return ESP_ERR_NO_MEM;
     }
 
     created->config = *config;
+    created->pcm_buffer = pcm_buffer;
+    created->pcm_buffer_bytes = pcm_buffer_bytes;
     created->pcm_format = (audio_output_i2s_pcm_format_config_t) {
         .sample_rate_hz = config->sample_rate_hz,
         .channels = 2U,
@@ -663,18 +693,6 @@ esp_err_t audio_output_i2s_create(
             }
         }
     }
-    created->pcm_buffer_bytes =
-        config->dma_frame_num * 2U * sizeof(created->pcm_buffer[0]);
-    ESP_LOGI(
-        TAG,
-        "PCM DMA allocation: requested=%zu free=%zu largest=%zu",
-        created->pcm_buffer_bytes,
-        heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA),
-        heap_caps_get_largest_free_block(
-            MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
-    created->pcm_buffer = heap_caps_malloc(
-        created->pcm_buffer_bytes,
-        MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
     const bool state_mutex_failed = created->state_mutex == NULL;
     const bool stopped_failed = created->stopped == NULL;
     const bool pcm_buffer_failed = created->pcm_buffer == NULL;

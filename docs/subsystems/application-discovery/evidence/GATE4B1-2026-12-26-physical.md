@@ -49,6 +49,11 @@ O AudioEngine foi ajustado novamente para criar e inicializar o AudioOutput
 antes de qualquer alocação do `encoded_stream`. A imagem dessa alteração foi
 compilada; ainda falta gravá-la e repetir o playback físico.
 
+Como a criação do AudioOutput ainda fazia mutexes e stream control antes do
+buffer PCM, o componente `audio_output_i2s` foi ajustado para alocar o buffer
+`INTERNAL|DMA` como sua primeira alocação. A nova imagem também foi compilada;
+ela ainda precisa ser gravada para confirmar o resultado na placa.
+
 ## Repetição após a correção DMA
 
 Em nova tentativa física, a memória permaneceu saudável:
