@@ -261,8 +261,8 @@ do heap interno com capacidade DMA depois da abertura do decoder AAC.
 O caminho normal mantém o buffer PCM em `INTERNAL|DMA` e não move DMA para
 PSRAM. `AudioEngine` agora cria e inicializa o AudioOutput antes de alocar o
 controle interno do encoded stream, abrir o decoder AAC ou criar os demais
-buffers. Dentro do `AudioOutputI2S`, o próprio buffer PCM de 64 frames
-(512 bytes stereo S32) é a primeira alocação da sessão, antes de mutexes,
+buffers. Dentro do `AudioOutputI2S`, o próprio buffer PCM normal de 32 frames
+(256 bytes stereo S32) é a primeira alocação da sessão, antes de mutexes,
 stream control e estruturas do driver. Assim, o buffer e depois os descritores
 I²S são reservados sem depender da fragmentação posterior. O componente
 registra pedido, heap DMA livre e maior bloco antes da alocação. O diagnóstico

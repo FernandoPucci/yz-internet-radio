@@ -1078,11 +1078,13 @@ void audio_engine_config_default(audio_engine_config_t *config)
      * The normal streaming path also keeps TLS, decoder and stream state
      * alive when I2S is initialized. The normal path reserves the DMA-owned
      * PCM work buffer before the decoder is opened; this avoids depending on
-     * the post-decoder largest-block value. The audio_output_i2s component
+     * the post-decoder largest-block value. The normal path uses 32 frames
+     * (256 bytes stereo S32) to fit the smallest contiguous DMA block
+     * observed after the TLS handshake. The audio_output_i2s component
      * defaults remain unchanged for diagnostics.
      */
     config->output_config.dma_desc_num = 2U;
-    config->output_config.dma_frame_num = 64U;
+    config->output_config.dma_frame_num = 32U;
     config->output_config.external_pcm_buffer_bytes = 131072U;
 }
 

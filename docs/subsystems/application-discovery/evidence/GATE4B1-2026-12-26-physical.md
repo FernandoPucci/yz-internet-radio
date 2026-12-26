@@ -54,6 +54,12 @@ buffer PCM, o componente `audio_output_i2s` foi ajustado para alocar o buffer
 `INTERNAL|DMA` como sua primeira alocação. A nova imagem também foi compilada;
 ela ainda precisa ser gravada para confirmar o resultado na placa.
 
+Na repetição, após o handshake TLS, o maior bloco DMA observado foi de
+`416 bytes`, abaixo dos `512 bytes` solicitados pelo buffer de 64 frames.
+O caminho normal foi reduzido novamente para 32 frames (`256 bytes`), mantendo
+o buffer em `INTERNAL|DMA`; o modo diagnóstico permanece com seus parâmetros
+próprios.
+
 ## Repetição após a correção DMA
 
 Em nova tentativa física, a memória permaneceu saudável:
