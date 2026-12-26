@@ -103,6 +103,9 @@ Para hosts `*.brasilstream.com.br`, a cadeia é validada contra a CA
 intermediária Sectigo Public Server Authentication CA DV R36 embarcada, que
 assina diretamente o certificado do servidor, evitando a ambiguidade da cadeia
 cross-signed no bundle genérico.
+Como o handshake TLS também exige memória interna para o AES, o mbedTLS usa
+alocações em PSRAM (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC`); os recursos que
+precisam ser internos, como DMA do I²S, continuam com capacidades explícitas.
 A task de transporte só recebe autorização para ler depois que decoder, I²S e
 buffers foram criados. O sink continua sendo o responsável por aplicar
 backpressure no buffer encoded.

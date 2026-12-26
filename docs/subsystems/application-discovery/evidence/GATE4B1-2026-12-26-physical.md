@@ -108,3 +108,26 @@ playback AAC ou uma pesquisa HTTPS. Portanto permanecem pendentes, nesta
 evidência, reprodução da Rádio Boa Nova, pesquisa remota, pesquisa vazia,
 pesquisas sucessivas, cancelamento e recuperação de memória após pesquisa.
 Nenhuma dessas validações é declarada como aprovada por este documento.
+
+## Validação do handshake TLS e início do pipeline — firmware `6fbeed8`
+
+O erro `esp-aes: Failed to allocate memory` ocorreu porque o mbedTLS ainda
+usava apenas RAM interna (`CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC`). A configuração
+foi alterada para `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC`, mantendo a verificação
+HTTPS e a CA Sectigo intermediária. Host tests e build ESP-IDF 5.5.7 passaram,
+e a imagem foi gravada em `/dev/ttyACM0`.
+
+Após a gravação, o endpoint HTTPS abriu e o pipeline chegou ao I²S:
+
+```text
+stream_transport: after_http_client_open result=ESP_OK(0)
+audio_engine: memory stage=after_tls_handshake
+audio_i2s: PCM DMA allocation: requested=256 free=34087 largest=31744
+audio_i2s: initialized ... dma_desc=2 dma_frames=32
+audio_i2s: external PCM playback started
+```
+
+Não houve `Failed to verify peer certificate`, `esp-aes` ou falha de
+handshake nessa execução. A validação física confirma a abertura HTTPS e a
+inicialização do caminho PCM/I²S; a observação prolongada de áudio contínuo e
+as demais pesquisas da aplicação permanecem fora desta evidência.
