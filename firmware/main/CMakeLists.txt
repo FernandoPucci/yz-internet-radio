@@ -14,6 +14,7 @@ idf_component_register(
         display_platform
         encoder
         firmware_version
+        radio_browser
         stream_transport
         station_manager
         station_storage

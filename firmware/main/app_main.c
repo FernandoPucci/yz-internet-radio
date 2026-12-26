@@ -18,6 +18,7 @@
 #include "freertos/task.h"
 #include "main_ui.h"
 #include "nvs_flash.h"
+#include "radio_browser/radio_browser.h"
 #include "sdkconfig.h"
 #include "standby_controller.h"
 #include "station_manager/station_manager.h"
@@ -41,6 +42,7 @@ typedef struct {
     wifi_service_t *wifi;
     bmp280_t *bmp280;
     time_service_t *time;
+    radio_browser_t *radio_browser;
     station_manager_t *station_manager;
     station_storage_t *station_storage;
     audio_engine_t *audio_engine;
@@ -588,6 +590,32 @@ static void station_storage_boot_task(void *context)
     }
     free(snapshot);
     vTaskDelete(NULL);
+}
+
+static esp_err_t start_radio_browser(firmware_context_t *firmware)
+{
+    radio_browser_config_t config;
+    radio_browser_config_default(&config);
+    esp_err_t err = radio_browser_create(
+        &firmware->radio_browser,
+        &config);
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "Radio Browser adapter unavailable; local catalog remains usable: %s",
+            esp_err_to_name(err));
+        return ESP_OK;
+    }
+    err = radio_browser_initialize(firmware->radio_browser);
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "Radio Browser adapter initialization failed: %s",
+            esp_err_to_name(err));
+        (void)radio_browser_destroy(firmware->radio_browser);
+        firmware->radio_browser = NULL;
+    }
+    return ESP_OK;
 }
 
 static esp_err_t start_station_storage(firmware_context_t *firmware)
@@ -1267,6 +1295,13 @@ static esp_err_t stop_application_stack(firmware_context_t *firmware)
         }
         firmware->station_storage = NULL;
     }
+    if (firmware->radio_browser != NULL) {
+        esp_err_t err = radio_browser_destroy(firmware->radio_browser);
+        if (err != ESP_OK) {
+            return err;
+        }
+        firmware->radio_browser = NULL;
+    }
     if (firmware->station_manager != NULL) {
         esp_err_t err = station_manager_destroy(firmware->station_manager);
         if (err != ESP_OK) {
@@ -1575,6 +1610,14 @@ void app_main(void)
         ESP_LOGW(
             TAG,
             "StationManager unavailable; continuing without station catalog: %s",
+            esp_err_to_name(err));
+    }
+
+    err = start_radio_browser(&s_context);
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "Radio Browser adapter unavailable; continuing offline: %s",
             esp_err_to_name(err));
     }
 
