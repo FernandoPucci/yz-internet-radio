@@ -1060,6 +1060,14 @@ void audio_engine_config_default(audio_engine_config_t *config)
         AUDIO_ENGINE_DEFAULT_OPERATION_TIMEOUT_MS;
     audio_output_i2s_config_default(&config->output_config);
     config->output_config.mode = AUDIO_OUTPUT_I2S_MODE_EXTERNAL_PCM;
+    /*
+     * The normal streaming path also keeps TLS, decoder and stream state
+     * alive when I2S is initialized.  A smaller DMA ring avoids requiring a
+     * large contiguous internal-DMA block after those allocations.  The
+     * audio_output_i2s component defaults remain unchanged for diagnostics.
+     */
+    config->output_config.dma_desc_num = 2U;
+    config->output_config.dma_frame_num = 128U;
     config->output_config.external_pcm_buffer_bytes = 131072U;
 }
 
