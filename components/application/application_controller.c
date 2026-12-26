@@ -21,7 +21,6 @@
 
 static const char *TAG = "application";
 #define APPLICATION_CONTROLLER_DISCOVERY_QUEUE_LENGTH 1U
-#define APPLICATION_CONTROLLER_DISCOVERY_STOP_TIMEOUT_MS 125000U
 #define APPLICATION_CONTROLLER_DISCOVERY_HANDOFF_TIMEOUT_MS 10U
 
 typedef struct {
@@ -90,6 +89,7 @@ struct application_controller {
     application_discovery_state_t discovery_state;
     application_discovery_page_t *discovery_mailbox_page;
     discovery_completion_t discovery_mailbox_completion;
+    bool discovery_mailbox_valid;
     discovery_terminal_record_t discovery_terminal;
     uint64_t discovery_terminal_consumed_sequence;
 };
@@ -673,13 +673,10 @@ static void discovery_process_completion(
         completion->lifecycle_generation == controller->lifecycle_generation &&
         completion->request_id ==
             controller->discovery_state.discovery_request_id;
+    application_discovery_page_t *page_to_release = NULL;
 
     if (current && result == ESP_OK && completion->page != NULL) {
-        if (controller->discovery_page != NULL) {
-            discovery_release_page(
-                controller,
-                controller->discovery_page);
-        }
+        page_to_release = controller->discovery_page;
         controller->discovery_page = completion->page;
         controller->discovery_page_request_id = completion->request_id;
         ++controller->discovery_page_generation;
@@ -698,11 +695,18 @@ static void discovery_process_completion(
             completion->lifecycle_generation,
             result,
             NULL);
-        if (completion->page != NULL) {
-            discovery_release_page(controller, completion->page);
-        }
+        page_to_release = completion->page;
     }
     xSemaphoreGive(controller->discovery_mutex);
+
+    /*
+     * Page release is deliberately outside discovery_mutex. The backend owns
+     * its page implementation and release must never be forced to run while
+     * the controller lock is held.
+     */
+    if (page_to_release != NULL) {
+        discovery_release_page(controller, page_to_release);
+    }
 }
 
 static void discovery_process_deliveries(
@@ -717,14 +721,12 @@ static void discovery_process_deliveries(
     }
 
     if (xSemaphoreTake(controller->discovery_mutex, 0U) == pdTRUE) {
-        const bool mailbox_valid =
-            controller->discovery_mailbox_completion.page != NULL ||
-            controller->discovery_mailbox_completion.result != ESP_OK;
-        if (mailbox_valid) {
+        if (controller->discovery_mailbox_valid) {
             completion = controller->discovery_mailbox_completion;
             controller->discovery_mailbox_completion =
                 (discovery_completion_t){0};
             controller->discovery_mailbox_page = NULL;
+            controller->discovery_mailbox_valid = false;
             xSemaphoreGive(controller->discovery_mutex);
             discovery_process_completion(controller, &completion);
         } else {
@@ -749,10 +751,10 @@ static void discovery_publish_completion(
                    pdMS_TO_TICKS(
                        APPLICATION_CONTROLLER_DISCOVERY_HANDOFF_TIMEOUT_MS)) ==
                pdTRUE) {
-        if (controller->discovery_mailbox_completion.page == NULL &&
-            controller->discovery_mailbox_completion.result == ESP_OK) {
+        if (!controller->discovery_mailbox_valid) {
             controller->discovery_mailbox_completion = *completion;
             controller->discovery_mailbox_page = completion->page;
+            controller->discovery_mailbox_valid = true;
             published = true;
         }
         xSemaphoreGive(controller->discovery_mutex);
@@ -841,9 +843,11 @@ static void discovery_worker(void *context)
         application_discovery_page_t *page = NULL;
         const uint64_t deadline_us =
             controller_monotonic_time_us() +
-            120000000ULL;
+            (uint64_t)controller->config.discovery_operation_timeout_ms *
+                1000ULL;
         esp_err_t result = controller->config.discovery_backend.search(
             &query,
+            request_id,
             deadline_us,
             &page,
             controller->config.discovery_backend.context);
@@ -888,8 +892,11 @@ static void discovery_worker(void *context)
         controller->discovery_pending_valid = false;
         xSemaphoreGive(controller->discovery_mutex);
     }
-    controller->discovery_task = NULL;
-    controller->discovery_task_started = false;
+    /*
+     * discovery_stopped is the completion barrier. No controller field is
+     * touched after this signal: stop() owns clearing the task state and may
+     * only destroy the controller after consuming it.
+     */
     xSemaphoreGive(controller->discovery_stopped);
     vTaskDelete(NULL);
 }
@@ -944,6 +951,10 @@ void application_controller_config_default(
             APPLICATION_CONTROLLER_DEFAULT_TASK_STACK_SIZE,
         .task_priority =
             APPLICATION_CONTROLLER_DEFAULT_TASK_PRIORITY,
+        .discovery_operation_timeout_ms =
+            APPLICATION_CONTROLLER_DEFAULT_DISCOVERY_OPERATION_TIMEOUT_MS,
+        .discovery_stop_timeout_ms =
+            APPLICATION_CONTROLLER_DEFAULT_DISCOVERY_STOP_TIMEOUT_MS,
     };
 }
 
@@ -958,7 +969,9 @@ esp_err_t application_controller_create(
         "controller or config is null");
     ESP_RETURN_ON_FALSE(
         config->event_queue_length > 0 &&
-            config->task_stack_size > 0,
+            config->task_stack_size > 0 &&
+            config->discovery_operation_timeout_ms > 0 &&
+            config->discovery_stop_timeout_ms > 0,
         ESP_ERR_INVALID_ARG,
         TAG,
         "invalid controller configuration");
@@ -1124,16 +1137,36 @@ esp_err_t application_controller_stop(application_controller_t *controller)
     controller->running = false;
     controller->discovery_stop_requested = true;
     controller->discovery_running = false;
+
+    /*
+     * Mark the active identity while protected, then call into the backend
+     * without discovery_mutex. This prevents both lock inversion and a stale
+     * cancellation from affecting a later request.
+     */
+    uint64_t cancel_request_id = 0U;
+    bool cancel_backend = false;
     if (xSemaphoreTake(controller->discovery_mutex, portMAX_DELAY) ==
         pdTRUE) {
         if (controller->discovery_active_valid &&
             !controller->discovery_cancel_requested &&
             discovery_backend_valid(&controller->config.discovery_backend)) {
-            (void)controller->config.discovery_backend.cancel(
-                controller->config.discovery_backend.context);
+            cancel_request_id = controller->discovery_active_request_id;
             controller->discovery_cancel_requested = true;
+            cancel_backend = true;
         }
         xSemaphoreGive(controller->discovery_mutex);
+    }
+    if (cancel_backend) {
+        const esp_err_t cancel_err =
+            controller->config.discovery_backend.cancel(
+                cancel_request_id,
+                controller->config.discovery_backend.context);
+        if (cancel_err != ESP_OK && cancel_err != ESP_ERR_NOT_FOUND) {
+            ESP_LOGW(
+                TAG,
+                "discovery stop cancellation returned %s",
+                esp_err_to_name(cancel_err));
+        }
     }
     xSemaphoreGive(controller->discovery_wakeup);
     if (controller->task != NULL) {
@@ -1142,8 +1175,7 @@ esp_err_t application_controller_stop(application_controller_t *controller)
     if (controller->discovery_task_started &&
         xSemaphoreTake(
             controller->discovery_stopped,
-            pdMS_TO_TICKS(
-                APPLICATION_CONTROLLER_DISCOVERY_STOP_TIMEOUT_MS)) !=
+            pdMS_TO_TICKS(controller->config.discovery_stop_timeout_ms)) !=
             pdTRUE) {
         ESP_LOGE(TAG, "discovery worker did not stop in time");
         xSemaphoreGive(controller->lifecycle_mutex);
@@ -1152,8 +1184,8 @@ esp_err_t application_controller_stop(application_controller_t *controller)
     if (controller->task_started &&
         xSemaphoreTake(
             controller->stopped,
-            pdMS_TO_TICKS(
-                APPLICATION_CONTROLLER_DISCOVERY_STOP_TIMEOUT_MS)) != pdTRUE) {
+            pdMS_TO_TICKS(controller->config.discovery_stop_timeout_ms)) !=
+            pdTRUE) {
         ESP_LOGE(TAG, "application controller task did not stop in time");
         xSemaphoreGive(controller->lifecycle_mutex);
         return ESP_ERR_TIMEOUT;
@@ -1164,11 +1196,14 @@ esp_err_t application_controller_stop(application_controller_t *controller)
         application_discovery_page_t *page = controller->discovery_page;
         controller->discovery_page = NULL;
         controller->discovery_state.page_valid = false;
+        controller->discovery_page_request_id = 0U;
         xSemaphoreGive(controller->discovery_mutex);
         discovery_release_page(controller, page);
     }
     controller->task_started = false;
     controller->discovery_task_started = false;
+    controller->task = NULL;
+    controller->discovery_task = NULL;
     xSemaphoreGive(controller->lifecycle_mutex);
     return ESP_OK;
 }
@@ -1378,30 +1413,6 @@ static bool country_code_is_valid(const char *country_code)
            isalpha((unsigned char)country_code[1]) != 0;
 }
 
-static application_station_compatibility_t station_compatibility(
-    const station_t *station)
-{
-    if (station->delivery == STATION_DELIVERY_HLS) {
-        return APPLICATION_STATION_COMPATIBILITY_INCOMPATIBLE;
-    }
-    if (station->delivery != STATION_DELIVERY_DIRECT_STREAM ||
-        station->codec[0] == '\0') {
-        return APPLICATION_STATION_COMPATIBILITY_UNKNOWN;
-    }
-
-    char codec[STATION_CODEC_MAX_LEN + 1U];
-    (void)snprintf(codec, sizeof(codec), "%s", station->codec);
-    for (size_t index = 0U; codec[index] != '\0'; ++index) {
-        codec[index] = (char)tolower((unsigned char)codec[index]);
-    }
-    if (strcmp(codec, "aac") == 0 ||
-        strcmp(codec, "he-aac") == 0 ||
-        strcmp(codec, "aacp") == 0) {
-        return APPLICATION_STATION_COMPATIBILITY_COMPATIBLE;
-    }
-    return APPLICATION_STATION_COMPATIBILITY_INCOMPATIBLE;
-}
-
 esp_err_t application_controller_request_search(
     application_controller_t *controller,
     const application_discovery_query_t *query,
@@ -1460,15 +1471,29 @@ esp_err_t application_controller_request_search(
 
     application_discovery_page_t *old_page = controller->discovery_page;
     controller->discovery_page = NULL;
-        if (controller->discovery_active_valid &&
-            !controller->discovery_cancel_requested) {
-            (void)controller->config.discovery_backend.cancel(
-                controller->config.discovery_backend.context);
-            controller->discovery_cancel_requested = true;
+    uint64_t cancel_request_id = 0U;
+    bool cancel_backend = false;
+    if (controller->discovery_active_valid &&
+        !controller->discovery_cancel_requested) {
+        cancel_request_id = controller->discovery_active_request_id;
+        controller->discovery_cancel_requested = true;
+        cancel_backend = true;
     }
     xSemaphoreGive(controller->discovery_mutex);
 
     discovery_release_page(controller, old_page);
+    if (cancel_backend) {
+        const esp_err_t cancel_err =
+            controller->config.discovery_backend.cancel(
+                cancel_request_id,
+                controller->config.discovery_backend.context);
+        if (cancel_err != ESP_OK && cancel_err != ESP_ERR_NOT_FOUND) {
+            ESP_LOGW(
+                TAG,
+                "discovery replacement cancellation returned %s",
+                esp_err_to_name(cancel_err));
+        }
+    }
     *discovery_request_id = request_id;
     xSemaphoreGive(controller->discovery_wakeup);
     return ESP_OK;
@@ -1489,10 +1514,13 @@ esp_err_t application_controller_cancel_search(
     if (controller->discovery_pending_valid &&
         controller->discovery_pending_request_id == discovery_request_id) {
         controller->discovery_pending_valid = false;
-        if (!controller->discovery_active_valid) {
-            controller->discovery_state.phase =
-                APPLICATION_DISCOVERY_CANCELLED;
-        }
+        /*
+         * The public request is cancelled even when an older request is still
+         * unwinding. Its completion is stale by request identity and cannot
+         * put this request back into CANCELLING.
+         */
+        controller->discovery_state.phase =
+            APPLICATION_DISCOVERY_CANCELLED;
         xSemaphoreGive(controller->discovery_mutex);
         return ESP_OK;
     }
@@ -1503,14 +1531,29 @@ esp_err_t application_controller_cancel_search(
         return ESP_ERR_NOT_FOUND;
     }
 
-    controller->discovery_state.phase = APPLICATION_DISCOVERY_CANCELLING;
+    if (controller->discovery_state.discovery_request_id ==
+        discovery_request_id) {
+        controller->discovery_state.phase = APPLICATION_DISCOVERY_CANCELLING;
+    }
     esp_err_t result = ESP_OK;
+    bool cancel_backend = false;
     if (!controller->discovery_cancel_requested) {
-        result = controller->config.discovery_backend.cancel(
-            controller->config.discovery_backend.context);
         controller->discovery_cancel_requested = true;
+        cancel_backend = true;
     }
     xSemaphoreGive(controller->discovery_mutex);
+    if (cancel_backend) {
+        result = controller->config.discovery_backend.cancel(
+            discovery_request_id,
+            controller->config.discovery_backend.context);
+        if (result == ESP_ERR_NOT_FOUND) {
+            /*
+             * The operation can complete between the identity check and the
+             * backend call. The request is still in a valid terminal path.
+             */
+            result = ESP_OK;
+        }
+    }
     return result;
 }
 
@@ -1556,38 +1599,18 @@ esp_err_t application_controller_get_discovery_result(
         return ESP_ERR_NOT_FOUND;
     }
 
-    station_t station = {0};
+    application_station_view_t candidate = {
+        .token = token,
+    };
     const esp_err_t result =
         controller->config.discovery_backend.page_copy_station(
             controller->discovery_page,
             token.result_index,
-            &station,
+            &candidate,
             controller->config.discovery_backend.context);
     if (result == ESP_OK) {
-        *view = (application_station_view_t) {
-            .token = token,
-            .bitrate_bps = station.bitrate_bps,
-            .bitrate_valid = station.bitrate_bps > 0U,
-            .delivery =
-                station.delivery == STATION_DELIVERY_HLS
-                    ? APPLICATION_STATION_DELIVERY_HLS
-                    : station.delivery == STATION_DELIVERY_DIRECT_STREAM
-                          ? APPLICATION_STATION_DELIVERY_DIRECT_STREAM
-                          : APPLICATION_STATION_DELIVERY_UNKNOWN,
-            .compatibility = station_compatibility(&station),
-        };
-        (void)snprintf(view->name, sizeof(view->name), "%s", station.name);
-        (void)snprintf(
-            view->country_code,
-            sizeof(view->country_code),
-            "%s",
-            station.country_code);
-        (void)snprintf(
-            view->country,
-            sizeof(view->country),
-            "%s",
-            station.country);
-        (void)snprintf(view->codec, sizeof(view->codec), "%s", station.codec);
+        candidate.token = token;
+        *view = candidate;
     }
     xSemaphoreGive(controller->discovery_mutex);
     return result;

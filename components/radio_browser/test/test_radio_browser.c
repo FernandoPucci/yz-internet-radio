@@ -241,6 +241,7 @@ static void test_timing_configuration_limits(void)
 typedef struct {
     radio_browser_t *browser;
     radio_browser_search_response_t response;
+    uint64_t request_id;
 } search_thread_context_t;
 
 static void *search_thread(void *context)
@@ -250,10 +251,19 @@ static void *search_thread(void *context)
         .limit = 1U,
         .hide_broken = true,
     };
-    (void)radio_browser_search(
-        thread->browser,
-        &request,
-        &thread->response);
+    if (thread->request_id == 0U) {
+        (void)radio_browser_search(
+            thread->browser,
+            &request,
+            &thread->response);
+    } else {
+        (void)radio_browser_search_until_request(
+            thread->browser,
+            thread->request_id,
+            &request,
+            &thread->response,
+            UINT64_MAX);
+    }
     return NULL;
 }
 
@@ -270,9 +280,11 @@ static void test_cooperative_cancellation(void)
         .browser = browser,
     };
     pthread_t thread;
+    context.request_id = 42U;
     assert(pthread_create(&thread, NULL, search_thread, &context) == 0);
     radio_browser_host_test_wait_http_entered();
-    assert(radio_browser_cancel(browser) == ESP_OK);
+    assert(radio_browser_cancel_request(browser, 41U) == ESP_ERR_NOT_FOUND);
+    assert(radio_browser_cancel_request(browser, 42U) == ESP_OK);
     radio_browser_host_test_block_http(false);
     assert(pthread_join(thread, NULL) == 0);
     assert(context.response.last_error == RADIO_BROWSER_ERR_CANCELLED);

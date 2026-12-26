@@ -665,6 +665,13 @@ esp_err_t audio_output_i2s_create(
     }
     created->pcm_buffer_bytes =
         config->dma_frame_num * 2U * sizeof(created->pcm_buffer[0]);
+    ESP_LOGI(
+        TAG,
+        "PCM DMA allocation: requested=%zu free=%zu largest=%zu",
+        created->pcm_buffer_bytes,
+        heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA),
+        heap_caps_get_largest_free_block(
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
     created->pcm_buffer = heap_caps_malloc(
         created->pcm_buffer_bytes,
         MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);

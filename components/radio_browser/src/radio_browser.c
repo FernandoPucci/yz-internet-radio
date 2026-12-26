@@ -80,7 +80,8 @@ static void browser_unlock(radio_browser_t *browser)
 static esp_err_t operation_enter(
     radio_browser_t *browser,
     bool require_initialized,
-    uint64_t *cancel_generation)
+    uint64_t *cancel_generation,
+    uint64_t request_id)
 {
     if (browser_lock(browser) != ESP_OK) {
         return ESP_FAIL;
@@ -90,6 +91,12 @@ static esp_err_t operation_enter(
         browser_unlock(browser);
         return ESP_ERR_INVALID_STATE;
     }
+    if (request_id != 0U &&
+        browser->cancelled_request_id == request_id) {
+        browser->cancelled_request_id = 0U;
+        browser_unlock(browser);
+        return RADIO_BROWSER_ERR_CANCELLED;
+    }
 #ifndef RADIO_BROWSER_HOST_TEST
     if (browser->active_operations == 0U) {
         (void)xSemaphoreTake(browser->idle_signal, 0U);
@@ -98,6 +105,9 @@ static esp_err_t operation_enter(
     ++browser->active_operations;
     if (cancel_generation != NULL) {
         *cancel_generation = browser->cancel_generation;
+    }
+    if (request_id != 0U) {
+        browser->active_request_id = request_id;
     }
     browser_unlock(browser);
     return ESP_OK;
@@ -157,13 +167,19 @@ static esp_err_t remaining_timeout_ms(
 }
 #endif
 
-static void operation_leave(radio_browser_t *browser)
+static void operation_leave(
+    radio_browser_t *browser,
+    uint64_t request_id)
 {
     if (browser_lock(browser) != ESP_OK) {
         return;
     }
     if (browser->active_operations > 0U) {
         --browser->active_operations;
+    }
+    if (request_id != 0U &&
+        browser->active_request_id == request_id) {
+        browser->active_request_id = 0U;
     }
     if (browser->active_operations == 0U) {
 #ifdef RADIO_BROWSER_HOST_TEST
@@ -598,6 +614,31 @@ esp_err_t radio_browser_cancel(radio_browser_t *browser)
     return ESP_OK;
 }
 
+esp_err_t radio_browser_cancel_request(
+    radio_browser_t *browser,
+    uint64_t request_id)
+{
+    if (browser == NULL || request_id == 0U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (browser_lock(browser) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    if (browser->destroying) {
+        browser_unlock(browser);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (browser->active_operations == 0U ||
+        browser->active_request_id != request_id) {
+        browser->cancelled_request_id = request_id;
+        browser_unlock(browser);
+        return ESP_ERR_NOT_FOUND;
+    }
+    ++browser->cancel_generation;
+    browser_unlock(browser);
+    return ESP_OK;
+}
+
 esp_err_t radio_browser_destroy(radio_browser_t *browser)
 {
     if (browser == NULL) {
@@ -655,7 +696,8 @@ esp_err_t radio_browser_discover(radio_browser_t *browser)
     esp_err_t operation_err = operation_enter(
         browser,
         true,
-        &cancel_generation);
+        &cancel_generation,
+        0U);
     if (operation_err != ESP_OK) {
         return operation_err;
     }
@@ -669,7 +711,7 @@ esp_err_t radio_browser_discover(radio_browser_t *browser)
         memcpy(current, browser->mirrors, sizeof(current));
         browser_unlock(browser);
     } else {
-        operation_leave(browser);
+        operation_leave(browser, 0U);
         return ESP_FAIL;
     }
 
@@ -763,7 +805,7 @@ esp_err_t radio_browser_discover(radio_browser_t *browser)
             esp_err_to_name(err));
     }
     if (discovered_count == 0U) {
-        operation_leave(browser);
+        operation_leave(browser, 0U);
         return last_error;
     }
     esp_err_t status_err = operation_status(
@@ -771,11 +813,11 @@ esp_err_t radio_browser_discover(radio_browser_t *browser)
         cancel_generation,
         deadline_us);
     if (status_err != ESP_OK) {
-        operation_leave(browser);
+        operation_leave(browser, 0U);
         return status_err;
     }
     if (browser_lock(browser) != ESP_OK) {
-        operation_leave(browser);
+        operation_leave(browser, 0U);
         return ESP_FAIL;
     }
     if (browser->initialized && !browser->destroying) {
@@ -786,16 +828,17 @@ esp_err_t radio_browser_discover(radio_browser_t *browser)
         browser->mirror_count = discovered_count;
     } else {
         browser_unlock(browser);
-        operation_leave(browser);
+        operation_leave(browser, 0U);
         return ESP_ERR_INVALID_STATE;
     }
     browser_unlock(browser);
-    operation_leave(browser);
+    operation_leave(browser, 0U);
     return ESP_OK;
 }
 
 static esp_err_t radio_browser_search_with_deadline(
     radio_browser_t *browser,
+    uint64_t request_id,
     const radio_browser_search_request_t *request,
     radio_browser_search_response_t *response,
     uint64_t deadline_us)
@@ -815,7 +858,8 @@ static esp_err_t radio_browser_search_with_deadline(
     esp_err_t operation_err = operation_enter(
         browser,
         true,
-        &cancel_generation);
+        &cancel_generation,
+        request_id);
     if (operation_err != ESP_OK) {
         response->last_error = operation_err;
         return operation_err;
@@ -823,7 +867,7 @@ static esp_err_t radio_browser_search_with_deadline(
     radio_browser_mirror_t mirrors[RADIO_BROWSER_MAX_MIRRORS];
     size_t mirror_count = 0U;
     if (browser_lock(browser) != ESP_OK) {
-        operation_leave(browser);
+        operation_leave(browser, request_id);
         response->last_error = ESP_FAIL;
         return ESP_FAIL;
     }
@@ -894,7 +938,7 @@ static esp_err_t radio_browser_search_with_deadline(
         browser_free(body);
         if (err == ESP_OK) {
             response->last_error = ESP_OK;
-            operation_leave(browser);
+            operation_leave(browser, request_id);
             return ESP_OK;
         }
         last_error = err;
@@ -910,7 +954,7 @@ static esp_err_t radio_browser_search_with_deadline(
             esp_err_to_name(err));
     }
     response->last_error = last_error;
-    operation_leave(browser);
+    operation_leave(browser, request_id);
     return last_error;
 }
 
@@ -924,6 +968,7 @@ esp_err_t radio_browser_search(
     }
     return radio_browser_search_with_deadline(
         browser,
+        0U,
         request,
         response,
         monotonic_time_us() +
@@ -941,6 +986,26 @@ esp_err_t radio_browser_search_until(
     }
     return radio_browser_search_with_deadline(
         browser,
+        0U,
+        request,
+        response,
+        deadline_us);
+}
+
+esp_err_t radio_browser_search_until_request(
+    radio_browser_t *browser,
+    uint64_t request_id,
+    const radio_browser_search_request_t *request,
+    radio_browser_search_response_t *response,
+    uint64_t deadline_us)
+{
+    if (browser == NULL || request_id == 0U ||
+        request == NULL || response == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return radio_browser_search_with_deadline(
+        browser,
+        request_id,
         request,
         response,
         deadline_us);
@@ -960,18 +1025,19 @@ esp_err_t radio_browser_get_mirrors(
     esp_err_t operation_err = operation_enter(
         browser,
         false,
-        &cancel_generation);
+        &cancel_generation,
+        0U);
     if (operation_err != ESP_OK) {
         return operation_err;
     }
     if (browser_lock(browser) != ESP_OK) {
-        operation_leave(browser);
+        operation_leave(browser, 0U);
         return ESP_FAIL;
     }
     *count = browser->mirror_count;
     if (capacity < browser->mirror_count) {
         browser_unlock(browser);
-        operation_leave(browser);
+        operation_leave(browser, 0U);
         return ESP_ERR_INVALID_SIZE;
     }
     if (browser->mirror_count > 0U) {
@@ -981,7 +1047,7 @@ esp_err_t radio_browser_get_mirrors(
             browser->mirror_count * sizeof(browser->mirrors[0]));
     }
     browser_unlock(browser);
-    operation_leave(browser);
+    operation_leave(browser, 0U);
     return ESP_OK;
 }
 

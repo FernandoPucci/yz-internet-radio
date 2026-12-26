@@ -11,6 +11,8 @@ dependência no `StationStorage`, no AudioEngine ou na UI.
 - Conversão dos campos Radio Browser para `station_t`.
 - Busca por nome, país e tag com `offset`/`limit`.
 - Resultados temporários em RAM.
+- `radio_browser_search_until_request()` e
+  `radio_browser_cancel_request()` para cancelamento por identidade.
 
 MP3, HLS e reprodução permanecem fora deste componente.
 
@@ -33,6 +35,9 @@ em andamento.
   ativas e retorna `RADIO_BROWSER_ERR_CANCELLED` quando elas observam o pedido.
   Uma leitura de socket já bloqueada pode concluir primeiro, limitada pelo
   timeout efetivo restante.
+- O adaptador do Controller usa o request ID associado à operação. Um
+  cancelamento antigo retorna `ESP_ERR_NOT_FOUND` e não incrementa a geração de
+  cancelamento da operação mais nova.
 - `destroy()` também solicita cancelamento, mas aguarda o contador de
   operações ativas antes de liberar mutexes e memória.
 
@@ -52,6 +57,13 @@ station_storage_commit_manager_mutation(...);
 
 Assim, a seleção continua temporária até a promoção e a persistência continua
 transacional.
+
+## Descoberta de mirrors
+
+`radio_browser_discover()` consulta `/json/servers` usando o deadline global da
+própria operação, preserva os mirrors embutidos quando falha e mantém failover.
+O Application Controller não chama essa operação automaticamente neste Gate;
+`search_until` usa os mirrors já conhecidos e o deadline absoluto recebido.
 
 ## Offline
 

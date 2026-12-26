@@ -66,6 +66,7 @@ static esp_err_t transition_to_main_ui(void *context);
 
 static esp_err_t discovery_backend_search(
     const application_discovery_query_t *query,
+    uint64_t discovery_request_id,
     uint64_t deadline_us,
     application_discovery_page_t **page,
     void *context)
@@ -93,8 +94,9 @@ static esp_err_t discovery_backend_search(
         .limit = query->limit,
         .hide_broken = false,
     };
-    const esp_err_t err = radio_browser_search_until(
+    const esp_err_t err = radio_browser_search_until_request(
         firmware->radio_browser,
+        discovery_request_id,
         &request,
         &created->response,
         deadline_us);
@@ -130,14 +132,38 @@ static esp_err_t discovery_backend_page_get_info(
     return ESP_OK;
 }
 
+static application_station_compatibility_t discovery_station_compatibility(
+    const station_t *station)
+{
+    if (station->delivery == STATION_DELIVERY_HLS) {
+        return APPLICATION_STATION_COMPATIBILITY_INCOMPATIBLE;
+    }
+    if (station->delivery != STATION_DELIVERY_DIRECT_STREAM ||
+        station->codec[0] == '\0') {
+        return APPLICATION_STATION_COMPATIBILITY_UNKNOWN;
+    }
+    char codec[STATION_CODEC_MAX_LEN + 1U];
+    (void)snprintf(codec, sizeof(codec), "%s", station->codec);
+    for (size_t index = 0U; codec[index] != '\0'; ++index) {
+        if (codec[index] >= 'A' && codec[index] <= 'Z') {
+            codec[index] = (char)(codec[index] - 'A' + 'a');
+        }
+    }
+    return strcmp(codec, "aac") == 0 ||
+                   strcmp(codec, "he-aac") == 0 ||
+                   strcmp(codec, "aacp") == 0
+               ? APPLICATION_STATION_COMPATIBILITY_COMPATIBLE
+               : APPLICATION_STATION_COMPATIBILITY_INCOMPATIBLE;
+}
+
 static esp_err_t discovery_backend_page_copy_station(
     const application_discovery_page_t *page,
     size_t index,
-    station_t *station,
+    application_station_view_t *view,
     void *context)
 {
     (void)context;
-    if (page == NULL || station == NULL) {
+    if (page == NULL || view == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
     const struct application_discovery_page *concrete =
@@ -145,7 +171,30 @@ static esp_err_t discovery_backend_page_copy_station(
     if (index >= concrete->response.count) {
         return ESP_ERR_NOT_FOUND;
     }
-    *station = concrete->response.results[index].station;
+    const station_t *station = &concrete->response.results[index].station;
+    *view = (application_station_view_t) {
+        .bitrate_bps = station->bitrate_bps,
+        .bitrate_valid = station->bitrate_bps > 0U,
+        .delivery =
+            station->delivery == STATION_DELIVERY_HLS
+                ? APPLICATION_STATION_DELIVERY_HLS
+                : station->delivery == STATION_DELIVERY_DIRECT_STREAM
+                      ? APPLICATION_STATION_DELIVERY_DIRECT_STREAM
+                      : APPLICATION_STATION_DELIVERY_UNKNOWN,
+        .compatibility = discovery_station_compatibility(station),
+    };
+    (void)snprintf(view->name, sizeof(view->name), "%s", station->name);
+    (void)snprintf(
+        view->country_code,
+        sizeof(view->country_code),
+        "%s",
+        station->country_code);
+    (void)snprintf(
+        view->country,
+        sizeof(view->country),
+        "%s",
+        station->country);
+    (void)snprintf(view->codec, sizeof(view->codec), "%s", station->codec);
     return ESP_OK;
 }
 
@@ -157,13 +206,17 @@ static void discovery_backend_page_release(
     heap_caps_free(page);
 }
 
-static esp_err_t discovery_backend_cancel(void *context)
+static esp_err_t discovery_backend_cancel(
+    uint64_t discovery_request_id,
+    void *context)
 {
     firmware_context_t *firmware = (firmware_context_t *)context;
     if (firmware == NULL || firmware->radio_browser == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
-    const esp_err_t err = radio_browser_cancel(firmware->radio_browser);
+    const esp_err_t err = radio_browser_cancel_request(
+        firmware->radio_browser,
+        discovery_request_id);
     return err == RADIO_BROWSER_ERR_CANCELLED ? ESP_OK : err;
 }
 

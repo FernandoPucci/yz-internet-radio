@@ -30,6 +30,8 @@ typedef struct {
     uint32_t event_queue_length;
     uint32_t task_stack_size;
     UBaseType_t task_priority;
+    uint32_t discovery_operation_timeout_ms;
+    uint32_t discovery_stop_timeout_ms;
     station_manager_t *station_manager;
     application_discovery_backend_t discovery_backend;
     application_command_sink_t command_sink;
@@ -46,6 +48,8 @@ typedef struct {
  */
 #define APPLICATION_CONTROLLER_DEFAULT_TASK_STACK_SIZE 8192U
 #define APPLICATION_CONTROLLER_DEFAULT_TASK_PRIORITY 5U
+#define APPLICATION_CONTROLLER_DEFAULT_DISCOVERY_OPERATION_TIMEOUT_MS 120000U
+#define APPLICATION_CONTROLLER_DEFAULT_DISCOVERY_STOP_TIMEOUT_MS 125000U
 
 void application_controller_config_default(
     application_controller_config_t *config);

@@ -247,3 +247,20 @@ continuam sendo contabilizados pelo snapshot do `audio_output_i2s`.
   evidência individualizada.
 - O modo diagnóstico deve continuar sendo validado separadamente; ele não
   inicializa Wi-Fi nem o `AudioEngine`.
+## Diagnóstico INTERNAL|DMA (Gate 4B-1)
+
+O log físico do firmware `1108a55` mostrou `internal_largest=4608`, mas
+`dma_largest=800` e `dma_free=959` quando o AudioOutput tentou alocar o PCM
+work buffer de 1024 bytes. Portanto, o problema não era falta de heap interno
+total nem uma consequência do Discovery Worker: era insuficiência/fragmentação
+do heap interno com capacidade DMA, após TLS/decoder/estruturas do pipeline.
+
+O caminho normal mantém o buffer PCM em `INTERNAL|DMA`. Com base nessa medição,
+`AudioEngine` reduziu o buffer de trabalho normal para 64 frames (512 bytes
+stereo S32), sem mover dados DMA para PSRAM. `AudioOutputI2S` registra o
+pedido, heap DMA livre e maior bloco antes da alocação. O diagnóstico I2S
+continua usando seus defaults próprios.
+
+A confirmação física de AAC/HE-AAC, incluindo boot e reprodução após essa
+alteração, permanece dependente da placa conectada; o build ESP32-S3 é a
+validação disponível nesta execução.

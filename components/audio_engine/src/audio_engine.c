@@ -1062,12 +1062,15 @@ void audio_engine_config_default(audio_engine_config_t *config)
     config->output_config.mode = AUDIO_OUTPUT_I2S_MODE_EXTERNAL_PCM;
     /*
      * The normal streaming path also keeps TLS, decoder and stream state
-     * alive when I2S is initialized.  A smaller DMA ring avoids requiring a
-     * large contiguous internal-DMA block after those allocations.  The
-     * audio_output_i2s component defaults remain unchanged for diagnostics.
+     * alive when I2S is initialized.  The diagnostic log from firmware
+     * 1108a55 measured only 800 bytes as the largest free DMA block before
+     * the PCM work buffer was created.  A 64-frame work buffer requests
+     * 512 bytes (stereo S32), leaving room for the required DMA descriptors
+     * without moving DMA data to PSRAM.  The audio_output_i2s component
+     * defaults remain unchanged for diagnostics.
      */
     config->output_config.dma_desc_num = 2U;
-    config->output_config.dma_frame_num = 128U;
+    config->output_config.dma_frame_num = 64U;
     config->output_config.external_pcm_buffer_bytes = 131072U;
 }
 

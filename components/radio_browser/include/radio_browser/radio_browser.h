@@ -80,6 +80,14 @@ esp_err_t radio_browser_destroy(radio_browser_t *browser);
 esp_err_t radio_browser_cancel(radio_browser_t *browser);
 
 /*
+ * Cancels only the operation identified by request_id. A stale cancellation
+ * cannot invalidate a later operation.
+ */
+esp_err_t radio_browser_cancel_request(
+    radio_browser_t *browser,
+    uint64_t request_id);
+
+/*
  * Discovers current HTTPS mirrors through /json/servers. If discovery fails,
  * the built-in mirrors remain available for a later search attempt.
  */
@@ -92,6 +100,13 @@ esp_err_t radio_browser_search(
 
 esp_err_t radio_browser_search_until(
     radio_browser_t *browser,
+    const radio_browser_search_request_t *request,
+    radio_browser_search_response_t *response,
+    uint64_t deadline_us);
+
+esp_err_t radio_browser_search_until_request(
+    radio_browser_t *browser,
+    uint64_t request_id,
     const radio_browser_search_request_t *request,
     radio_browser_search_response_t *response,
     uint64_t deadline_us);

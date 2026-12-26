@@ -20,6 +20,8 @@ struct radio_browser {
     radio_browser_mirror_t mirrors[RADIO_BROWSER_MAX_MIRRORS];
     size_t mirror_count;
     size_t active_operations;
+    uint64_t active_request_id;
+    uint64_t cancelled_request_id;
     uint64_t cancel_generation;
     bool initialized;
     bool destroying;
