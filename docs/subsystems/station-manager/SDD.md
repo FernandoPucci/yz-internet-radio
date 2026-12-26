@@ -83,6 +83,11 @@ ID reservado pelo mesmo contador; a promoção para favorita preserva esse ID.
 Somente cópias de estruturas são trocadas pela API. Ponteiros internos não são
 expostos.
 
+O contrato de snapshot storage-agnostic contém somente as favoritas, a
+quantidade e o `next_dynamic_sequence`. Ele não contém seleção, seleção
+temporária ou estado de reprodução. A substituição de snapshot valida todo o
+conteúdo antes de trocar o catálogo sob o mutex.
+
 ## Validação de URL
 
 A validação é sintática e aceita somente `http://` e `https://`, sem distinção
@@ -174,7 +179,7 @@ allocator não estão incluídos.
 Não fazem parte desta implementação:
 
 - FATFS ou wear leveling;
-- JSON/cJSON;
+- JSON/cJSON no StationManager;
 - CRC;
 - Radio Browser;
 - HTTP/HTTPS;

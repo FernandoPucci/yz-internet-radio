@@ -15,14 +15,19 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "main_ui.h"
 #include "nvs_flash.h"
 #include "sdkconfig.h"
 #include "standby_controller.h"
+#include "station_manager/station_manager.h"
+#include "station_storage/station_storage.h"
 #include "time_service/time_service.h"
 
+#include <inttypes.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const char *TAG = "yz_firmware";
@@ -36,6 +41,8 @@ typedef struct {
     wifi_service_t *wifi;
     bmp280_t *bmp280;
     time_service_t *time;
+    station_manager_t *station_manager;
+    station_storage_t *station_storage;
     audio_engine_t *audio_engine;
     audio_output_i2s_t *audio_output;
     standby_controller_t *standby;
@@ -508,6 +515,118 @@ static void cleanup_wifi_service(firmware_context_t *firmware)
     } else {
         ESP_LOGW(TAG, "Wi-Fi destroy cleanup failed: %s", esp_err_to_name(err));
     }
+}
+
+static void station_storage_boot_task(void *context)
+{
+    firmware_context_t *firmware = (firmware_context_t *)context;
+    esp_err_t err = station_storage_initialize(firmware->station_storage);
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "StationStorage unavailable; factory catalog remains in RAM: %s",
+            esp_err_to_name(err));
+        vTaskDelete(NULL);
+        return;
+    }
+
+    station_manager_snapshot_t *snapshot = calloc(
+        1U,
+        sizeof(*snapshot));
+    if (snapshot == NULL) {
+        ESP_LOGW(TAG, "StationStorage snapshot allocation failed");
+        vTaskDelete(NULL);
+        return;
+    }
+    station_storage_status_t status;
+    err = station_storage_load(
+        firmware->station_storage,
+        snapshot,
+        &status);
+    if (err == ESP_OK) {
+        err = station_manager_replace_snapshot(
+            firmware->station_manager,
+            snapshot);
+        if (err != ESP_OK) {
+            ESP_LOGW(
+                TAG,
+                "Stored station snapshot rejected; factory catalog remains "
+                "in RAM: %s",
+                esp_err_to_name(err));
+        } else {
+            ESP_LOGI(
+                TAG,
+                "StationStorage snapshot loaded: generation=%" PRIu64
+                " slot=%u favorites=%u",
+                status.generation,
+                (unsigned)status.active_slot,
+                (unsigned)snapshot->favorite_count);
+        }
+    } else if (err == ESP_ERR_NOT_FOUND) {
+        err = station_manager_export_snapshot(
+            firmware->station_manager,
+            snapshot);
+        if (err == ESP_OK) {
+            err = station_storage_save(
+                firmware->station_storage,
+                snapshot);
+        }
+        if (err != ESP_OK) {
+            ESP_LOGW(
+                TAG,
+                "Factory catalog could not be persisted; keeping RAM copy: %s",
+                esp_err_to_name(err));
+        } else {
+            ESP_LOGI(TAG, "Factory station catalog persisted");
+        }
+    } else {
+        ESP_LOGW(
+            TAG,
+            "StationStorage recovery required; factory catalog remains in RAM: "
+            "%s",
+            esp_err_to_name(err));
+    }
+    free(snapshot);
+    vTaskDelete(NULL);
+}
+
+static esp_err_t start_station_storage(firmware_context_t *firmware)
+{
+    esp_err_t err = station_manager_create(&firmware->station_manager);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = station_manager_initialize(firmware->station_manager);
+    if (err != ESP_OK) {
+        (void)station_manager_destroy(firmware->station_manager);
+        firmware->station_manager = NULL;
+        return err;
+    }
+
+    err = station_storage_create(&firmware->station_storage);
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "StationStorage creation failed; factory catalog remains in RAM: %s",
+            esp_err_to_name(err));
+        return ESP_OK;
+    }
+    if (xTaskCreate(
+            station_storage_boot_task,
+            "station_storage",
+            4096,
+            firmware,
+            4,
+            NULL) != pdPASS) {
+        ESP_LOGW(
+            TAG,
+            "StationStorage task creation failed; factory catalog remains "
+            "in RAM");
+        (void)station_storage_destroy(firmware->station_storage);
+        firmware->station_storage = NULL;
+        return ESP_OK;
+    }
+    return ESP_OK;
 }
 
 #if CONFIG_WIFI_SERVICE_RUN_LIFECYCLE_SELF_TEST && \
@@ -1141,6 +1260,20 @@ static esp_err_t stop_application_stack(firmware_context_t *firmware)
         }
         firmware->application = NULL;
     }
+    if (firmware->station_storage != NULL) {
+        esp_err_t err = station_storage_destroy(firmware->station_storage);
+        if (err != ESP_OK) {
+            return err;
+        }
+        firmware->station_storage = NULL;
+    }
+    if (firmware->station_manager != NULL) {
+        esp_err_t err = station_manager_destroy(firmware->station_manager);
+        if (err != ESP_OK) {
+            return err;
+        }
+        firmware->station_manager = NULL;
+    }
 
     return ESP_OK;
 }
@@ -1435,6 +1568,14 @@ void app_main(void)
                 (unsigned)config_status.wifi_profile_count,
                 config_status.storage_ready ? "true" : "false");
         }
+    }
+
+    err = start_station_storage(&s_context);
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "StationManager unavailable; continuing without station catalog: %s",
+            esp_err_to_name(err));
     }
 
     err = start_time_service(&s_context);

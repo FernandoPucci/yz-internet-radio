@@ -8,6 +8,12 @@
 
 typedef struct station_manager station_manager_t;
 
+typedef struct {
+    station_t favorites[STATION_MANAGER_MAX_FAVORITES];
+    size_t favorite_count;
+    station_id_t next_dynamic_sequence;
+} station_manager_snapshot_t;
+
 /*
  * All public operations are serialized by the manager mutex. The caller must
  * not destroy a manager while another thread is using it.
@@ -96,3 +102,14 @@ esp_err_t station_manager_get_selected(
     station_t *station);
 
 esp_err_t station_manager_clear_selection(station_manager_t *manager);
+
+esp_err_t station_manager_validate_snapshot(
+    const station_manager_snapshot_t *snapshot);
+
+esp_err_t station_manager_export_snapshot(
+    station_manager_t *manager,
+    station_manager_snapshot_t *snapshot);
+
+esp_err_t station_manager_replace_snapshot(
+    station_manager_t *manager,
+    const station_manager_snapshot_t *snapshot);

@@ -368,6 +368,52 @@ static bool duplicate_temporary_locked(
            duplicate_of(candidate, &manager->temporary);
 }
 
+static esp_err_t validate_snapshot_contents(
+    const station_manager_snapshot_t *snapshot)
+{
+    if (snapshot == NULL ||
+        snapshot->favorite_count > STATION_MANAGER_MAX_FAVORITES ||
+        snapshot->next_dynamic_sequence == 0U ||
+        snapshot->next_dynamic_sequence >
+            STATION_DYNAMIC_SEQUENCE_MAX) {
+        return STATION_MANAGER_ERR_INVALID_STATION;
+    }
+
+    for (size_t index = 0U;
+         index < snapshot->favorite_count;
+         ++index) {
+        const station_t *station = &snapshot->favorites[index];
+        esp_err_t err = validate_station(station, true);
+        if (err != ESP_OK) {
+            return err;
+        }
+        if (!station->favorite) {
+            return STATION_MANAGER_ERR_INVALID_STATION;
+        }
+        if ((station->id & STATION_DYNAMIC_ID_MASK) == 0U &&
+            station->source != STATION_SOURCE_FACTORY) {
+            return STATION_MANAGER_ERR_INVALID_ID;
+        }
+        if ((station->id & STATION_DYNAMIC_ID_MASK) != 0U) {
+            const station_id_t sequence =
+                station->id & STATION_DYNAMIC_SEQUENCE_MAX;
+            if (sequence == 0U ||
+                sequence >= snapshot->next_dynamic_sequence) {
+                return STATION_MANAGER_ERR_INVALID_ID;
+            }
+        }
+        for (size_t previous = 0U; previous < index; ++previous) {
+            if (snapshot->favorites[previous].id == station->id ||
+                duplicate_of(
+                    &snapshot->favorites[previous],
+                    station)) {
+                return STATION_MANAGER_ERR_DUPLICATE;
+            }
+        }
+    }
+    return ESP_OK;
+}
+
 static bool id_in_use_locked(
     const station_manager_t *manager,
     station_id_t id)
@@ -381,6 +427,12 @@ static bool id_in_use_locked(
         }
     }
     return false;
+}
+
+esp_err_t station_manager_validate_snapshot(
+    const station_manager_snapshot_t *snapshot)
+{
+    return validate_snapshot_contents(snapshot);
 }
 
 static esp_err_t allocate_dynamic_id_locked(
@@ -856,6 +908,59 @@ esp_err_t station_manager_clear_selection(station_manager_t *manager)
     }
     manager->selected = false;
     manager->selected_id = 0U;
+    manager->temporary_valid = false;
+    memset(&manager->temporary, 0, sizeof(manager->temporary));
+    manager_unlock(manager);
+    return ESP_OK;
+}
+
+esp_err_t station_manager_export_snapshot(
+    station_manager_t *manager,
+    station_manager_snapshot_t *snapshot)
+{
+    if (snapshot == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_err_t err = lock_initialized(manager);
+    if (err != ESP_OK) {
+        return err;
+    }
+    memset(snapshot, 0, sizeof(*snapshot));
+    snapshot->favorite_count = manager->favorite_count;
+    snapshot->next_dynamic_sequence = manager->next_dynamic_sequence;
+    if (manager->favorite_count > 0U) {
+        memcpy(
+            snapshot->favorites,
+            manager->favorites,
+            manager->favorite_count * sizeof(manager->favorites[0]));
+    }
+    manager_unlock(manager);
+    return ESP_OK;
+}
+
+esp_err_t station_manager_replace_snapshot(
+    station_manager_t *manager,
+    const station_manager_snapshot_t *snapshot)
+{
+    esp_err_t err = validate_snapshot_contents(snapshot);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = lock_initialized(manager);
+    if (err != ESP_OK) {
+        return err;
+    }
+    memset(manager->favorites, 0, sizeof(manager->favorites));
+    if (snapshot->favorite_count > 0U) {
+        memcpy(
+            manager->favorites,
+            snapshot->favorites,
+            snapshot->favorite_count * sizeof(manager->favorites[0]));
+    }
+    manager->favorite_count = snapshot->favorite_count;
+    manager->next_dynamic_sequence = snapshot->next_dynamic_sequence;
+    manager->selected_id = 0U;
+    manager->selected = false;
     manager->temporary_valid = false;
     memset(&manager->temporary, 0, sizeof(manager->temporary));
     manager_unlock(manager);
