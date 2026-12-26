@@ -22,6 +22,19 @@ ESP-IDF: v5.5.7
 - Não houve a falha `INTERNAL|DMA` durante boot; a criação do AudioOutput
   normal permanece lazy até iniciar playback.
 
+## Diagnóstico posterior do playback
+
+Uma execução de playback revelou a causa que não aparece no boot:
+
+```text
+audio_engine: after_decoder ... dma_free=927 dma_largest=352
+audio_i2s: PCM DMA allocation: requested=512 free=703 largest=352
+```
+
+O AudioOutput foi então antecipado para reservar e inicializar seus recursos
+DMA antes da abertura do decoder AAC. A imagem corrigida foi recompilada e
+gravada; ainda falta repetir playback AAC/HE-AAC após essa última correção.
+
 ## Limitações desta sessão
 
 Não foi possível acionar deterministicamente o encoder/display para iniciar

@@ -482,9 +482,31 @@ static esp_err_t session_pipeline_start(audio_engine_t *engine)
     }
     log_memory_snapshot(engine, "after_encoded_stream");
 
+    audio_output_i2s_config_t output_config = engine->config.output_config;
+    output_config.mode = AUDIO_OUTPUT_I2S_MODE_EXTERNAL_PCM;
+    if (output_config.external_pcm_buffer_bytes == 0U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    /*
+     * Reserve and initialize all DMA-owned I2S resources before opening the
+     * AAC decoder. The decoder and its registered implementation can consume
+     * or fragment the small internal DMA-capable heap even though its own
+     * buffers are ordinary internal allocations.
+     */
+    esp_err_t err = audio_output_i2s_create(&engine->output, &output_config);
+    if (err != ESP_OK) {
+        return err;
+    }
+    log_memory_snapshot(engine, "after_i2s_create_before_decoder");
+    err = audio_output_i2s_initialize(engine->output);
+    if (err != ESP_OK) {
+        return err;
+    }
+    log_memory_snapshot(engine, "after_i2s_before_decoder");
+
     audio_decoder_config_t decoder_config;
     audio_decoder_config_default(&decoder_config);
-    esp_err_t err = audio_decoder_create(
+    err = audio_decoder_create(
         &engine->decoder,
         &decoder_config);
     if (err != ESP_OK) {
@@ -495,21 +517,6 @@ static esp_err_t session_pipeline_start(audio_engine_t *engine)
         return err;
     }
     log_memory_snapshot(engine, "after_decoder");
-
-    audio_output_i2s_config_t output_config = engine->config.output_config;
-    output_config.mode = AUDIO_OUTPUT_I2S_MODE_EXTERNAL_PCM;
-    if (output_config.external_pcm_buffer_bytes == 0U) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    err = audio_output_i2s_create(&engine->output, &output_config);
-    if (err != ESP_OK) {
-        return err;
-    }
-    err = audio_output_i2s_initialize(engine->output);
-    if (err != ESP_OK) {
-        return err;
-    }
-    log_memory_snapshot(engine, "after_i2s");
 
     engine->encoded_buffer = heap_caps_malloc(
         engine->config.decode_chunk_bytes,
@@ -1062,11 +1069,9 @@ void audio_engine_config_default(audio_engine_config_t *config)
     config->output_config.mode = AUDIO_OUTPUT_I2S_MODE_EXTERNAL_PCM;
     /*
      * The normal streaming path also keeps TLS, decoder and stream state
-     * alive when I2S is initialized.  The diagnostic log from firmware
-     * 1108a55 measured only 800 bytes as the largest free DMA block before
-     * the PCM work buffer was created.  A 64-frame work buffer requests
-     * 512 bytes (stereo S32), leaving room for the required DMA descriptors
-     * without moving DMA data to PSRAM.  The audio_output_i2s component
+     * alive when I2S is initialized. The normal path reserves the DMA-owned
+     * PCM work buffer before the decoder is opened; this avoids depending on
+     * the post-decoder largest-block value. The audio_output_i2s component
      * defaults remain unchanged for diagnostics.
      */
     config->output_config.dma_desc_num = 2U;
