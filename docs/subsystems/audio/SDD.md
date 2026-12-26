@@ -99,6 +99,8 @@ START
 Durante `connect`, o `StreamTransport` mantém o cliente HTTPS sob seu
 ownership, mas não lê o corpo da resposta. A conexão inicial usa timeout de
 20 s; a task de áudio aguarda uma janela compatível antes de declarar falha.
+Para hosts `*.brasilstream.com.br`, a cadeia é validada contra a raiz Sectigo
+R46 embarcada, evitando a ambiguidade da cadeia cross-signed no bundle genérico.
 A task de transporte só recebe autorização para ler depois que decoder, I²S e
 buffers foram criados. O sink continua sendo o responsável por aplicar
 backpressure no buffer encoded.

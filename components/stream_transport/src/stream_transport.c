@@ -24,6 +24,10 @@
 
 static const char *TAG = "stream_transport";
 
+extern const uint8_t
+    _binary_certs_sectigo_public_server_authentication_root_r46_pem_start[]
+        asm("_binary_sectigo_public_server_authentication_root_r46_pem_start");
+
 #define STREAM_TRANSPORT_INTERNAL_HEAP_CAPS \
     (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
 #define STREAM_TRANSPORT_DMA_HEAP_CAPS \
@@ -1294,6 +1298,20 @@ static esp_err_t build_host_header(
     return err;
 }
 
+static bool is_brasilstream_host(const char *host)
+{
+    static const char suffix[] = ".brasilstream.com.br";
+    if (host == NULL) {
+        return false;
+    }
+    const size_t host_length = strlen(host);
+    const size_t suffix_length = sizeof(suffix) - 1U;
+    return host_length > suffix_length &&
+           strcasecmp(
+               host + host_length - suffix_length,
+               suffix) == 0;
+}
+
 static esp_err_t publish_event(
     stream_transport_t *transport,
     stream_transport_state_t state,
@@ -1901,6 +1919,8 @@ static esp_err_t open_client(stream_transport_t *transport)
     if (err != ESP_OK) {
         return err;
     }
+    const bool use_brasilstream_root =
+        is_brasilstream_host(host_header);
 
     esp_http_client_config_t client_config = {
         .url = current_url,
@@ -1912,7 +1932,13 @@ static esp_err_t open_client(stream_transport_t *transport)
         .tls_version = ESP_HTTP_CLIENT_TLS_VER_TLS_1_2,
         .event_handler = http_event_handler,
         .user_data = transport,
-        .crt_bundle_attach = esp_crt_bundle_attach,
+        .cert_pem = use_brasilstream_root
+            ? (const char *)
+                _binary_certs_sectigo_public_server_authentication_root_r46_pem_start
+            : NULL,
+        .crt_bundle_attach = use_brasilstream_root
+            ? NULL
+            : esp_crt_bundle_attach,
         .keep_alive_enable = true,
     };
     log_transport_memory(

@@ -60,6 +60,20 @@ O caminho normal foi reduzido novamente para 32 frames (`256 bytes`), mantendo
 o buffer em `INTERNAL|DMA`; o modo diagnóstico permanece com seus parâmetros
 próprios.
 
+Com o TLS 1.2 forçado, a falha seguinte deixou de ser timeout genérico e
+revelou incompatibilidade na validação do bundle:
+
+```text
+PK verify failed with error 0x4290
+Certificate matched but signature verification failed
+mbedtls_ssl_handshake returned -0x3000
+```
+
+O endpoint entrega uma cadeia Sectigo R46 cross-signed. O transporte passou a
+usar a raiz Sectigo R46 embarcada especificamente para `brasilstream.com.br`,
+mantendo validação HTTPS sem desabilitar a verificação de certificado. Esta
+imagem foi compilada; ainda falta a confirmação física após a gravação.
+
 ## Repetição após a correção DMA
 
 Em nova tentativa física, a memória permaneceu saudável:
