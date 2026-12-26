@@ -1,0 +1,11 @@
+idf_component_register(
+    SRCS
+        "src/station_factory.c"
+        "src/station_manager.c"
+    INCLUDE_DIRS
+        "include"
+    PRIV_INCLUDE_DIRS
+        "src"
+    REQUIRES
+        freertos
+)
