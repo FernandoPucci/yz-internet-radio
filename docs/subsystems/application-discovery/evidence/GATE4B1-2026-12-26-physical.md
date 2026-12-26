@@ -35,6 +35,20 @@ O AudioOutput foi então antecipado para reservar e inicializar seus recursos
 DMA antes da abertura do decoder AAC. A imagem corrigida foi recompilada e
 gravada; ainda falta repetir playback AAC/HE-AAC após essa última correção.
 
+## Diagnóstico adicional da ordem de alocação
+
+Uma execução posterior mostrou que o controle interno do `encoded_stream`
+ainda era alocado antes do AudioOutput:
+
+```text
+after_encoded_stream: dma_free=1831 dma_largest=480
+PCM DMA allocation: requested=512 free=1203 largest=480
+```
+
+O AudioEngine foi ajustado novamente para criar e inicializar o AudioOutput
+antes de qualquer alocação do `encoded_stream`. A imagem dessa alteração foi
+compilada; ainda falta gravá-la e repetir o playback físico.
+
 ## Repetição após a correção DMA
 
 Em nova tentativa física, a memória permaneceu saudável:

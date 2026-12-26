@@ -89,8 +89,9 @@ sessão temporária segue esta ordem:
 START
   → StreamTransport connect
   → DNS/TCP/TLS + certificate bundle + HTTP headers
-  → decoder e buffers de áudio
   → I²S/DMA
+  → encoded stream
+  → decoder e buffers de áudio
   → StreamTransport read
   → BUFFERING / PLAYING
 ```
@@ -256,11 +257,12 @@ total nem uma consequência do Discovery Worker: era fragmentação/insuficiênc
 do heap interno com capacidade DMA depois da abertura do decoder AAC.
 
 O caminho normal mantém o buffer PCM em `INTERNAL|DMA` e não move DMA para
-PSRAM. `AudioEngine` agora cria e inicializa o AudioOutput antes de abrir o
-decoder AAC, reservando primeiro o buffer PCM de 64 frames (512 bytes stereo
-S32) e os descritores I²S. `AudioOutputI2S` registra pedido, heap DMA livre e
-maior bloco antes da alocação. O diagnóstico I2S continua usando seus defaults
-próprios.
+PSRAM. `AudioEngine` agora cria e inicializa o AudioOutput antes de alocar o
+controle interno do encoded stream, abrir o decoder AAC ou criar os demais
+buffers. Assim, o buffer PCM de 64 frames (512 bytes stereo S32) e os
+descritores I²S são reservados primeiro. `AudioOutputI2S` registra pedido, heap
+DMA livre e maior bloco antes da alocação. O diagnóstico I2S continua usando
+seus defaults próprios.
 
 A confirmação física de AAC/HE-AAC, incluindo boot e reprodução após essa
 alteração, permanece dependente da placa conectada; o build ESP32-S3 é a

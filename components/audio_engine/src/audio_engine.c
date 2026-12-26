@@ -459,28 +459,6 @@ static esp_err_t session_pipeline_start(audio_engine_t *engine)
     if (engine->config.encoded_buffer_bytes == SIZE_MAX) {
         return ESP_ERR_INVALID_SIZE;
     }
-    const size_t encoded_storage_bytes =
-        engine->config.encoded_buffer_bytes + 1U;
-    engine->encoded_stream_control = heap_caps_calloc(
-        1U,
-        sizeof(*engine->encoded_stream_control),
-        AUDIO_ENGINE_INTERNAL_HEAP_CAPS);
-    engine->encoded_stream_storage = heap_caps_malloc(
-        encoded_storage_bytes,
-        AUDIO_ENGINE_PSRAM_HEAP_CAPS);
-    if (engine->encoded_stream_control == NULL ||
-        engine->encoded_stream_storage == NULL) {
-        return ESP_ERR_NO_MEM;
-    }
-    engine->encoded_stream = xStreamBufferCreateStatic(
-        encoded_storage_bytes,
-        1U,
-        engine->encoded_stream_storage,
-        engine->encoded_stream_control);
-    if (engine->encoded_stream == NULL) {
-        return ESP_ERR_NO_MEM;
-    }
-    log_memory_snapshot(engine, "after_encoded_stream");
 
     audio_output_i2s_config_t output_config = engine->config.output_config;
     output_config.mode = AUDIO_OUTPUT_I2S_MODE_EXTERNAL_PCM;
@@ -503,6 +481,35 @@ static esp_err_t session_pipeline_start(audio_engine_t *engine)
         return err;
     }
     log_memory_snapshot(engine, "after_i2s_before_decoder");
+
+    /*
+     * The stream control object is an internal allocation and can consume
+     * the same small DMA-capable heap used by the I2S descriptors/work
+     * buffer. Allocate it only after the DMA-owned I2S resources are safely
+     * reserved.
+     */
+    const size_t encoded_storage_bytes =
+        engine->config.encoded_buffer_bytes + 1U;
+    engine->encoded_stream_control = heap_caps_calloc(
+        1U,
+        sizeof(*engine->encoded_stream_control),
+        AUDIO_ENGINE_INTERNAL_HEAP_CAPS);
+    engine->encoded_stream_storage = heap_caps_malloc(
+        encoded_storage_bytes,
+        AUDIO_ENGINE_PSRAM_HEAP_CAPS);
+    if (engine->encoded_stream_control == NULL ||
+        engine->encoded_stream_storage == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    engine->encoded_stream = xStreamBufferCreateStatic(
+        encoded_storage_bytes,
+        1U,
+        engine->encoded_stream_storage,
+        engine->encoded_stream_control);
+    if (engine->encoded_stream == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    log_memory_snapshot(engine, "after_encoded_stream");
 
     audio_decoder_config_t decoder_config;
     audio_decoder_config_default(&decoder_config);
