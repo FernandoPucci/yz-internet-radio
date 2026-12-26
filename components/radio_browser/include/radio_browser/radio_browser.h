@@ -90,6 +90,12 @@ esp_err_t radio_browser_search(
     const radio_browser_search_request_t *request,
     radio_browser_search_response_t *response);
 
+esp_err_t radio_browser_search_until(
+    radio_browser_t *browser,
+    const radio_browser_search_request_t *request,
+    radio_browser_search_response_t *response,
+    uint64_t deadline_us);
+
 esp_err_t radio_browser_get_mirrors(
     radio_browser_t *browser,
     radio_browser_mirror_t *mirrors,

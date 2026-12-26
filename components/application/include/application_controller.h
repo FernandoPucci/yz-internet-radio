@@ -1,6 +1,7 @@
 #pragma once
 
 #include "application_events.h"
+#include "application_discovery.h"
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -30,6 +31,7 @@ typedef struct {
     uint32_t task_stack_size;
     UBaseType_t task_priority;
     station_manager_t *station_manager;
+    application_discovery_backend_t discovery_backend;
     application_command_sink_t command_sink;
     void *command_sink_context;
     application_system_sink_t system_sink;
@@ -96,4 +98,22 @@ esp_err_t application_controller_publish_environmental(
 esp_err_t application_controller_get_state(
     application_controller_t *controller,
     application_state_t *state);
+
+esp_err_t application_controller_request_search(
+    application_controller_t *controller,
+    const application_discovery_query_t *query,
+    uint64_t *discovery_request_id);
+
+esp_err_t application_controller_cancel_search(
+    application_controller_t *controller,
+    uint64_t discovery_request_id);
+
+esp_err_t application_controller_get_discovery_state(
+    application_controller_t *controller,
+    application_discovery_state_t *state);
+
+esp_err_t application_controller_get_discovery_result(
+    application_controller_t *controller,
+    application_station_token_t token,
+    application_station_view_t *view);
 

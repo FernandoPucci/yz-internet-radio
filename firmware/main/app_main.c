@@ -11,6 +11,7 @@
 #include "input_service.h"
 #include "wifi_service/wifi_service.h"
 #include "esp_check.h"
+#include "esp_heap_caps.h"
 #include "esp_idf_version.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -57,7 +58,114 @@ typedef struct {
 
 static firmware_context_t s_context;
 
+struct application_discovery_page {
+    radio_browser_search_response_t response;
+};
+
 static esp_err_t transition_to_main_ui(void *context);
+
+static esp_err_t discovery_backend_search(
+    const application_discovery_query_t *query,
+    uint64_t deadline_us,
+    application_discovery_page_t **page,
+    void *context)
+{
+    firmware_context_t *firmware = (firmware_context_t *)context;
+    if (query == NULL || page == NULL || firmware == NULL ||
+        firmware->radio_browser == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    *page = NULL;
+    struct application_discovery_page *created =
+        heap_caps_malloc_prefer(
+            sizeof(*created),
+            2U,
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (created == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    const radio_browser_search_request_t request = {
+        .name = query->name,
+        .country_code = query->country_code,
+        .tag = query->tag,
+        .offset = query->offset,
+        .limit = query->limit,
+        .hide_broken = false,
+    };
+    const esp_err_t err = radio_browser_search_until(
+        firmware->radio_browser,
+        &request,
+        &created->response,
+        deadline_us);
+    if (err != ESP_OK) {
+        heap_caps_free(created);
+        return err == RADIO_BROWSER_ERR_CANCELLED
+                   ? APPLICATION_DISCOVERY_ERR_CANCELLED
+                   : err == RADIO_BROWSER_ERR_DEADLINE
+                         ? APPLICATION_DISCOVERY_ERR_DEADLINE
+                         : err;
+    }
+    *page = (application_discovery_page_t *)created;
+    return ESP_OK;
+}
+
+static esp_err_t discovery_backend_page_get_info(
+    const application_discovery_page_t *page,
+    application_discovery_page_info_t *info,
+    void *context)
+{
+    (void)context;
+    if (page == NULL || info == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const struct application_discovery_page *concrete =
+        (const struct application_discovery_page *)page;
+    *info = (application_discovery_page_info_t) {
+        .count = concrete->response.count,
+        .offset = concrete->response.offset,
+        .limit = concrete->response.limit,
+        .has_more = concrete->response.has_more,
+    };
+    return ESP_OK;
+}
+
+static esp_err_t discovery_backend_page_copy_station(
+    const application_discovery_page_t *page,
+    size_t index,
+    station_t *station,
+    void *context)
+{
+    (void)context;
+    if (page == NULL || station == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const struct application_discovery_page *concrete =
+        (const struct application_discovery_page *)page;
+    if (index >= concrete->response.count) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    *station = concrete->response.results[index].station;
+    return ESP_OK;
+}
+
+static void discovery_backend_page_release(
+    application_discovery_page_t *page,
+    void *context)
+{
+    (void)context;
+    heap_caps_free(page);
+}
+
+static esp_err_t discovery_backend_cancel(void *context)
+{
+    firmware_context_t *firmware = (firmware_context_t *)context;
+    if (firmware == NULL || firmware->radio_browser == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const esp_err_t err = radio_browser_cancel(firmware->radio_browser);
+    return err == RADIO_BROWSER_ERR_CANCELLED ? ESP_OK : err;
+}
 
 static esp_err_t application_command_sink(
     const application_command_t *command,
@@ -1422,6 +1530,16 @@ static esp_err_t start_application_stack(firmware_context_t *firmware)
     application_controller_config_t application_config;
     application_controller_config_default(&application_config);
     application_config.station_manager = firmware->station_manager;
+    if (firmware->radio_browser != NULL) {
+        application_config.discovery_backend = (application_discovery_backend_t) {
+            .search = discovery_backend_search,
+            .page_get_info = discovery_backend_page_get_info,
+            .page_copy_station = discovery_backend_page_copy_station,
+            .page_release = discovery_backend_page_release,
+            .cancel = discovery_backend_cancel,
+            .context = firmware,
+        };
+    }
     application_config.command_sink = application_command_sink;
     application_config.command_sink_context = firmware;
 #if !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
