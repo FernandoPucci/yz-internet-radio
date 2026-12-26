@@ -14,6 +14,12 @@ dependência no `StationStorage`, no AudioEngine ou na UI.
 
 MP3, HLS e reprodução permanecem fora deste componente.
 
+As consultas são protegidas por um contador de operações ativas. `destroy`
+aguarda consultas já iniciadas antes de liberar o objeto; o chamador não deve
+iniciar novas chamadas usando o ponteiro depois de começar o `destroy`.
+`deinitialize` impede novas consultas, mas não cancela uma requisição HTTP já
+em andamento.
+
 ## Conversão
 
 `url_resolved` tem preferência sobre `url`. O `stationuuid` é mantido como

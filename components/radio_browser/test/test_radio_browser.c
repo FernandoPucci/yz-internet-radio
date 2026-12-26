@@ -25,7 +25,7 @@ static void test_search_url(void)
                url,
                "https://de1.api.radio-browser.info/json/stations/search?"
                "name=S%C3%A3o%20Paulo&countrycode=BR&tag=rock%20%26%20pop"
-               "&offset=40&limit=2&hidebroken=true&order=name&reverse=false") ==
+               "&offset=40&limit=3&hidebroken=true&order=name&reverse=false") ==
            0);
 }
 
@@ -119,12 +119,50 @@ static void test_invalid_documents(void)
                "{\"not\":\"an array\"}",
                strlen("{\"not\":\"an array\"}"),
                &response) == ESP_ERR_INVALID_RESPONSE);
+    assert(radio_browser_codec_parse_stations(
+               "[] trailing",
+               strlen("[] trailing"),
+               &response) == ESP_ERR_INVALID_RESPONSE);
     assert(radio_browser_codec_parse_servers(
                "[]",
                2U,
                mirrors,
                1U,
                &count) == ESP_ERR_NOT_FOUND);
+    assert(radio_browser_codec_parse_stations(
+               "[{\"stationuuid\":\"bad\",\"name\":\"\",\"url\":\"not-url\"}]",
+               strlen(
+                   "[{\"stationuuid\":\"bad\",\"name\":\"\",\"url\":\"not-url\"}]"),
+               &response) == ESP_ERR_INVALID_RESPONSE);
+}
+
+static void test_pagination_and_overflow_validation(void)
+{
+    const char *document =
+        "["
+        "{\"stationuuid\":\"one\",\"name\":\"One\",\"url\":\"https://one.example\"},"
+        "{\"stationuuid\":\"two\",\"name\":\"Two\",\"url\":\"https://two.example\"},"
+        "{\"stationuuid\":\"three\",\"name\":\"Three\",\"url\":\"https://three.example\"}"
+        "]";
+    radio_browser_search_response_t response = {
+        .limit = 2U,
+    };
+    assert(radio_browser_codec_parse_stations(
+               document,
+               strlen(document),
+               &response) == ESP_OK);
+    assert(response.count == 2U);
+    assert(response.has_more);
+    assert(strcmp(response.results[1].station.name, "Two") == 0);
+
+    const char *overflow =
+        "[{\"stationuuid\":\"bad-bitrate\",\"name\":\"Bad\","
+        "\"url\":\"https://bad.example\",\"bitrate\":4294968}]";
+    response = (radio_browser_search_response_t){0};
+    assert(radio_browser_codec_parse_stations(
+               overflow,
+               strlen(overflow),
+               &response) == ESP_ERR_INVALID_RESPONSE);
 }
 
 static void test_temporary_selection_and_promotion(void)
@@ -179,6 +217,7 @@ int main(void)
     test_server_discovery_codec();
     test_station_conversion();
     test_invalid_documents();
+    test_pagination_and_overflow_validation();
     test_temporary_selection_and_promotion();
     puts("radio_browser host tests: ok");
     return 0;

@@ -34,7 +34,10 @@ static bool append_encoded(
     static const char hex[] = "0123456789ABCDEF";
     for (size_t index = 0U; text[index] != '\0'; ++index) {
         const unsigned char byte = (unsigned char)text[index];
-        if (isalnum(byte) || byte == '-' || byte == '.' ||
+        if ((byte >= 'A' && byte <= 'Z') ||
+            (byte >= 'a' && byte <= 'z') ||
+            (byte >= '0' && byte <= '9') ||
+            byte == '-' || byte == '.' ||
             byte == '_' || byte == '~') {
             if (*length + 1U >= capacity) {
                 return false;
@@ -67,8 +70,7 @@ static bool append_uint(
 static bool valid_mirror_url(const char *url)
 {
     if (url == NULL || url[0] == '\0' ||
-        (strncmp(url, "https://", 8U) != 0 &&
-         strncmp(url, "http://", 7U) != 0)) {
+        strncmp(url, "https://", 8U) != 0) {
         return false;
     }
     for (size_t index = 0U; url[index] != '\0'; ++index) {
@@ -76,6 +78,11 @@ static bool valid_mirror_url(const char *url)
             (unsigned char)url[index] == 0x7FU) {
             return false;
         }
+    }
+    const char *authority = url + 8U;
+    if (*authority == '\0' || *authority == '/' ||
+        *authority == '?' || *authority == '#') {
+        return false;
     }
     return true;
 }
@@ -112,6 +119,29 @@ static bool mirror_exists(
     return false;
 }
 
+static cJSON *parse_json_document(const char *document, size_t length)
+{
+    const char *parse_end = NULL;
+    cJSON *root = cJSON_ParseWithLengthOpts(
+        document,
+        length,
+        &parse_end,
+        0);
+    if (root == NULL || parse_end == NULL) {
+        cJSON_Delete(root);
+        return NULL;
+    }
+    while ((size_t)(parse_end - document) < length &&
+           isspace((unsigned char)*parse_end)) {
+        ++parse_end;
+    }
+    if ((size_t)(parse_end - document) != length) {
+        cJSON_Delete(root);
+        return NULL;
+    }
+    return root;
+}
+
 esp_err_t radio_browser_codec_build_search_url(
     const char *mirror,
     const radio_browser_search_request_t *request,
@@ -131,6 +161,10 @@ esp_err_t radio_browser_codec_build_search_url(
             : request->limit > RADIO_BROWSER_MAX_RESULTS
                   ? RADIO_BROWSER_MAX_RESULTS
                   : request->limit;
+    const uint32_t wire_limit =
+        limit < RADIO_BROWSER_MAX_RESULTS
+            ? limit + 1U
+            : RADIO_BROWSER_MAX_WIRE_RESULTS;
     size_t length = 0U;
     url[0] = '\0';
     if (!append_text(
@@ -169,7 +203,7 @@ esp_err_t radio_browser_codec_build_search_url(
     if (!append_text(url, capacity, &length, "offset=") ||
         !append_uint(url, capacity, &length, request->offset) ||
         !append_text(url, capacity, &length, "&limit=") ||
-        !append_uint(url, capacity, &length, limit) ||
+        !append_uint(url, capacity, &length, wire_limit) ||
         !append_text(
             url,
             capacity,
@@ -194,7 +228,7 @@ esp_err_t radio_browser_codec_parse_servers(
         return ESP_ERR_INVALID_ARG;
     }
     *count = 0U;
-    cJSON *root = cJSON_ParseWithLength(document, length);
+    cJSON *root = parse_json_document(document, length);
     if (root == NULL || !cJSON_IsArray(root)) {
         cJSON_Delete(root);
         return ESP_ERR_INVALID_RESPONSE;
@@ -253,8 +287,11 @@ static bool copy_json_string(
     bool required)
 {
     const cJSON *item = cJSON_GetObjectItemCaseSensitive(object, key);
-    if (item == NULL || !cJSON_IsString(item) || item->valuestring == NULL) {
+    if (item == NULL) {
         return !required;
+    }
+    if (!cJSON_IsString(item) || item->valuestring == NULL) {
+        return false;
     }
     if (strlen(item->valuestring) >= capacity) {
         return false;
@@ -270,6 +307,12 @@ static bool is_http_url(const char *url)
          strncmp(url, "https://", 8U) != 0)) {
         return false;
     }
+    for (const char *cursor = url; *cursor != '\0'; ++cursor) {
+        if ((unsigned char)*cursor <= 0x20U ||
+            (unsigned char)*cursor == 0x7FU) {
+            return false;
+        }
+    }
     const char *authority = strstr(url, "://") + 3U;
     if (*authority == '\0') {
         return false;
@@ -278,15 +321,11 @@ static bool is_http_url(const char *url)
         if (*cursor == '/' || *cursor == '?' || *cursor == '#') {
             return cursor != authority;
         }
-        if ((unsigned char)*cursor <= 0x20U ||
-            (unsigned char)*cursor == 0x7FU) {
-            return false;
-        }
     }
     return true;
 }
 
-static void trim_copy(
+static bool trim_copy(
     char *destination,
     size_t capacity,
     const char *start,
@@ -301,10 +340,11 @@ static void trim_copy(
     }
     if (length >= capacity) {
         destination[0] = '\0';
-        return;
+        return false;
     }
     memcpy(destination, start, length);
     destination[length] = '\0';
+    return true;
 }
 
 static bool copy_tags(const cJSON *object, station_t *station)
@@ -320,11 +360,13 @@ static bool copy_tags(const cJSON *object, station_t *station)
             if (tag_count >= STATION_MAX_TAGS) {
                 return false;
             }
-            trim_copy(
-                station->tags[tag_count],
-                sizeof(station->tags[tag_count]),
-                start,
-                (size_t)(cursor - start));
+            if (!trim_copy(
+                    station->tags[tag_count],
+                    sizeof(station->tags[tag_count]),
+                    start,
+                    (size_t)(cursor - start))) {
+                return false;
+            }
             if (station->tags[tag_count][0] != '\0') {
                 ++tag_count;
             }
@@ -332,6 +374,33 @@ static bool copy_tags(const cJSON *object, station_t *station)
                 break;
             }
             start = cursor + 1U;
+        }
+    }
+    return true;
+}
+
+static bool valid_station_text(
+    const char *text,
+    size_t capacity,
+    bool required)
+{
+    if (text == NULL) {
+        return false;
+    }
+    size_t length = 0U;
+    while (length < capacity && text[length] != '\0') {
+        ++length;
+    }
+    if (length >= capacity) {
+        return false;
+    }
+    if (required && text[0] == '\0') {
+        return false;
+    }
+    for (size_t index = 0U; text[index] != '\0'; ++index) {
+        const unsigned char byte = (unsigned char)text[index];
+        if (byte < 0x20U || byte == 0x7FU) {
+            return false;
         }
     }
     return true;
@@ -380,6 +449,20 @@ static bool parse_station(
         sizeof(station.stream_url),
         "%s",
         stream_url);
+    if (!valid_station_text(
+            station.name,
+            sizeof(station.name),
+            true) ||
+        !valid_station_text(
+            station.provider_id,
+            sizeof(station.provider_id),
+            true) ||
+        !valid_station_text(
+            station.stream_url,
+            sizeof(station.stream_url),
+            true)) {
+        return false;
+    }
 
     const cJSON *homepage = cJSON_GetObjectItemCaseSensitive(
         object,
@@ -420,20 +503,49 @@ static bool parse_station(
         !copy_tags(object, &station)) {
         return false;
     }
+    if (!valid_station_text(
+            station.country,
+            sizeof(station.country),
+            false) ||
+        !valid_station_text(
+            station.language,
+            sizeof(station.language),
+            false) ||
+        !valid_station_text(
+            station.codec,
+            sizeof(station.codec),
+            false)) {
+        return false;
+    }
+    if (station.country_code[0] != '\0' &&
+        (strlen(station.country_code) != STATION_COUNTRY_CODE_MAX_LEN ||
+         !isalpha((unsigned char)station.country_code[0]) ||
+         !isalpha((unsigned char)station.country_code[1]))) {
+        return false;
+    }
 
     const cJSON *bitrate = cJSON_GetObjectItemCaseSensitive(
         object,
         "bitrate");
     if (bitrate != NULL && cJSON_IsNumber(bitrate)) {
-        if (bitrate->valuedouble < 0.0 ||
+        if (bitrate->valuedouble != bitrate->valuedouble ||
+            bitrate->valuedouble < 0.0 ||
             bitrate->valuedouble >
-                (double)UINT32_MAX / 1000.0 ||
+                (double)(UINT32_MAX / 1000U) ||
             bitrate->valuedouble != (double)(uint32_t)bitrate->valuedouble) {
             return false;
         }
         station.bitrate_bps = (uint32_t)bitrate->valuedouble * 1000U;
+    } else if (bitrate != NULL) {
+        return false;
     }
     const cJSON *hls = cJSON_GetObjectItemCaseSensitive(object, "hls");
+    if (hls != NULL &&
+        !cJSON_IsBool(hls) &&
+        (!cJSON_IsNumber(hls) ||
+         (hls->valuedouble != 0.0 && hls->valuedouble != 1.0))) {
+        return false;
+    }
     station.delivery =
         (cJSON_IsTrue(hls) ||
          (cJSON_IsNumber(hls) && hls->valuedouble != 0.0))
@@ -455,27 +567,43 @@ esp_err_t radio_browser_codec_parse_stations(
     }
     response->count = 0U;
     response->has_more = false;
-    cJSON *root = cJSON_ParseWithLength(document, length);
+    cJSON *root = parse_json_document(document, length);
     if (root == NULL || !cJSON_IsArray(root)) {
         cJSON_Delete(root);
         response->last_error = ESP_ERR_INVALID_RESPONSE;
         return response->last_error;
     }
     const cJSON *item = NULL;
+    size_t valid_count = 0U;
+    size_t item_count = 0U;
+    const size_t page_limit =
+        response->limit == 0U
+            ? RADIO_BROWSER_DEFAULT_LIMIT
+            : response->limit > RADIO_BROWSER_MAX_RESULTS
+                  ? RADIO_BROWSER_MAX_RESULTS
+                  : response->limit;
+    response->limit = (uint32_t)page_limit;
     cJSON_ArrayForEach(item, root) {
-        if (response->count >= RADIO_BROWSER_MAX_RESULTS) {
-            response->has_more = true;
-            break;
-        }
+        ++item_count;
         radio_browser_result_t result;
         if (parse_station(item, &result)) {
-            response->results[response->count++] = result;
+            if (valid_count < page_limit) {
+                response->results[response->count++] = result;
+            }
+            ++valid_count;
         }
     }
-    response->has_more =
-        response->has_more ||
-        (response->limit > 0U && response->count >= response->limit);
+    /*
+     * The request deliberately asks for one extra row. Count raw array
+     * entries here rather than only valid conversions, otherwise a malformed
+     * extra row could make the caller skip the next page.
+     */
+    response->has_more = item_count > page_limit;
     cJSON_Delete(root);
+    if (item_count > 0U && valid_count == 0U) {
+        response->last_error = ESP_ERR_INVALID_RESPONSE;
+        return response->last_error;
+    }
     response->last_error = ESP_OK;
     return ESP_OK;
 }

@@ -14,6 +14,7 @@
 #define RADIO_BROWSER_DEFAULT_LIMIT 20U
 #define RADIO_BROWSER_MAX_RESPONSE_BYTES (256U * 1024U)
 #define RADIO_BROWSER_USER_AGENT_MAX_LEN 63U
+#define RADIO_BROWSER_MAX_WIRE_RESULTS (RADIO_BROWSER_MAX_RESULTS + 1U)
 
 typedef struct radio_browser radio_browser_t;
 
@@ -56,6 +57,11 @@ esp_err_t radio_browser_create(
     const radio_browser_config_t *config);
 esp_err_t radio_browser_initialize(radio_browser_t *browser);
 esp_err_t radio_browser_deinitialize(radio_browser_t *browser);
+/*
+ * Deinitialization prevents new operations; an operation already in progress
+ * is allowed to finish. Destroy waits for those operations. The caller must
+ * not start a new operation after destroy begins.
+ */
 esp_err_t radio_browser_destroy(radio_browser_t *browser);
 
 /*

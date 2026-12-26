@@ -3,6 +3,7 @@
 #ifndef RADIO_BROWSER_HOST_TEST
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #else
 #define ESP_LOGW(tag, format, ...) ((void)(tag), (void)(format))
@@ -11,6 +12,7 @@
 #include "radio_browser_internal.h"
 
 #include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -42,6 +44,87 @@ static void browser_unlock(radio_browser_t *browser)
 #endif
 }
 
+static esp_err_t operation_enter(
+    radio_browser_t *browser,
+    bool require_initialized)
+{
+    if (browser_lock(browser) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    if (browser->destroying ||
+        (require_initialized && !browser->initialized)) {
+        browser_unlock(browser);
+        return ESP_ERR_INVALID_STATE;
+    }
+#ifndef RADIO_BROWSER_HOST_TEST
+    if (browser->active_operations == 0U) {
+        (void)xSemaphoreTake(browser->idle_signal, 0U);
+    }
+#endif
+    ++browser->active_operations;
+    browser_unlock(browser);
+    return ESP_OK;
+}
+
+static void operation_leave(radio_browser_t *browser)
+{
+    if (browser_lock(browser) != ESP_OK) {
+        return;
+    }
+    if (browser->active_operations > 0U) {
+        --browser->active_operations;
+    }
+    if (browser->active_operations == 0U) {
+#ifdef RADIO_BROWSER_HOST_TEST
+        (void)pthread_cond_broadcast(&browser->idle_signal);
+#else
+        (void)xSemaphoreGive(browser->idle_signal);
+#endif
+    }
+    browser_unlock(browser);
+}
+
+#ifndef RADIO_BROWSER_HOST_TEST
+static void *browser_malloc(size_t size)
+{
+    return heap_caps_malloc_prefer(
+        size,
+        2U,
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
+        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+
+static void *browser_realloc(void *memory, size_t size)
+{
+    return heap_caps_realloc_prefer(
+        memory,
+        size,
+        2U,
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
+        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+
+static void browser_free(void *memory)
+{
+    heap_caps_free(memory);
+}
+#else
+static __attribute__((unused)) void *browser_malloc(size_t size)
+{
+    return malloc(size);
+}
+
+static __attribute__((unused)) void *browser_realloc(void *memory, size_t size)
+{
+    return realloc(memory, size);
+}
+
+static void browser_free(void *memory)
+{
+    free(memory);
+}
+#endif
+
 static esp_err_t http_get(
     radio_browser_t *browser,
     const char *url,
@@ -63,7 +146,9 @@ static esp_err_t http_get(
     const esp_http_client_config_t config = {
         .url = url,
         .method = HTTP_METHOD_GET,
-        .timeout_ms = (int)browser->config.connection_timeout_ms,
+        .timeout_ms = browser->config.connection_timeout_ms > (uint32_t)INT_MAX
+                          ? INT_MAX
+                          : (int)browser->config.connection_timeout_ms,
         .buffer_size = 4096,
         .buffer_size_tx = 1024,
         .max_redirection_count = 2,
@@ -91,6 +176,14 @@ static esp_err_t http_get(
         (void)esp_http_client_cleanup(client);
         return err;
     }
+    err = esp_http_client_set_header(
+        client,
+        "Content-Type",
+        "application/json");
+    if (err != ESP_OK) {
+        (void)esp_http_client_cleanup(client);
+        return err;
+    }
 
     err = esp_http_client_open(client, 0);
     if (err != ESP_OK) {
@@ -98,40 +191,59 @@ static esp_err_t http_get(
         return err;
     }
     const int64_t content_length = esp_http_client_fetch_headers(client);
+    if (content_length < 0) {
+        err = ESP_FAIL;
+        goto cleanup;
+    }
     if (content_length > (int64_t)browser->config.max_response_bytes) {
         err = ESP_ERR_INVALID_SIZE;
         goto cleanup;
     }
     *status_code = esp_http_client_get_status_code(client);
 
+    const size_t max_capacity =
+        (size_t)browser->config.max_response_bytes + 1U;
     size_t capacity = content_length > 0
                           ? (size_t)content_length + 1U
-                          : 4096U;
+                          : max_capacity < 4096U ? max_capacity : 4096U;
     if (capacity > browser->config.max_response_bytes + 1U) {
         err = ESP_ERR_INVALID_SIZE;
         goto cleanup;
     }
-    char *response = malloc(capacity);
+    char *response = browser_malloc(capacity);
     if (response == NULL) {
         err = ESP_ERR_NO_MEM;
         goto cleanup;
     }
     size_t received = 0U;
     for (;;) {
-        if (received + 1U >= capacity) {
-            if (capacity >= browser->config.max_response_bytes + 1U) {
-                free(response);
+        if (content_length > 0 && received >= (size_t)content_length) {
+            break;
+        }
+        if (received >= browser->config.max_response_bytes) {
+            /*
+             * Read one byte beyond the configured limit so a chunked
+             * response exactly at the limit is accepted while an oversized
+             * response is rejected.
+             */
+            char extra = '\0';
+            const int extra_read = esp_http_client_read(client, &extra, 1);
+            if (extra_read < 0 || extra_read > 0) {
+                browser_free(response);
                 err = ESP_ERR_INVALID_SIZE;
                 goto cleanup;
             }
+            break;
+        }
+        if (received + 1U >= capacity) {
             size_t next_capacity = capacity * 2U;
             if (next_capacity < capacity ||
                 next_capacity > browser->config.max_response_bytes + 1U) {
                 next_capacity = browser->config.max_response_bytes + 1U;
             }
-            char *grown = realloc(response, next_capacity);
+            char *grown = browser_realloc(response, next_capacity);
             if (grown == NULL) {
-                free(response);
+                browser_free(response);
                 err = ESP_ERR_NO_MEM;
                 goto cleanup;
             }
@@ -143,7 +255,7 @@ static esp_err_t http_get(
             &response[received],
             (int)(capacity - received - 1U));
         if (read < 0) {
-            free(response);
+            browser_free(response);
             err = ESP_FAIL;
             goto cleanup;
         }
@@ -221,6 +333,21 @@ esp_err_t radio_browser_create(
         free(created);
         return ESP_ERR_NO_MEM;
     }
+#ifdef RADIO_BROWSER_HOST_TEST
+    if (pthread_cond_init(&created->idle_signal, NULL) != 0) {
+        (void)pthread_mutex_destroy(&created->mutex);
+        free(created);
+        return ESP_ERR_NO_MEM;
+    }
+#else
+    created->idle_signal = xSemaphoreCreateBinary();
+    if (created->idle_signal == NULL) {
+        vSemaphoreDelete(created->mutex);
+        free(created);
+        return ESP_ERR_NO_MEM;
+    }
+    (void)xSemaphoreGive(created->idle_signal);
+#endif
     created->config = effective;
     for (size_t index = 0U;
          index < sizeof(s_default_mirrors) / sizeof(s_default_mirrors[0]);
@@ -243,7 +370,7 @@ esp_err_t radio_browser_initialize(radio_browser_t *browser)
     if (browser_lock(browser) != ESP_OK) {
         return ESP_FAIL;
     }
-    if (browser->initialized) {
+    if (browser->destroying || browser->initialized) {
         browser_unlock(browser);
         return ESP_ERR_INVALID_STATE;
     }
@@ -260,6 +387,10 @@ esp_err_t radio_browser_deinitialize(radio_browser_t *browser)
     if (browser_lock(browser) != ESP_OK) {
         return ESP_FAIL;
     }
+    if (browser->destroying) {
+        browser_unlock(browser);
+        return ESP_ERR_INVALID_STATE;
+    }
     browser->initialized = false;
     browser_unlock(browser);
     return ESP_OK;
@@ -270,9 +401,42 @@ esp_err_t radio_browser_destroy(radio_browser_t *browser)
     if (browser == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (browser_lock(browser) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    if (browser->destroying) {
+        browser_unlock(browser);
+        return ESP_ERR_INVALID_STATE;
+    }
+    browser->destroying = true;
+    const bool wait_for_operations = browser->active_operations > 0U;
+    browser_unlock(browser);
+
 #ifdef RADIO_BROWSER_HOST_TEST
+    if (wait_for_operations) {
+        if (browser_lock(browser) != ESP_OK) {
+            return ESP_FAIL;
+        }
+        while (browser->active_operations > 0U) {
+            (void)pthread_cond_wait(&browser->idle_signal, &browser->mutex);
+        }
+        browser_unlock(browser);
+    }
+    (void)pthread_cond_destroy(&browser->idle_signal);
     (void)pthread_mutex_destroy(&browser->mutex);
 #else
+    if (wait_for_operations) {
+        (void)xSemaphoreTake(browser->idle_signal, portMAX_DELAY);
+        /*
+         * operation_leave gives the idle signal before releasing the mutex.
+         * Reacquire it once to ensure the last operation has fully exited.
+         */
+        if (browser_lock(browser) != ESP_OK) {
+            return ESP_FAIL;
+        }
+        browser_unlock(browser);
+    }
+    vSemaphoreDelete(browser->idle_signal);
     vSemaphoreDelete(browser->mutex);
 #endif
     free(browser);
@@ -284,16 +448,19 @@ esp_err_t radio_browser_discover(radio_browser_t *browser)
     if (browser == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (browser_lock(browser) != ESP_OK) {
-        return ESP_FAIL;
+    esp_err_t operation_err = operation_enter(browser, true);
+    if (operation_err != ESP_OK) {
+        return operation_err;
     }
-    const bool initialized = browser->initialized;
     radio_browser_mirror_t current[RADIO_BROWSER_MAX_MIRRORS];
-    const size_t current_count = browser->mirror_count;
-    memcpy(current, browser->mirrors, sizeof(current));
-    browser_unlock(browser);
-    if (!initialized) {
-        return ESP_ERR_INVALID_STATE;
+    size_t current_count = 0U;
+    if (browser_lock(browser) == ESP_OK) {
+        current_count = browser->mirror_count;
+        memcpy(current, browser->mirrors, sizeof(current));
+        browser_unlock(browser);
+    } else {
+        operation_leave(browser);
+        return ESP_FAIL;
     }
 
     radio_browser_mirror_t discovered[RADIO_BROWSER_MAX_MIRRORS] = {0};
@@ -344,11 +511,11 @@ esp_err_t radio_browser_discover(radio_browser_t *browser)
                         discovered[discovered_count++] = current[fallback];
                     }
                 }
-                free(body);
+                browser_free(body);
                 break;
             }
         }
-        free(body);
+        browser_free(body);
         last_error = err;
         ESP_LOGW(
             TAG,
@@ -358,17 +525,26 @@ esp_err_t radio_browser_discover(radio_browser_t *browser)
             esp_err_to_name(err));
     }
     if (discovered_count == 0U) {
+        operation_leave(browser);
         return last_error;
     }
     if (browser_lock(browser) != ESP_OK) {
+        operation_leave(browser);
         return ESP_FAIL;
     }
-    memcpy(
-        browser->mirrors,
-        discovered,
-        discovered_count * sizeof(discovered[0]));
-    browser->mirror_count = discovered_count;
+    if (browser->initialized && !browser->destroying) {
+        memcpy(
+            browser->mirrors,
+            discovered,
+            discovered_count * sizeof(discovered[0]));
+        browser->mirror_count = discovered_count;
+    } else {
+        browser_unlock(browser);
+        operation_leave(browser);
+        return ESP_ERR_INVALID_STATE;
+    }
     browser_unlock(browser);
+    operation_leave(browser);
     return ESP_OK;
 }
 
@@ -388,18 +564,21 @@ esp_err_t radio_browser_search(
             : request->limit > RADIO_BROWSER_MAX_RESULTS
                   ? RADIO_BROWSER_MAX_RESULTS
                   : request->limit;
+    esp_err_t operation_err = operation_enter(browser, true);
+    if (operation_err != ESP_OK) {
+        response->last_error = operation_err;
+        return operation_err;
+    }
+    radio_browser_mirror_t mirrors[RADIO_BROWSER_MAX_MIRRORS];
+    size_t mirror_count = 0U;
     if (browser_lock(browser) != ESP_OK) {
+        operation_leave(browser);
+        response->last_error = ESP_FAIL;
         return ESP_FAIL;
     }
-    const bool initialized = browser->initialized;
-    radio_browser_mirror_t mirrors[RADIO_BROWSER_MAX_MIRRORS];
-    const size_t mirror_count = browser->mirror_count;
+    mirror_count = browser->mirror_count;
     memcpy(mirrors, browser->mirrors, sizeof(mirrors));
     browser_unlock(browser);
-    if (!initialized) {
-        response->last_error = ESP_ERR_INVALID_STATE;
-        return response->last_error;
-    }
 
     esp_err_t last_error = ESP_ERR_NOT_FOUND;
     for (size_t index = 0U; index < mirror_count; ++index) {
@@ -423,9 +602,10 @@ esp_err_t radio_browser_search(
                 length,
                 response);
         }
-        free(body);
+        browser_free(body);
         if (err == ESP_OK) {
             response->last_error = ESP_OK;
+            operation_leave(browser);
             return ESP_OK;
         }
         last_error = err;
@@ -437,6 +617,7 @@ esp_err_t radio_browser_search(
             esp_err_to_name(err));
     }
     response->last_error = last_error;
+    operation_leave(browser);
     return last_error;
 }
 
@@ -450,12 +631,18 @@ esp_err_t radio_browser_get_mirrors(
         (mirrors == NULL && capacity > 0U)) {
         return ESP_ERR_INVALID_ARG;
     }
+    esp_err_t operation_err = operation_enter(browser, false);
+    if (operation_err != ESP_OK) {
+        return operation_err;
+    }
     if (browser_lock(browser) != ESP_OK) {
+        operation_leave(browser);
         return ESP_FAIL;
     }
     *count = browser->mirror_count;
     if (capacity < browser->mirror_count) {
         browser_unlock(browser);
+        operation_leave(browser);
         return ESP_ERR_INVALID_SIZE;
     }
     if (browser->mirror_count > 0U) {
@@ -465,6 +652,7 @@ esp_err_t radio_browser_get_mirrors(
             browser->mirror_count * sizeof(browser->mirrors[0]));
     }
     browser_unlock(browser);
+    operation_leave(browser);
     return ESP_OK;
 }
 

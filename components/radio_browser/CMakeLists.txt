@@ -8,6 +8,7 @@ idf_component_register(
         "src"
     REQUIRES
         esp_http_client
+        heap
         esp-tls
         freertos
         json
