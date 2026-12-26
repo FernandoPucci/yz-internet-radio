@@ -131,3 +131,21 @@ Não houve `Failed to verify peer certificate`, `esp-aes` ou falha de
 handshake nessa execução. A validação física confirma a abertura HTTPS e a
 inicialização do caminho PCM/I²S; a observação prolongada de áudio contínuo e
 as demais pesquisas da aplicação permanecem fora desta evidência.
+
+## Revalidação de estabilidade PCM — firmware `059790a`
+
+O buffer normal de 32 frames produziu cortes e cliques audíveis. Como o mbedTLS
+agora usa PSRAM, foi possível restaurar a margem de DMA para 4 descritores e
+256 frames:
+
+```text
+audio_i2s: PCM DMA allocation: requested=2048 free=34043 largest=31744
+audio_i2s: initialized ... dma_desc=4 dma_frames=256
+audio_engine: memory stage=playing ... dma_largest=16384
+audio_i2s: external PCM playback started
+```
+
+Na janela monitorada após essa alteração não houve erro de escrita I²S,
+timeout, underflow reportado, falha AES ou falha TLS. A avaliação subjetiva
+final da qualidade sonora fica pendente da confirmação do operador após a
+gravação.
