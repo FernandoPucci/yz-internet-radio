@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "station_manager/station_model.h"
+
 #define APPLICATION_AUDIO_METADATA_MAX_LEN 256U
 
 typedef enum {
@@ -43,6 +45,10 @@ typedef enum {
 typedef union {
     int32_t value;
     struct {
+        station_id_t station_id;
+        bool temporary;
+    } command;
+    struct {
         int32_t state;
         int32_t error;
         bool format_valid;
@@ -51,6 +57,8 @@ typedef union {
         uint8_t channels;
         uint8_t bits_per_sample;
         uint32_t bitrate_bps;
+        uint64_t request_id;
+        uint32_t session_generation;
     } audio;
 } application_event_payload_t;
 
@@ -98,6 +106,14 @@ typedef struct {
     bool audio_metadata_truncated;
     size_t audio_metadata_bytes;
     char audio_metadata[APPLICATION_AUDIO_METADATA_MAX_LEN + 1U];
+    uint64_t last_command_request_id;
+    uint64_t active_playback_request_id;
+    uint32_t active_session_generation;
+    bool playback_session_valid;
+    bool playback_station_valid;
+    station_t playback_station;
+    uint64_t last_command_error_request_id;
+    int32_t last_command_error;
     application_environmental_state_t environmental;
 } application_state_t;
 

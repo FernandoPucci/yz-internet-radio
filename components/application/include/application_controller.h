@@ -4,13 +4,22 @@
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "station_manager/station_manager.h"
 
 #include <stddef.h>
 #include <stdint.h>
 
 typedef struct application_controller application_controller_t;
+
+typedef struct {
+    application_event_t event;
+    uint64_t request_id;
+    bool station_valid;
+    station_t station;
+} application_command_t;
+
 typedef esp_err_t (*application_command_sink_t)(
-    const application_event_t *event,
+    const application_command_t *command,
     void *context);
 typedef esp_err_t (*application_system_sink_t)(
     const application_event_t *event,
@@ -20,6 +29,7 @@ typedef struct {
     uint32_t event_queue_length;
     uint32_t task_stack_size;
     UBaseType_t task_priority;
+    station_manager_t *station_manager;
     application_command_sink_t command_sink;
     void *command_sink_context;
     application_system_sink_t system_sink;
@@ -54,6 +64,16 @@ esp_err_t application_controller_destroy(
 esp_err_t application_controller_publish(
     application_controller_t *controller,
     const application_event_t *event);
+
+esp_err_t application_controller_request_play(
+    application_controller_t *controller,
+    station_id_t station_id,
+    bool temporary,
+    application_event_origin_t origin);
+
+esp_err_t application_controller_request_stop(
+    application_controller_t *controller,
+    application_event_origin_t origin);
 
 /*
  * Publishes only the latest metadata value. This operation is non-blocking;

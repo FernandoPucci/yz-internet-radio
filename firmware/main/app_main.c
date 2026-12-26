@@ -60,14 +60,14 @@ static firmware_context_t s_context;
 static esp_err_t transition_to_main_ui(void *context);
 
 static esp_err_t application_command_sink(
-    const application_event_t *event,
+    const application_command_t *command,
     void *context)
 {
     firmware_context_t *firmware = (firmware_context_t *)context;
-    if (event == NULL || firmware == NULL) {
+    if (command == NULL || firmware == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
-    switch (event->type) {
+    switch (command->event.type) {
     case APPLICATION_EVENT_AUDIO_TEST_TOGGLE:
         if (firmware->audio_output == NULL) {
             return ESP_ERR_INVALID_STATE;
@@ -75,7 +75,8 @@ static esp_err_t application_command_sink(
         return audio_output_i2s_toggle(firmware->audio_output);
     case APPLICATION_EVENT_AUDIO_PLAY:
 #if !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
-        if (firmware->audio_engine == NULL) {
+        if (firmware->audio_engine == NULL ||
+            !command->station_valid) {
             return ESP_ERR_INVALID_STATE;
         }
         if (firmware->wifi == NULL) {
@@ -91,7 +92,10 @@ static esp_err_t application_command_sink(
                 return ESP_ERR_INVALID_STATE;
             }
         }
-        return audio_engine_start(firmware->audio_engine);
+        return audio_engine_play(
+            firmware->audio_engine,
+            command->station.stream_url,
+            command->request_id);
 #else
         return ESP_ERR_NOT_SUPPORTED;
 #endif
@@ -100,7 +104,9 @@ static esp_err_t application_command_sink(
         if (firmware->audio_engine == NULL) {
             return ESP_ERR_INVALID_STATE;
         }
-        return audio_engine_stop(firmware->audio_engine);
+        return audio_engine_stop_request(
+            firmware->audio_engine,
+            command->request_id);
 #else
         return ESP_ERR_NOT_SUPPORTED;
 #endif
@@ -131,6 +137,8 @@ static void audio_engine_event_sink(
     audio_engine_state_t state,
     esp_err_t error,
     const audio_engine_snapshot_t *snapshot,
+    uint64_t request_id,
+    uint32_t session_generation,
     void *context)
 {
     firmware_context_t *firmware = (firmware_context_t *)context;
@@ -193,6 +201,8 @@ static void audio_engine_event_sink(
                     snapshot != NULL && snapshot->format_valid
                         ? snapshot->format.bitrate_bps
                         : 0U,
+                .request_id = request_id,
+                .session_generation = session_generation,
             },
         },
         .timestamp_us = esp_timer_get_time(),
@@ -253,7 +263,10 @@ static esp_err_t ui_command_sink(ui_command_t command, void *context)
         .type = event_type,
         .origin = APPLICATION_EVENT_ORIGIN_UI,
         .payload = {
-            .value = 0,
+            .command = {
+                .station_id = 0x0000000000000001ULL,
+                .temporary = false,
+            },
         },
         .timestamp_us = esp_timer_get_time(),
     };
@@ -519,17 +532,61 @@ static void cleanup_wifi_service(firmware_context_t *firmware)
     }
 }
 
-static void station_storage_boot_task(void *context)
+static esp_err_t start_radio_browser(firmware_context_t *firmware)
 {
-    firmware_context_t *firmware = (firmware_context_t *)context;
-    esp_err_t err = station_storage_initialize(firmware->station_storage);
+    radio_browser_config_t config;
+    radio_browser_config_default(&config);
+    esp_err_t err = radio_browser_create(
+        &firmware->radio_browser,
+        &config);
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "Radio Browser adapter unavailable; local catalog remains usable: %s",
+            esp_err_to_name(err));
+        return ESP_OK;
+    }
+    err = radio_browser_initialize(firmware->radio_browser);
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "Radio Browser adapter initialization failed: %s",
+            esp_err_to_name(err));
+        (void)radio_browser_destroy(firmware->radio_browser);
+        firmware->radio_browser = NULL;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t start_station_storage(firmware_context_t *firmware)
+{
+    esp_err_t err = station_manager_create(&firmware->station_manager);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = station_manager_initialize(firmware->station_manager);
+    if (err != ESP_OK) {
+        (void)station_manager_destroy(firmware->station_manager);
+        firmware->station_manager = NULL;
+        return err;
+    }
+
+    err = station_storage_create(&firmware->station_storage);
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "StationStorage creation failed; factory catalog remains in RAM: %s",
+            esp_err_to_name(err));
+        return ESP_OK;
+    }
+
+    err = station_storage_initialize(firmware->station_storage);
     if (err != ESP_OK) {
         ESP_LOGW(
             TAG,
             "StationStorage unavailable; factory catalog remains in RAM: %s",
             esp_err_to_name(err));
-        vTaskDelete(NULL);
-        return;
+        return ESP_OK;
     }
 
     station_manager_snapshot_t *snapshot = calloc(
@@ -537,9 +594,9 @@ static void station_storage_boot_task(void *context)
         sizeof(*snapshot));
     if (snapshot == NULL) {
         ESP_LOGW(TAG, "StationStorage snapshot allocation failed");
-        vTaskDelete(NULL);
-        return;
+        return ESP_OK;
     }
+
     station_storage_status_t status;
     err = station_storage_load(
         firmware->station_storage,
@@ -589,71 +646,6 @@ static void station_storage_boot_task(void *context)
             esp_err_to_name(err));
     }
     free(snapshot);
-    vTaskDelete(NULL);
-}
-
-static esp_err_t start_radio_browser(firmware_context_t *firmware)
-{
-    radio_browser_config_t config;
-    radio_browser_config_default(&config);
-    esp_err_t err = radio_browser_create(
-        &firmware->radio_browser,
-        &config);
-    if (err != ESP_OK) {
-        ESP_LOGW(
-            TAG,
-            "Radio Browser adapter unavailable; local catalog remains usable: %s",
-            esp_err_to_name(err));
-        return ESP_OK;
-    }
-    err = radio_browser_initialize(firmware->radio_browser);
-    if (err != ESP_OK) {
-        ESP_LOGW(
-            TAG,
-            "Radio Browser adapter initialization failed: %s",
-            esp_err_to_name(err));
-        (void)radio_browser_destroy(firmware->radio_browser);
-        firmware->radio_browser = NULL;
-    }
-    return ESP_OK;
-}
-
-static esp_err_t start_station_storage(firmware_context_t *firmware)
-{
-    esp_err_t err = station_manager_create(&firmware->station_manager);
-    if (err != ESP_OK) {
-        return err;
-    }
-    err = station_manager_initialize(firmware->station_manager);
-    if (err != ESP_OK) {
-        (void)station_manager_destroy(firmware->station_manager);
-        firmware->station_manager = NULL;
-        return err;
-    }
-
-    err = station_storage_create(&firmware->station_storage);
-    if (err != ESP_OK) {
-        ESP_LOGW(
-            TAG,
-            "StationStorage creation failed; factory catalog remains in RAM: %s",
-            esp_err_to_name(err));
-        return ESP_OK;
-    }
-    if (xTaskCreate(
-            station_storage_boot_task,
-            "station_storage",
-            4096,
-            firmware,
-            4,
-            NULL) != pdPASS) {
-        ESP_LOGW(
-            TAG,
-            "StationStorage task creation failed; factory catalog remains "
-            "in RAM");
-        (void)station_storage_destroy(firmware->station_storage);
-        firmware->station_storage = NULL;
-        return ESP_OK;
-    }
     return ESP_OK;
 }
 
@@ -1429,6 +1421,7 @@ static esp_err_t start_application_stack(firmware_context_t *firmware)
 {
     application_controller_config_t application_config;
     application_controller_config_default(&application_config);
+    application_config.station_manager = firmware->station_manager;
     application_config.command_sink = application_command_sink;
     application_config.command_sink_context = firmware;
 #if !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC

@@ -35,6 +35,8 @@ typedef struct {
 typedef struct {
     audio_engine_state_t state;
     bool session_active;
+    uint64_t request_id;
+    uint32_t session_generation;
     uint8_t volume_percent;
     bool format_valid;
     audio_decoder_format_t format;
@@ -49,6 +51,8 @@ typedef void (*audio_engine_event_sink_t)(
     audio_engine_state_t state,
     esp_err_t error,
     const audio_engine_snapshot_t *snapshot,
+    uint64_t request_id,
+    uint32_t session_generation,
     void *context);
 
 typedef void (*audio_engine_metadata_sink_t)(
@@ -67,7 +71,14 @@ esp_err_t audio_engine_create(
     void *metadata_context);
 esp_err_t audio_engine_initialize(audio_engine_t *engine);
 esp_err_t audio_engine_start(audio_engine_t *engine);
+esp_err_t audio_engine_play(
+    audio_engine_t *engine,
+    const char *stream_url,
+    uint64_t request_id);
 esp_err_t audio_engine_stop(audio_engine_t *engine);
+esp_err_t audio_engine_stop_request(
+    audio_engine_t *engine,
+    uint64_t request_id);
 esp_err_t audio_engine_set_volume(
     audio_engine_t *engine,
     uint8_t volume_percent);

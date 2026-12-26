@@ -6,5 +6,6 @@ idf_component_register(
     REQUIRES
         encoder
         freertos
+        station_manager
 )
 

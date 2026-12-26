@@ -24,13 +24,264 @@ struct application_controller {
     application_state_t state;
     volatile bool running;
     bool task_started;
+    bool transition_pending;
+    uint64_t pending_request_id;
+    application_event_type_t pending_command;
+    bool pending_station_valid;
+    station_t pending_station;
+    bool retiring_session_valid;
+    uint64_t retiring_request_id;
+    uint32_t retiring_session_generation;
 };
+
+static bool audio_event_matches_locked(
+    const application_controller_t *controller,
+    const application_event_t *event)
+{
+    const uint64_t request_id = event->payload.audio.request_id;
+    const uint32_t session_generation =
+        event->payload.audio.session_generation;
+    const application_playback_state_t state =
+        (application_playback_state_t)event->payload.audio.state;
+
+    if (controller->state.playback_session_valid &&
+        request_id == controller->state.active_playback_request_id &&
+        session_generation == controller->state.active_session_generation) {
+        return true;
+    }
+    if (controller->retiring_session_valid &&
+        state == APPLICATION_PLAYBACK_STATE_ERROR &&
+        request_id == controller->retiring_request_id &&
+        session_generation == controller->retiring_session_generation) {
+        return true;
+    }
+
+    if (controller->transition_pending &&
+        request_id == controller->pending_request_id) {
+        return true;
+    }
+
+    /*
+     * Shutdown initiated outside the application command queue uses request
+     * zero. It may complete the currently active session, but it must not
+     * make an unrelated stale event current.
+     */
+    return request_id == 0U &&
+           controller->state.playback_session_valid &&
+           ((state == APPLICATION_PLAYBACK_STATE_STOPPING &&
+             session_generation ==
+                 controller->state.active_session_generation) ||
+            (state == APPLICATION_PLAYBACK_STATE_STANDBY &&
+             session_generation == 0U));
+}
+
+static void update_audio_state_locked(
+    application_controller_t *controller,
+    const application_event_t *event)
+{
+    if (!audio_event_matches_locked(controller, event)) {
+        return;
+    }
+
+    const application_playback_state_t state =
+        (application_playback_state_t)event->payload.audio.state;
+    const uint64_t request_id = event->payload.audio.request_id;
+    const uint32_t session_generation =
+        event->payload.audio.session_generation;
+    const bool active_identity =
+        controller->state.playback_session_valid &&
+        request_id == controller->state.active_playback_request_id &&
+        session_generation == controller->state.active_session_generation;
+    const bool retiring_identity =
+        controller->retiring_session_valid &&
+        request_id == controller->retiring_request_id &&
+        session_generation == controller->retiring_session_generation;
+
+    if (controller->transition_pending &&
+        request_id == controller->pending_request_id) {
+        if (controller->pending_command == APPLICATION_EVENT_AUDIO_PLAY &&
+            (state == APPLICATION_PLAYBACK_STATE_CONNECTING ||
+             state == APPLICATION_PLAYBACK_STATE_BUFFERING ||
+             state == APPLICATION_PLAYBACK_STATE_PLAYING) &&
+            session_generation != 0U) {
+            controller->state.active_playback_request_id = request_id;
+            controller->state.active_session_generation =
+                session_generation;
+            controller->state.playback_session_valid = true;
+            if (controller->pending_station_valid) {
+                controller->state.playback_station =
+                    controller->pending_station;
+                controller->state.playback_station_valid = true;
+                controller->pending_station_valid = false;
+            }
+            controller->transition_pending = false;
+        } else if (controller->pending_command == APPLICATION_EVENT_AUDIO_STOP &&
+                   state == APPLICATION_PLAYBACK_STATE_STANDBY) {
+            controller->state.active_playback_request_id = 0U;
+            controller->state.active_session_generation = 0U;
+            controller->state.playback_session_valid = false;
+            controller->state.playback_station_valid = false;
+            controller->pending_station_valid = false;
+            controller->transition_pending = false;
+        } else if (state == APPLICATION_PLAYBACK_STATE_STOPPING &&
+                   (controller->pending_command == APPLICATION_EVENT_AUDIO_PLAY ||
+                    controller->pending_command == APPLICATION_EVENT_AUDIO_STOP)) {
+            /*
+             * This is the commit point of a replacement/stop.  Events from
+             * the previous session are no longer authoritative from here.
+             * A replacement remains pending until its new generation is
+             * published.
+             */
+            controller->state.active_playback_request_id = 0U;
+            controller->state.active_session_generation = 0U;
+            controller->state.playback_session_valid = false;
+            if (controller->pending_command == APPLICATION_EVENT_AUDIO_PLAY &&
+                controller->pending_station_valid) {
+                controller->state.playback_station =
+                    controller->pending_station;
+                controller->state.playback_station_valid = true;
+            }
+        } else if (state == APPLICATION_PLAYBACK_STATE_ERROR &&
+                   session_generation == 0U) {
+            controller->state.active_playback_request_id = 0U;
+            controller->state.active_session_generation = 0U;
+            controller->state.playback_session_valid = false;
+            if (controller->pending_command == APPLICATION_EVENT_AUDIO_PLAY &&
+                controller->pending_station_valid) {
+                controller->state.playback_station =
+                    controller->pending_station;
+                controller->state.playback_station_valid = true;
+                controller->pending_station_valid = false;
+            }
+            controller->transition_pending = false;
+        }
+    }
+
+    if (state == APPLICATION_PLAYBACK_STATE_ERROR &&
+        active_identity) {
+        controller->state.playback_session_valid = false;
+        controller->state.active_playback_request_id = 0U;
+        controller->state.active_session_generation = 0U;
+    }
+    if (state == APPLICATION_PLAYBACK_STATE_STOPPING &&
+        active_identity) {
+        controller->retiring_session_valid = true;
+        controller->retiring_request_id = request_id;
+        controller->retiring_session_generation = session_generation;
+        controller->state.playback_session_valid = false;
+        controller->state.active_playback_request_id = 0U;
+        controller->state.active_session_generation = 0U;
+    }
+    if (state == APPLICATION_PLAYBACK_STATE_ERROR &&
+        retiring_identity) {
+        controller->retiring_session_valid = false;
+        controller->retiring_request_id = 0U;
+        controller->retiring_session_generation = 0U;
+    }
+
+    controller->state.playback_state = state;
+    controller->state.playback_error = event->payload.audio.error;
+    controller->state.audio_format_valid =
+        event->payload.audio.format_valid;
+    if (event->payload.audio.format_valid) {
+        controller->state.audio_codec =
+            (application_audio_codec_t)event->payload.audio.codec;
+        controller->state.audio_sample_rate_hz =
+            event->payload.audio.sample_rate_hz;
+        controller->state.audio_channels =
+            event->payload.audio.channels;
+        controller->state.audio_bits_per_sample =
+            event->payload.audio.bits_per_sample;
+        controller->state.audio_bitrate_bps =
+            event->payload.audio.bitrate_bps;
+    } else {
+        controller->state.audio_codec =
+            APPLICATION_AUDIO_CODEC_UNKNOWN;
+        controller->state.audio_sample_rate_hz = 0U;
+        controller->state.audio_channels = 0U;
+        controller->state.audio_bits_per_sample = 0U;
+        controller->state.audio_bitrate_bps = 0U;
+    }
+    if (state == APPLICATION_PLAYBACK_STATE_CONNECTING ||
+        state == APPLICATION_PLAYBACK_STATE_STANDBY ||
+        state == APPLICATION_PLAYBACK_STATE_ERROR) {
+        controller->state.audio_metadata_valid = false;
+        controller->state.audio_metadata_truncated = false;
+        controller->state.audio_metadata_bytes = 0U;
+        controller->state.audio_metadata[0] = '\0';
+    }
+    if (state == APPLICATION_PLAYBACK_STATE_STANDBY &&
+        !controller->transition_pending) {
+        controller->state.playback_station_valid = false;
+    }
+}
+
+static void record_command_error(
+    application_controller_t *controller,
+    uint64_t request_id,
+    esp_err_t error)
+{
+    if (xSemaphoreTake(controller->state_mutex, portMAX_DELAY) != pdTRUE) {
+        return;
+    }
+    controller->state.last_command_error_request_id = request_id;
+    controller->state.last_command_error = (int32_t)error;
+    xSemaphoreGive(controller->state_mutex);
+}
+
+static esp_err_t resolve_playback_station(
+    application_controller_t *controller,
+    const application_event_t *event,
+    station_t *station)
+{
+    if (controller->config.station_manager == NULL ||
+        station == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    const station_id_t station_id = event->payload.command.station_id;
+    if (station_id == 0U) {
+        return STATION_MANAGER_ERR_INVALID_ID;
+    }
+
+    esp_err_t err;
+    if (event->payload.command.temporary) {
+        err = station_manager_get_selected(
+            controller->config.station_manager,
+            station);
+        if (err != ESP_OK) {
+            return err;
+        }
+        if (station->id != station_id || station->favorite) {
+            return ESP_ERR_NOT_FOUND;
+        }
+    } else {
+        err = station_manager_get(
+            controller->config.station_manager,
+            station_id,
+            station);
+        if (err != ESP_OK) {
+            return err;
+        }
+        if (!station->favorite) {
+            return STATION_MANAGER_ERR_INVALID_STATION;
+        }
+    }
+    if (station->delivery == STATION_DELIVERY_HLS) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    return ESP_OK;
+}
 
 static void update_state(
     application_controller_t *controller,
     const application_event_t *event)
 {
     bool dispatch_system_event = false;
+    bool dispatch_command = false;
+    application_command_t command = {
+        .event = *event,
+    };
 
     if (xSemaphoreTake(controller->state_mutex, portMAX_DELAY) != pdTRUE) {
         return;
@@ -70,48 +321,17 @@ static void update_state(
         ++controller->state.button_long_press_count;
         break;
     case APPLICATION_EVENT_AUDIO_TEST_TOGGLE:
+        break;
     case APPLICATION_EVENT_AUDIO_PLAY:
     case APPLICATION_EVENT_AUDIO_STOP:
+        command.request_id = ++controller->state.last_command_request_id;
+        dispatch_command = true;
         break;
     case APPLICATION_EVENT_AUDIO_STATE_CHANGED:
         if (event->payload.audio.state >=
                 APPLICATION_PLAYBACK_STATE_STANDBY &&
             event->payload.audio.state <= APPLICATION_PLAYBACK_STATE_ERROR) {
-            controller->state.playback_state =
-                (application_playback_state_t)event->payload.audio.state;
-            controller->state.playback_error = event->payload.audio.error;
-            controller->state.audio_format_valid =
-                event->payload.audio.format_valid;
-            if (event->payload.audio.format_valid) {
-                controller->state.audio_codec =
-                    (application_audio_codec_t)event->payload.audio.codec;
-                controller->state.audio_sample_rate_hz =
-                    event->payload.audio.sample_rate_hz;
-                controller->state.audio_channels =
-                    event->payload.audio.channels;
-                controller->state.audio_bits_per_sample =
-                    event->payload.audio.bits_per_sample;
-                controller->state.audio_bitrate_bps =
-                    event->payload.audio.bitrate_bps;
-            } else {
-                controller->state.audio_codec =
-                    APPLICATION_AUDIO_CODEC_UNKNOWN;
-                controller->state.audio_sample_rate_hz = 0U;
-                controller->state.audio_channels = 0U;
-                controller->state.audio_bits_per_sample = 0U;
-                controller->state.audio_bitrate_bps = 0U;
-            }
-            if (event->payload.audio.state ==
-                    APPLICATION_PLAYBACK_STATE_CONNECTING ||
-                event->payload.audio.state ==
-                    APPLICATION_PLAYBACK_STATE_STANDBY ||
-                event->payload.audio.state ==
-                    APPLICATION_PLAYBACK_STATE_ERROR) {
-                controller->state.audio_metadata_valid = false;
-                controller->state.audio_metadata_truncated = false;
-                controller->state.audio_metadata_bytes = 0U;
-                controller->state.audio_metadata[0] = '\0';
-            }
+            update_audio_state_locked(controller, event);
         }
         break;
     case APPLICATION_EVENT_NONE:
@@ -143,18 +363,72 @@ static void update_state(
         }
     }
 
-    if ((event->type == APPLICATION_EVENT_AUDIO_TEST_TOGGLE ||
-         event->type == APPLICATION_EVENT_AUDIO_PLAY ||
-         event->type == APPLICATION_EVENT_AUDIO_STOP) &&
-        controller->config.command_sink != NULL) {
+    if (event->type == APPLICATION_EVENT_AUDIO_TEST_TOGGLE) {
+        command.request_id = 0U;
+        dispatch_command = true;
+    }
+
+    if (dispatch_command) {
+        if (controller->config.command_sink == NULL) {
+            if (event->type == APPLICATION_EVENT_AUDIO_PLAY ||
+                event->type == APPLICATION_EVENT_AUDIO_STOP) {
+                record_command_error(
+                    controller,
+                    command.request_id,
+                    ESP_ERR_INVALID_STATE);
+            }
+            return;
+        }
+        if (event->type == APPLICATION_EVENT_AUDIO_PLAY) {
+            const esp_err_t resolve_err = resolve_playback_station(
+                controller,
+                event,
+                &command.station);
+            if (resolve_err != ESP_OK) {
+                record_command_error(
+                    controller,
+                    command.request_id,
+                    resolve_err);
+                ESP_LOGW(
+                    TAG,
+                    "playback station resolution failed: %s",
+                    esp_err_to_name(resolve_err));
+                return;
+            }
+            command.station_valid = true;
+        }
+
         const esp_err_t err = controller->config.command_sink(
-            event,
+            &command,
             controller->config.command_sink_context);
         if (err != ESP_OK) {
+            if (event->type == APPLICATION_EVENT_AUDIO_PLAY ||
+                event->type == APPLICATION_EVENT_AUDIO_STOP) {
+                record_command_error(controller, command.request_id, err);
+            }
             ESP_LOGW(
                 TAG,
                 "application command failed: %s",
                 esp_err_to_name(err));
+            return;
+        }
+
+        if (event->type == APPLICATION_EVENT_AUDIO_PLAY ||
+            event->type == APPLICATION_EVENT_AUDIO_STOP) {
+            if (xSemaphoreTake(
+                    controller->state_mutex,
+                    portMAX_DELAY) == pdTRUE) {
+                controller->transition_pending = true;
+                controller->pending_request_id = command.request_id;
+                controller->pending_command = event->type;
+                if (event->type == APPLICATION_EVENT_AUDIO_PLAY) {
+                    controller->pending_station = command.station;
+                    controller->pending_station_valid = true;
+                } else {
+                    controller->pending_station_valid = false;
+                }
+                xSemaphoreGive(controller->state_mutex);
+            }
         }
     }
 }
@@ -423,6 +697,42 @@ esp_err_t application_controller_publish(
     }
 
     return ESP_OK;
+}
+
+esp_err_t application_controller_request_play(
+    application_controller_t *controller,
+    station_id_t station_id,
+    bool temporary,
+    application_event_origin_t origin)
+{
+    if (controller == NULL || station_id == 0U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const application_event_t event = {
+        .type = APPLICATION_EVENT_AUDIO_PLAY,
+        .origin = origin,
+        .payload = {
+            .command = {
+                .station_id = station_id,
+                .temporary = temporary,
+            },
+        },
+    };
+    return application_controller_publish(controller, &event);
+}
+
+esp_err_t application_controller_request_stop(
+    application_controller_t *controller,
+    application_event_origin_t origin)
+{
+    if (controller == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const application_event_t event = {
+        .type = APPLICATION_EVENT_AUDIO_STOP,
+        .origin = origin,
+    };
+    return application_controller_publish(controller, &event);
 }
 
 esp_err_t application_controller_publish_audio_metadata(

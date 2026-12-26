@@ -10,6 +10,7 @@
 #include "freertos/task.h"
 
 #include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -43,11 +44,14 @@ typedef struct {
     audio_engine_command_type_t type;
     esp_err_t error;
     uint32_t generation;
+    uint64_t request_id;
+    char stream_url[STREAM_TRANSPORT_URL_MAX_LEN];
 } audio_engine_command_t;
 
 typedef struct {
     struct audio_engine *engine;
     uint32_t generation;
+    uint64_t request_id;
 } audio_engine_session_context_t;
 
 struct audio_engine {
@@ -87,6 +91,7 @@ struct audio_engine {
     esp_err_t session_failure_error;
     uint32_t requested_generation;
     uint32_t active_generation;
+    uint64_t active_request_id;
     audio_engine_session_context_t session_context;
     audio_engine_snapshot_t snapshot;
 };
@@ -136,13 +141,17 @@ static void publish_event(
     audio_engine_t *engine,
     audio_engine_state_t state,
     esp_err_t error,
-    const audio_engine_snapshot_t *snapshot)
+    const audio_engine_snapshot_t *snapshot,
+    uint64_t request_id,
+    uint32_t session_generation)
 {
     if (engine->event_sink != NULL) {
         engine->event_sink(
             state,
             error,
             snapshot,
+            request_id,
+            session_generation,
             engine->event_context);
     }
 }
@@ -162,19 +171,29 @@ static bool decoder_formats_equal(
 static void set_state(
     audio_engine_t *engine,
     audio_engine_state_t state,
-    esp_err_t error)
+    esp_err_t error,
+    uint64_t request_id,
+    uint32_t session_generation)
 {
     audio_engine_snapshot_t event_snapshot = {0};
     if (xSemaphoreTake(engine->state_mutex, pdMS_TO_TICKS(100)) ==
         pdTRUE) {
         engine->snapshot.state = state;
+        engine->snapshot.request_id = request_id;
+        engine->snapshot.session_generation = session_generation;
         if (error != ESP_OK) {
             engine->snapshot.last_error = error;
         }
         event_snapshot = engine->snapshot;
         xSemaphoreGive(engine->state_mutex);
     }
-    publish_event(engine, state, error, &event_snapshot);
+    publish_event(
+        engine,
+        state,
+        error,
+        &event_snapshot,
+        request_id,
+        session_generation);
 
     if (state == AUDIO_ENGINE_STATE_PLAYING) {
         log_memory_snapshot(engine, "playing");
@@ -185,13 +204,23 @@ static esp_err_t enqueue_command(
     audio_engine_t *engine,
     audio_engine_command_type_t type,
     esp_err_t error,
-    uint32_t generation)
+    uint32_t generation,
+    uint64_t request_id,
+    const char *stream_url)
 {
-    const audio_engine_command_t command = {
+    audio_engine_command_t command = {
         .type = type,
         .error = error,
         .generation = generation,
+        .request_id = request_id,
     };
+    if (stream_url != NULL) {
+        (void)snprintf(
+            command.stream_url,
+            sizeof(command.stream_url),
+            "%s",
+            stream_url);
+    }
     return xQueueSend(engine->command_queue, &command, 0) == pdPASS
                ? ESP_OK
                : ESP_ERR_TIMEOUT;
@@ -218,7 +247,9 @@ static void request_session_failure(
                 engine,
                 AUDIO_ENGINE_COMMAND_SESSION_FAILURE,
                 error,
-                generation) != ESP_OK) {
+                generation,
+                engine->active_request_id,
+                NULL) != ESP_OK) {
             ESP_LOGE(TAG, "failed to enqueue session failure: %s",
                      esp_err_to_name(error));
         }
@@ -236,6 +267,7 @@ static esp_err_t transport_audio_sink(
         session_context != NULL ? session_context->engine : NULL;
     if (engine == NULL || data == NULL || bytes == 0U ||
         session_context->generation != engine->active_generation ||
+        session_context->request_id != engine->active_request_id ||
         !engine->session_accepting || engine->encoded_stream == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -283,6 +315,7 @@ static void transport_metadata_sink(
         session_context != NULL ? session_context->engine : NULL;
     if (engine == NULL || metadata == NULL || bytes == 0U ||
         session_context->generation != engine->active_generation ||
+        session_context->request_id != engine->active_request_id ||
         !engine->session_accepting) {
         return;
     }
@@ -344,7 +377,12 @@ static esp_err_t decoder_pcm_sink(
         if (format_err != ESP_OK) {
             return format_err;
         }
-        set_state(engine, AUDIO_ENGINE_STATE_BUFFERING, ESP_OK);
+        set_state(
+            engine,
+            AUDIO_ENGINE_STATE_BUFFERING,
+            ESP_OK,
+            engine->active_request_id,
+            engine->active_generation);
     }
 
     const int16_t *input_samples = (const int16_t *)pcm;
@@ -387,7 +425,9 @@ static esp_err_t decoder_pcm_sink(
             engine,
             format_event_snapshot.state,
             ESP_OK,
-            &format_event_snapshot);
+            &format_event_snapshot,
+            engine->active_request_id,
+            engine->active_generation);
     }
 
     audio_output_i2s_snapshot_t output_snapshot;
@@ -402,7 +442,12 @@ static esp_err_t decoder_pcm_sink(
         if (start_err != ESP_OK) {
             return start_err;
         }
-        set_state(engine, AUDIO_ENGINE_STATE_PLAYING, ESP_OK);
+        set_state(
+            engine,
+            AUDIO_ENGINE_STATE_PLAYING,
+            ESP_OK,
+            engine->active_request_id,
+            engine->active_generation);
     }
     return ESP_OK;
 }
@@ -529,7 +574,12 @@ static void session_task(void *context)
     if (err == ESP_OK &&
         engine->session_running &&
         engine->session_accepting) {
-        set_state(engine, AUDIO_ENGINE_STATE_BUFFERING, ESP_OK);
+        set_state(
+            engine,
+            AUDIO_ENGINE_STATE_BUFFERING,
+            ESP_OK,
+            engine->active_request_id,
+            engine->active_generation);
     }
 
     while (err == ESP_OK &&
@@ -719,6 +769,7 @@ static esp_err_t session_cleanup(
         engine->output == NULL) {
         free_session_buffers(engine);
         engine->active_generation = 0U;
+        engine->active_request_id = 0U;
     }
     if (xSemaphoreTake(engine->state_mutex, pdMS_TO_TICKS(100)) ==
         pdTRUE) {
@@ -730,6 +781,7 @@ static esp_err_t session_cleanup(
     engine->session_failure_error = ESP_OK;
     engine->stop_requested = false;
     engine->session_context.engine = NULL;
+    engine->session_context.request_id = 0U;
     log_memory_snapshot(
         engine,
         requested_error == ESP_OK
@@ -744,16 +796,19 @@ static esp_err_t session_cleanup(
 
 static esp_err_t session_start(
     audio_engine_t *engine,
-    uint32_t generation)
+    uint32_t generation,
+    uint64_t request_id,
+    const char *stream_url)
 {
     stream_transport_config_t transport_config;
     stream_transport_config_default(&transport_config);
-    transport_config.url = engine->config.stream_url;
+    transport_config.url = stream_url;
     transport_config.audio_sink = transport_audio_sink;
     transport_config.metadata_sink = transport_metadata_sink;
     transport_config.event_sink = transport_event_sink;
     engine->session_context.engine = engine;
     engine->session_context.generation = generation;
+    engine->session_context.request_id = request_id;
     transport_config.sink_context = &engine->session_context;
     esp_err_t err = stream_transport_create(
         &engine->transport,
@@ -767,6 +822,7 @@ static esp_err_t session_start(
     }
 
     engine->active_generation = generation;
+    engine->active_request_id = request_id;
     engine->decode_pending_size = 0U;
     engine->session_failure_requested = false;
     engine->session_failure_error = ESP_OK;
@@ -826,6 +882,7 @@ static void control_task(void *context)
                 .type = AUDIO_ENGINE_COMMAND_SESSION_FAILURE,
                 .error = engine->session_failure_error,
                 .generation = engine->active_generation,
+                .request_id = engine->active_request_id,
             };
         }
 
@@ -850,9 +907,8 @@ static void control_task(void *context)
             break;
         }
 
-        if (command.type != AUDIO_ENGINE_COMMAND_SHUTDOWN &&
-            command.generation != engine->requested_generation &&
-            command.generation != engine->active_generation) {
+        if (command.type == AUDIO_ENGINE_COMMAND_START &&
+            command.generation != engine->requested_generation) {
             ESP_LOGW(
                 TAG,
                 "ignoring stale command type=%d generation=%" PRIu32
@@ -866,15 +922,16 @@ static void control_task(void *context)
 
         if (command.type == AUDIO_ENGINE_COMMAND_START) {
             engine->start_requested = false;
-            audio_engine_snapshot_t snapshot;
-            if (audio_engine_get_snapshot(engine, &snapshot) != ESP_OK ||
-                (snapshot.state != AUDIO_ENGINE_STATE_CONNECTING &&
-                 snapshot.state != AUDIO_ENGINE_STATE_IDLE &&
-                 snapshot.state != AUDIO_ENGINE_STATE_ERROR)) {
-                continue;
-            }
             xSemaphoreTake(engine->lifecycle_mutex, portMAX_DELAY);
             if (session_resources_present(engine)) {
+                const uint32_t old_generation = engine->active_generation;
+                engine->session_accepting = false;
+                set_state(
+                    engine,
+                    AUDIO_ENGINE_STATE_STOPPING,
+                    ESP_OK,
+                    command.request_id,
+                    old_generation);
                 const esp_err_t cleanup_err =
                     session_cleanup(engine, ESP_OK);
                 if (cleanup_err != ESP_OK ||
@@ -885,52 +942,96 @@ static void control_task(void *context)
                         AUDIO_ENGINE_STATE_ERROR,
                         cleanup_err != ESP_OK
                             ? cleanup_err
-                            : ESP_ERR_INVALID_STATE);
+                            : ESP_ERR_INVALID_STATE,
+                        command.request_id,
+                        0U);
                     continue;
                 }
             }
             const esp_err_t err = session_start(
                 engine,
-                command.generation);
+                command.generation,
+                command.request_id,
+                command.stream_url);
             if (err != ESP_OK) {
                 (void)session_cleanup(engine, err);
             }
             xSemaphoreGive(engine->lifecycle_mutex);
             if (err != ESP_OK) {
-                set_state(engine, AUDIO_ENGINE_STATE_ERROR, err);
+                set_state(
+                    engine,
+                    AUDIO_ENGINE_STATE_ERROR,
+                    err,
+                    command.request_id,
+                    0U);
+            } else {
+                set_state(
+                    engine,
+                    AUDIO_ENGINE_STATE_CONNECTING,
+                    ESP_OK,
+                    command.request_id,
+                    command.generation);
             }
             continue;
         }
 
         if (command.type == AUDIO_ENGINE_COMMAND_STOP) {
+            const uint32_t old_generation = engine->active_generation;
             xSemaphoreTake(engine->lifecycle_mutex, portMAX_DELAY);
+            engine->session_accepting = false;
+            set_state(
+                engine,
+                AUDIO_ENGINE_STATE_STOPPING,
+                ESP_OK,
+                command.request_id,
+                old_generation);
             const esp_err_t err = session_cleanup(engine, ESP_OK);
             xSemaphoreGive(engine->lifecycle_mutex);
             if (err == ESP_OK) {
-                set_state(engine, AUDIO_ENGINE_STATE_IDLE, ESP_OK);
+                set_state(
+                    engine,
+                    AUDIO_ENGINE_STATE_IDLE,
+                    ESP_OK,
+                    command.request_id,
+                    0U);
                 log_memory_snapshot(engine, "standby_after_stop");
             } else {
-                set_state(engine, AUDIO_ENGINE_STATE_ERROR, err);
+                set_state(
+                    engine,
+                    AUDIO_ENGINE_STATE_ERROR,
+                    err,
+                    command.request_id,
+                    0U);
             }
             continue;
         }
 
         if (command.type == AUDIO_ENGINE_COMMAND_SESSION_FAILURE) {
-            if (command.generation != engine->active_generation) {
+            if (command.generation != engine->active_generation ||
+                command.request_id != engine->active_request_id) {
                 continue;
             }
             const esp_err_t requested_error =
                 command.error != ESP_OK
                     ? command.error
                     : engine->session_failure_error;
-            set_state(engine, AUDIO_ENGINE_STATE_STOPPING, ESP_OK);
+            const uint64_t request_id = engine->active_request_id;
+            const uint32_t generation = engine->active_generation;
+            set_state(
+                engine,
+                AUDIO_ENGINE_STATE_STOPPING,
+                ESP_OK,
+                request_id,
+                generation);
             xSemaphoreTake(engine->lifecycle_mutex, portMAX_DELAY);
             const esp_err_t cleanup_err = session_cleanup(engine, ESP_OK);
             xSemaphoreGive(engine->lifecycle_mutex);
             set_state(
                 engine,
                 AUDIO_ENGINE_STATE_ERROR,
-                cleanup_err != ESP_OK ? cleanup_err : requested_error);
+                cleanup_err != ESP_OK ? cleanup_err : requested_error,
+                request_id,
+                generation);
         }
     }
 
@@ -1068,39 +1169,47 @@ esp_err_t audio_engine_initialize(audio_engine_t *engine)
         snapshot = engine->snapshot;
         xSemaphoreGive(engine->state_mutex);
     }
-    publish_event(engine, AUDIO_ENGINE_STATE_IDLE, ESP_OK, &snapshot);
+    publish_event(
+        engine,
+        AUDIO_ENGINE_STATE_IDLE,
+        ESP_OK,
+        &snapshot,
+        0U,
+        0U);
     return ESP_OK;
 }
 
 esp_err_t audio_engine_start(audio_engine_t *engine)
 {
+    if (engine == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return audio_engine_play(
+        engine,
+        engine->config.stream_url,
+        0U);
+}
+
+esp_err_t audio_engine_play(
+    audio_engine_t *engine,
+    const char *stream_url,
+    uint64_t request_id)
+{
     ESP_RETURN_ON_FALSE(
-        engine != NULL && engine->initialized,
+        engine != NULL && engine->initialized && stream_url != NULL &&
+            strlen(stream_url) < STREAM_TRANSPORT_URL_MAX_LEN,
         ESP_ERR_INVALID_STATE,
         TAG,
-        "engine is not initialized");
+        "engine is not initialized or URL is invalid");
 
     if (xSemaphoreTake(engine->lifecycle_mutex, pdMS_TO_TICKS(100)) !=
         pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
-    if (xSemaphoreTake(engine->state_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
-        xSemaphoreGive(engine->lifecycle_mutex);
-        return ESP_ERR_TIMEOUT;
-    }
-    const audio_engine_state_t state = engine->snapshot.state;
-    xSemaphoreGive(engine->state_mutex);
-    if (session_resources_present(engine)) {
-        xSemaphoreGive(engine->lifecycle_mutex);
-        return ESP_ERR_INVALID_STATE;
-    }
-    if (engine->start_requested ||
-        (state != AUDIO_ENGINE_STATE_IDLE &&
-         state != AUDIO_ENGINE_STATE_ERROR)) {
-        xSemaphoreGive(engine->lifecycle_mutex);
-        return ESP_ERR_INVALID_STATE;
-    }
     ++engine->requested_generation;
+    if (engine->requested_generation == 0U) {
+        engine->requested_generation = 1U;
+    }
     const uint32_t generation = engine->requested_generation;
     engine->start_requested = true;
     if (xSemaphoreTake(engine->state_mutex, pdMS_TO_TICKS(100)) ==
@@ -1110,20 +1219,27 @@ esp_err_t audio_engine_start(audio_engine_t *engine)
         xSemaphoreGive(engine->state_mutex);
     }
     xSemaphoreGive(engine->lifecycle_mutex);
-    set_state(engine, AUDIO_ENGINE_STATE_CONNECTING, ESP_OK);
     const esp_err_t err = enqueue_command(
         engine,
         AUDIO_ENGINE_COMMAND_START,
         ESP_OK,
-        generation);
+        generation,
+        request_id,
+        stream_url);
     if (err != ESP_OK) {
         engine->start_requested = false;
-        set_state(engine, AUDIO_ENGINE_STATE_IDLE, err);
     }
     return err;
 }
 
 esp_err_t audio_engine_stop(audio_engine_t *engine)
+{
+    return audio_engine_stop_request(engine, 0U);
+}
+
+esp_err_t audio_engine_stop_request(
+    audio_engine_t *engine,
+    uint64_t request_id)
 {
     ESP_RETURN_ON_FALSE(
         engine != NULL && engine->initialized,
@@ -1135,37 +1251,22 @@ esp_err_t audio_engine_stop(audio_engine_t *engine)
         pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
-    audio_engine_state_t state;
-    if (xSemaphoreTake(engine->state_mutex, pdMS_TO_TICKS(100)) !=
-        pdTRUE) {
-        xSemaphoreGive(engine->lifecycle_mutex);
-        return ESP_ERR_TIMEOUT;
-    }
-    state = engine->snapshot.state;
-    xSemaphoreGive(engine->state_mutex);
-    if (state == AUDIO_ENGINE_STATE_IDLE ||
-        state == AUDIO_ENGINE_STATE_STOPPING ||
-        (state == AUDIO_ENGINE_STATE_ERROR &&
-         !session_resources_present(engine))) {
-        xSemaphoreGive(engine->lifecycle_mutex);
-        return ESP_OK;
-    }
     const uint32_t generation = engine->active_generation != 0U
         ? engine->active_generation
         : engine->requested_generation;
     engine->session_accepting = false;
     engine->stop_requested = true;
-    set_state(engine, AUDIO_ENGINE_STATE_STOPPING, ESP_OK);
     xSemaphoreGive(engine->lifecycle_mutex);
     const esp_err_t err = enqueue_command(
         engine,
         AUDIO_ENGINE_COMMAND_STOP,
         ESP_OK,
-        generation);
+        generation,
+        request_id,
+        NULL);
     if (err != ESP_OK) {
         engine->session_accepting = true;
         engine->stop_requested = false;
-        set_state(engine, state, err);
     }
     return err;
 }
@@ -1250,7 +1351,9 @@ esp_err_t audio_engine_destroy(audio_engine_t *engine)
                 engine,
                 AUDIO_ENGINE_COMMAND_SHUTDOWN,
                 ESP_OK,
-                0U) != ESP_OK) {
+                0U,
+                0U,
+                NULL) != ESP_OK) {
             return ESP_ERR_TIMEOUT;
         }
         if (xSemaphoreTake(
