@@ -97,9 +97,11 @@ START
 ```
 
 Durante `connect`, o `StreamTransport` mantém o cliente HTTPS sob seu
-ownership, mas não lê o corpo da resposta. A task de transporte só recebe
-autorização para ler depois que decoder, I²S e buffers foram criados. O sink
-continua sendo o responsável por aplicar backpressure no buffer encoded.
+ownership, mas não lê o corpo da resposta. A conexão inicial usa timeout de
+20 s; a task de áudio aguarda uma janela compatível antes de declarar falha.
+A task de transporte só recebe autorização para ler depois que decoder, I²S e
+buffers foram criados. O sink continua sendo o responsável por aplicar
+backpressure no buffer encoded.
 
 Os buffers encoded, de decodificação pendente e de conversão PCM são
 preferencialmente alocados em PSRAM. O controle do stream e o buffer DMA do

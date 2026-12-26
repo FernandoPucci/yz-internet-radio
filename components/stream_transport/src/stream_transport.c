@@ -31,7 +31,7 @@ static const char *TAG = "stream_transport";
 #define STREAM_TRANSPORT_PSRAM_HEAP_CAPS \
     (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 
-#define STREAM_TRANSPORT_DEFAULT_CONNECTION_TIMEOUT_MS 10000U
+#define STREAM_TRANSPORT_DEFAULT_CONNECTION_TIMEOUT_MS 20000U
 #define STREAM_TRANSPORT_DEFAULT_READ_TIMEOUT_MS 5000U
 #define STREAM_TRANSPORT_DEFAULT_MAX_IDLE_TIME_MS 15000U
 #define STREAM_TRANSPORT_DEFAULT_MAX_REDIRECTS 5U
@@ -1909,6 +1909,7 @@ static esp_err_t open_client(stream_transport_t *transport)
         .buffer_size_tx = 1024,
         .max_redirection_count = (int)transport->config.max_redirects,
         .disable_auto_redirect = true,
+        .tls_version = ESP_HTTP_CLIENT_TLS_VER_TLS_1_2,
         .event_handler = http_event_handler,
         .user_data = transport,
         .crt_bundle_attach = esp_crt_bundle_attach,
@@ -1980,6 +1981,24 @@ static esp_err_t open_client(stream_transport_t *transport)
             true,
             err);
         if (err != ESP_OK) {
+            int tls_error_code = 0;
+            int tls_flags = 0;
+            const esp_err_t tls_error =
+                esp_http_client_get_and_clear_last_tls_error(
+                    transport->client,
+                    &tls_error_code,
+                    &tls_flags);
+            ESP_LOGE(
+                TAG,
+                "HTTP open failed url=%s err=%s errno=%d "
+                "tls_detail=%s(%" PRId32 ") tls_code=0x%x tls_flags=0x%x",
+                current_url,
+                esp_err_to_name(err),
+                esp_http_client_get_errno(transport->client),
+                esp_err_to_name(tls_error),
+                tls_error,
+                tls_error_code,
+                tls_flags);
             return err;
         }
         const int64_t content_length =
