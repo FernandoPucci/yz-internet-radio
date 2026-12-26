@@ -25,8 +25,8 @@
 static const char *TAG = "stream_transport";
 
 extern const uint8_t
-    _binary_certs_sectigo_public_server_authentication_root_r46_pem_start[]
-        asm("_binary_sectigo_public_server_authentication_root_r46_pem_start");
+    _binary_usertrust_rsa_certification_authority_pem_start[]
+        asm("_binary_usertrust_rsa_certification_authority_pem_start");
 
 #define STREAM_TRANSPORT_INTERNAL_HEAP_CAPS \
     (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
@@ -1934,7 +1934,7 @@ static esp_err_t open_client(stream_transport_t *transport)
         .user_data = transport,
         .cert_pem = use_brasilstream_root
             ? (const char *)
-                _binary_certs_sectigo_public_server_authentication_root_r46_pem_start
+                _binary_usertrust_rsa_certification_authority_pem_start
             : NULL,
         .crt_bundle_attach = use_brasilstream_root
             ? NULL
