@@ -143,11 +143,11 @@ def test_source_contract_keeps_callback_outside_state_mutex():
 def test_audio_buffers_keep_jitter_reserve_in_psram():
     assert "#define AUDIO_ENGINE_DEFAULT_ENCODED_BUFFER_BYTES 65536U" in SOURCE
     assert (
-        "#define AUDIO_ENGINE_DEFAULT_PCM_START_THRESHOLD_BYTES 65536U"
+        "#define AUDIO_ENGINE_DEFAULT_PCM_START_THRESHOLD_BYTES 131072U"
         in SOURCE
     )
     assert (
-        "config->output_config.external_pcm_buffer_bytes = 131072U;" in SOURCE
+        "config->output_config.external_pcm_buffer_bytes = 262144U;" in SOURCE
     )
 
 
