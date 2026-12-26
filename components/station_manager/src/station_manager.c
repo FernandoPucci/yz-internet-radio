@@ -1,14 +1,8 @@
 #include "station_manager/station_manager.h"
 
 #include "station_factory.h"
+#include "station_manager_internal.h"
 #include "esp_err.h"
-
-#ifndef STATION_MANAGER_HOST_TEST
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
-#else
-#include <pthread.h>
-#endif
 
 #include <ctype.h>
 #include <stdlib.h>
@@ -16,24 +10,6 @@
 
 #define STATION_DYNAMIC_ID_MASK 0x8000000000000000ULL
 #define STATION_DYNAMIC_SEQUENCE_MAX 0x7FFFFFFFFFFFFFFFULL
-
-#ifdef STATION_MANAGER_HOST_TEST
-typedef pthread_mutex_t station_mutex_t;
-#else
-typedef SemaphoreHandle_t station_mutex_t;
-#endif
-
-struct station_manager {
-    station_mutex_t mutex;
-    station_t favorites[STATION_MANAGER_MAX_FAVORITES];
-    size_t favorite_count;
-    station_id_t selected_id;
-    station_id_t next_dynamic_sequence;
-    station_t temporary;
-    bool initialized;
-    bool selected;
-    bool temporary_valid;
-};
 
 _Static_assert(sizeof(station_t) == 1608U,
                "station_t layout changed; update memory estimates");
@@ -142,6 +118,15 @@ static bool valid_url(const char *url)
         return false;
     }
 
+    const size_t url_length =
+        bounded_length(url, STATION_URL_MAX_LEN + 1U);
+    for (size_t index = 0U; index < url_length; ++index) {
+        const unsigned char byte = (unsigned char)url[index];
+        if (byte <= 0x20U || byte == 0x7FU) {
+            return false;
+        }
+    }
+
     const char *separator = strstr(url, "://");
     if (separator == NULL) {
         return false;
@@ -166,9 +151,89 @@ static bool valid_url(const char *url)
     }
 
     const char *authority = separator + 3;
-    if (*authority == '\0' || *authority == '/' ||
-        *authority == '?' || *authority == '#') {
+    const char *authority_end = strpbrk(authority, "/?#");
+    if (authority_end == NULL) {
+        authority_end = url + url_length;
+    }
+    if (authority_end == authority) {
         return false;
+    }
+
+    const char *host_start = authority;
+    const char *at = NULL;
+    for (const char *cursor = authority;
+         cursor < authority_end;
+         ++cursor) {
+        if (*cursor == '@') {
+            at = cursor;
+        }
+    }
+    if (at != NULL) {
+        if (at == authority) {
+            return false;
+        }
+        host_start = at + 1;
+    }
+    if (host_start == authority_end) {
+        return false;
+    }
+
+    if (*host_start == '[') {
+        const char *closing_bracket = NULL;
+        for (const char *cursor = host_start + 1;
+             cursor < authority_end;
+             ++cursor) {
+            if (*cursor == ']') {
+                closing_bracket = cursor;
+                break;
+            }
+        }
+        if (closing_bracket == NULL || closing_bracket == host_start + 1) {
+            return false;
+        }
+        const char *port = closing_bracket + 1;
+        if (port == authority_end) {
+            return true;
+        }
+        if (*port != ':' || port + 1 == authority_end) {
+            return false;
+        }
+        for (++port; port < authority_end; ++port) {
+            if (!isdigit((unsigned char)*port)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    const char *port_separator = NULL;
+    for (const char *cursor = host_start;
+         cursor < authority_end;
+         ++cursor) {
+        if (*cursor == ':') {
+            if (port_separator != NULL) {
+                return false;
+            }
+            port_separator = cursor;
+        }
+    }
+    const char *host_end =
+        port_separator != NULL ? port_separator : authority_end;
+    if (host_end == host_start) {
+        return false;
+    }
+    if (port_separator == NULL) {
+        return true;
+    }
+    if (port_separator + 1 == authority_end) {
+        return false;
+    }
+    for (const char *port = port_separator + 1;
+         port < authority_end;
+         ++port) {
+        if (!isdigit((unsigned char)*port)) {
+            return false;
+        }
     }
     return true;
 }
@@ -235,8 +300,12 @@ static esp_err_t validate_station(
             false)) {
         return STATION_MANAGER_ERR_INVALID_STATION;
     }
-    if (station->delivery > STATION_DELIVERY_HLS ||
-        station->source > STATION_SOURCE_RADIO_BROWSER) {
+    const int64_t delivery = (int64_t)station->delivery;
+    const int64_t source = (int64_t)station->source;
+    if (delivery < (int64_t)STATION_DELIVERY_UNKNOWN ||
+        delivery > (int64_t)STATION_DELIVERY_HLS ||
+        source < (int64_t)STATION_SOURCE_FACTORY ||
+        source > (int64_t)STATION_SOURCE_RADIO_BROWSER) {
         return STATION_MANAGER_ERR_INVALID_STATION;
     }
 
@@ -289,6 +358,14 @@ static bool duplicate_locked(
         }
     }
     return false;
+}
+
+static bool duplicate_temporary_locked(
+    const station_manager_t *manager,
+    const station_t *candidate)
+{
+    return manager->temporary_valid &&
+           duplicate_of(candidate, &manager->temporary);
 }
 
 static bool id_in_use_locked(
@@ -352,13 +429,19 @@ static void remove_favorite_at_locked(
     --manager->favorite_count;
 }
 
-static esp_err_t require_initialized(
-    const station_manager_t *manager)
+static esp_err_t lock_initialized(station_manager_t *manager)
 {
     if (manager == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
-    return manager->initialized ? ESP_OK : ESP_ERR_INVALID_STATE;
+    if (manager_lock(manager) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    if (!manager->initialized) {
+        manager_unlock(manager);
+        return ESP_ERR_INVALID_STATE;
+    }
+    return ESP_OK;
 }
 
 esp_err_t station_manager_create(station_manager_t **manager)
@@ -395,6 +478,10 @@ esp_err_t station_manager_initialize(station_manager_t *manager)
     }
     if (manager_lock(manager) != ESP_OK) {
         return ESP_FAIL;
+    }
+    if (manager->initialized) {
+        manager_unlock(manager);
+        return ESP_ERR_INVALID_STATE;
     }
 
     memset(manager->favorites, 0, sizeof(manager->favorites));
@@ -447,12 +534,9 @@ esp_err_t station_manager_get_favorite_count(
     if (count == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
-    esp_err_t err = require_initialized(manager);
+    esp_err_t err = lock_initialized(manager);
     if (err != ESP_OK) {
         return err;
-    }
-    if (manager_lock(manager) != ESP_OK) {
-        return ESP_FAIL;
     }
     *count = manager->favorite_count;
     manager_unlock(manager);
@@ -468,12 +552,9 @@ esp_err_t station_manager_list_favorites(
     if (count == NULL || (stations == NULL && capacity > 0U)) {
         return ESP_ERR_INVALID_ARG;
     }
-    esp_err_t err = require_initialized(manager);
+    esp_err_t err = lock_initialized(manager);
     if (err != ESP_OK) {
         return err;
-    }
-    if (manager_lock(manager) != ESP_OK) {
-        return ESP_FAIL;
     }
     *count = manager->favorite_count;
     if (capacity < manager->favorite_count) {
@@ -501,12 +582,9 @@ esp_err_t station_manager_get(
     if (!valid_id(id)) {
         return STATION_MANAGER_ERR_INVALID_ID;
     }
-    esp_err_t err = require_initialized(manager);
+    esp_err_t err = lock_initialized(manager);
     if (err != ESP_OK) {
         return err;
-    }
-    if (manager_lock(manager) != ESP_OK) {
-        return ESP_FAIL;
     }
     const size_t index = find_favorite_locked(manager, id);
     if (index == manager->favorite_count) {
@@ -539,20 +617,18 @@ esp_err_t station_manager_add(
         return STATION_MANAGER_ERR_INVALID_STATION;
     }
 
-    err = require_initialized(manager);
+    err = lock_initialized(manager);
     if (err != ESP_OK) {
         return err;
     }
-    if (manager_lock(manager) != ESP_OK) {
-        return ESP_FAIL;
+    if (duplicate_locked(manager, &candidate, 0U) ||
+        duplicate_temporary_locked(manager, &candidate)) {
+        manager_unlock(manager);
+        return STATION_MANAGER_ERR_DUPLICATE;
     }
     if (manager->favorite_count >= STATION_MANAGER_MAX_FAVORITES) {
         manager_unlock(manager);
         return STATION_MANAGER_ERR_FAVORITE_LIMIT;
-    }
-    if (duplicate_locked(manager, &candidate, 0U)) {
-        manager_unlock(manager);
-        return STATION_MANAGER_ERR_DUPLICATE;
     }
     err = allocate_dynamic_id_locked(manager, &candidate.id);
     if (err == ESP_OK) {
@@ -582,17 +658,18 @@ esp_err_t station_manager_update(
         return err;
     }
 
-    err = require_initialized(manager);
+    err = lock_initialized(manager);
     if (err != ESP_OK) {
         return err;
-    }
-    if (manager_lock(manager) != ESP_OK) {
-        return ESP_FAIL;
     }
     const size_t index = find_favorite_locked(manager, id);
     if (index == manager->favorite_count) {
         manager_unlock(manager);
         return ESP_ERR_NOT_FOUND;
+    }
+    if (candidate.source != manager->favorites[index].source) {
+        manager_unlock(manager);
+        return STATION_MANAGER_ERR_SOURCE_IMMUTABLE;
     }
     if (duplicate_locked(manager, &candidate, id)) {
         manager_unlock(manager);
@@ -610,12 +687,9 @@ esp_err_t station_manager_remove(
     if (!valid_id(id)) {
         return STATION_MANAGER_ERR_INVALID_ID;
     }
-    esp_err_t err = require_initialized(manager);
+    esp_err_t err = lock_initialized(manager);
     if (err != ESP_OK) {
         return err;
-    }
-    if (manager_lock(manager) != ESP_OK) {
-        return ESP_FAIL;
     }
     const size_t index = find_favorite_locked(manager, id);
     if (index == manager->favorite_count) {
@@ -640,12 +714,9 @@ esp_err_t station_manager_set_favorite(
     if (!valid_id(id)) {
         return STATION_MANAGER_ERR_INVALID_ID;
     }
-    esp_err_t err = require_initialized(manager);
+    esp_err_t err = lock_initialized(manager);
     if (err != ESP_OK) {
         return err;
-    }
-    if (manager_lock(manager) != ESP_OK) {
-        return ESP_FAIL;
     }
 
     const size_t index = find_favorite_locked(manager, id);
@@ -673,6 +744,12 @@ esp_err_t station_manager_set_favorite(
         return ESP_OK;
     }
 
+    if (index == manager->favorite_count &&
+        manager->temporary_valid &&
+        manager->temporary.id == id) {
+        manager_unlock(manager);
+        return ESP_OK;
+    }
     if (index == manager->favorite_count) {
         manager_unlock(manager);
         return ESP_ERR_NOT_FOUND;
@@ -694,12 +771,9 @@ esp_err_t station_manager_select(
     if (!valid_id(id)) {
         return STATION_MANAGER_ERR_INVALID_ID;
     }
-    esp_err_t err = require_initialized(manager);
+    esp_err_t err = lock_initialized(manager);
     if (err != ESP_OK) {
         return err;
-    }
-    if (manager_lock(manager) != ESP_OK) {
-        return ESP_FAIL;
     }
     if (find_favorite_locked(manager, id) == manager->favorite_count) {
         manager_unlock(manager);
@@ -727,12 +801,9 @@ esp_err_t station_manager_select_temporary(
         return err;
     }
 
-    err = require_initialized(manager);
+    err = lock_initialized(manager);
     if (err != ESP_OK) {
         return err;
-    }
-    if (manager_lock(manager) != ESP_OK) {
-        return ESP_FAIL;
     }
     err = allocate_dynamic_id_locked(manager, &candidate.id);
     if (err == ESP_OK) {
@@ -752,12 +823,9 @@ esp_err_t station_manager_get_selected(
     if (station == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
-    esp_err_t err = require_initialized(manager);
+    esp_err_t err = lock_initialized(manager);
     if (err != ESP_OK) {
         return err;
-    }
-    if (manager_lock(manager) != ESP_OK) {
-        return ESP_FAIL;
     }
     if (!manager->selected) {
         manager_unlock(manager);
@@ -782,12 +850,9 @@ esp_err_t station_manager_get_selected(
 
 esp_err_t station_manager_clear_selection(station_manager_t *manager)
 {
-    esp_err_t err = require_initialized(manager);
+    esp_err_t err = lock_initialized(manager);
     if (err != ESP_OK) {
         return err;
-    }
-    if (manager_lock(manager) != ESP_OK) {
-        return ESP_FAIL;
     }
     manager->selected = false;
     manager->selected_id = 0U;

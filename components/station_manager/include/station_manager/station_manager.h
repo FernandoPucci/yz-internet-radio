@@ -9,6 +9,11 @@
 typedef struct station_manager station_manager_t;
 
 /*
+ * All public operations are serialized by the manager mutex. The caller must
+ * not destroy a manager while another thread is using it.
+ */
+
+/*
  * The values are component-local esp_err_t codes. They intentionally remain
  * separate from generic ESP_ERR_* values so callers can distinguish catalog
  * errors without inspecting strings.
@@ -22,6 +27,8 @@ typedef struct station_manager station_manager_t;
     (STATION_MANAGER_ERR_BASE + 3)
 #define STATION_MANAGER_ERR_INVALID_STATION \
     (STATION_MANAGER_ERR_BASE + 4)
+#define STATION_MANAGER_ERR_SOURCE_IMMUTABLE \
+    (STATION_MANAGER_ERR_BASE + 5)
 
 esp_err_t station_manager_create(station_manager_t **manager);
 esp_err_t station_manager_initialize(station_manager_t *manager);
