@@ -20,6 +20,12 @@ struct radio_browser {
     radio_browser_mirror_t mirrors[RADIO_BROWSER_MAX_MIRRORS];
     size_t mirror_count;
     size_t active_operations;
+    uint64_t cancel_generation;
     bool initialized;
     bool destroying;
 };
+
+#ifdef RADIO_BROWSER_HOST_TEST
+void radio_browser_host_test_block_http(bool blocked);
+void radio_browser_host_test_wait_http_entered(void);
+#endif

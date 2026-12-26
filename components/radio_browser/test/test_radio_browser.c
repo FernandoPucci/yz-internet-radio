@@ -1,7 +1,9 @@
 #include "radio_browser/radio_browser.h"
 #include "radio_browser_codec.h"
+#include "../src/radio_browser_internal.h"
 
 #include <assert.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -175,6 +177,7 @@ static void test_temporary_selection_and_promotion(void)
     assert(station_manager_initialize(manager) == ESP_OK);
     assert(radio_browser_create(&browser, &config) == ESP_OK);
     assert(radio_browser_initialize(browser) == ESP_OK);
+    assert(radio_browser_cancel(browser) == ESP_ERR_NOT_FOUND);
 
     radio_browser_result_t result = {0};
     snprintf(
@@ -211,6 +214,100 @@ static void test_temporary_selection_and_promotion(void)
     assert(station_manager_destroy(manager) == ESP_OK);
 }
 
+static void test_timing_configuration_limits(void)
+{
+    radio_browser_config_t config;
+    radio_browser_config_default(&config);
+    assert(
+        config.connection_timeout_ms ==
+        RADIO_BROWSER_DEFAULT_CONNECTION_TIMEOUT_MS);
+    assert(
+        config.operation_timeout_ms ==
+        RADIO_BROWSER_DEFAULT_OPERATION_TIMEOUT_MS);
+
+    config.operation_timeout_ms =
+        RADIO_BROWSER_MAX_OPERATION_TIMEOUT_MS + 1U;
+    radio_browser_t *browser = NULL;
+    assert(radio_browser_create(&browser, &config) == ESP_ERR_INVALID_ARG);
+    assert(browser == NULL);
+
+    radio_browser_config_default(&config);
+    config.connection_timeout_ms =
+        RADIO_BROWSER_MAX_CONNECTION_TIMEOUT_MS + 1U;
+    assert(radio_browser_create(&browser, &config) == ESP_ERR_INVALID_ARG);
+    assert(browser == NULL);
+}
+
+typedef struct {
+    radio_browser_t *browser;
+    radio_browser_search_response_t response;
+} search_thread_context_t;
+
+static void *search_thread(void *context)
+{
+    search_thread_context_t *thread = context;
+    const radio_browser_search_request_t request = {
+        .limit = 1U,
+        .hide_broken = true,
+    };
+    (void)radio_browser_search(
+        thread->browser,
+        &request,
+        &thread->response);
+    return NULL;
+}
+
+static void test_cooperative_cancellation(void)
+{
+    radio_browser_t *browser = NULL;
+    radio_browser_config_t config;
+    radio_browser_config_default(&config);
+    assert(radio_browser_create(&browser, &config) == ESP_OK);
+    assert(radio_browser_initialize(browser) == ESP_OK);
+
+    radio_browser_host_test_block_http(true);
+    search_thread_context_t context = {
+        .browser = browser,
+    };
+    pthread_t thread;
+    assert(pthread_create(&thread, NULL, search_thread, &context) == 0);
+    radio_browser_host_test_wait_http_entered();
+    assert(radio_browser_cancel(browser) == ESP_OK);
+    radio_browser_host_test_block_http(false);
+    assert(pthread_join(thread, NULL) == 0);
+    assert(context.response.last_error == RADIO_BROWSER_ERR_CANCELLED);
+
+    assert(radio_browser_destroy(browser) == ESP_OK);
+}
+
+static void test_global_deadline(void)
+{
+    radio_browser_t *browser = NULL;
+    radio_browser_config_t config;
+    radio_browser_config_default(&config);
+    config.operation_timeout_ms = 10U;
+    assert(radio_browser_create(&browser, &config) == ESP_OK);
+    assert(radio_browser_initialize(browser) == ESP_OK);
+
+    radio_browser_host_test_block_http(true);
+    search_thread_context_t context = {
+        .browser = browser,
+    };
+    pthread_t thread;
+    assert(pthread_create(&thread, NULL, search_thread, &context) == 0);
+    radio_browser_host_test_wait_http_entered();
+    const struct timespec delay = {
+        .tv_sec = 0,
+        .tv_nsec = 20 * 1000 * 1000,
+    };
+    (void)nanosleep(&delay, NULL);
+    radio_browser_host_test_block_http(false);
+    assert(pthread_join(thread, NULL) == 0);
+    assert(context.response.last_error == RADIO_BROWSER_ERR_DEADLINE);
+
+    assert(radio_browser_destroy(browser) == ESP_OK);
+}
+
 int main(void)
 {
     test_search_url();
@@ -219,6 +316,9 @@ int main(void)
     test_invalid_documents();
     test_pagination_and_overflow_validation();
     test_temporary_selection_and_promotion();
+    test_timing_configuration_limits();
+    test_cooperative_cancellation();
+    test_global_deadline();
     puts("radio_browser host tests: ok");
     return 0;
 }

@@ -5,8 +5,10 @@
 #include "esp_http_client.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #else
 #define ESP_LOGW(tag, format, ...) ((void)(tag), (void)(format))
+#include <time.h>
 #endif
 #include "radio_browser_codec.h"
 #include "radio_browser_internal.h"
@@ -23,6 +25,37 @@ static const char *const s_default_mirrors[] = {
     "https://at1.api.radio-browser.info",
     "https://nl1.api.radio-browser.info",
 };
+
+#ifdef RADIO_BROWSER_HOST_TEST
+static pthread_mutex_t s_host_http_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t s_host_http_condition = PTHREAD_COND_INITIALIZER;
+static bool s_host_http_blocked;
+static bool s_host_http_entered;
+
+void radio_browser_host_test_block_http(bool blocked)
+{
+    (void)pthread_mutex_lock(&s_host_http_mutex);
+    s_host_http_blocked = blocked;
+    if (blocked) {
+        s_host_http_entered = false;
+    }
+    if (!blocked) {
+        (void)pthread_cond_broadcast(&s_host_http_condition);
+    }
+    (void)pthread_mutex_unlock(&s_host_http_mutex);
+}
+
+void radio_browser_host_test_wait_http_entered(void)
+{
+    (void)pthread_mutex_lock(&s_host_http_mutex);
+    while (!s_host_http_entered) {
+        (void)pthread_cond_wait(
+            &s_host_http_condition,
+            &s_host_http_mutex);
+    }
+    (void)pthread_mutex_unlock(&s_host_http_mutex);
+}
+#endif
 
 static esp_err_t browser_lock(radio_browser_t *browser)
 {
@@ -46,7 +79,8 @@ static void browser_unlock(radio_browser_t *browser)
 
 static esp_err_t operation_enter(
     radio_browser_t *browser,
-    bool require_initialized)
+    bool require_initialized,
+    uint64_t *cancel_generation)
 {
     if (browser_lock(browser) != ESP_OK) {
         return ESP_FAIL;
@@ -62,9 +96,66 @@ static esp_err_t operation_enter(
     }
 #endif
     ++browser->active_operations;
+    if (cancel_generation != NULL) {
+        *cancel_generation = browser->cancel_generation;
+    }
     browser_unlock(browser);
     return ESP_OK;
 }
+
+static uint64_t monotonic_time_us(void)
+{
+#ifdef RADIO_BROWSER_HOST_TEST
+    struct timespec time;
+    (void)clock_gettime(CLOCK_MONOTONIC, &time);
+    return (uint64_t)time.tv_sec * 1000000ULL +
+           (uint64_t)time.tv_nsec / 1000ULL;
+#else
+    return (uint64_t)esp_timer_get_time();
+#endif
+}
+
+static esp_err_t operation_status(
+    radio_browser_t *browser,
+    uint64_t cancel_generation,
+    uint64_t deadline_us)
+{
+    if (browser_lock(browser) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    const bool cancelled =
+        browser->destroying ||
+        browser->cancel_generation != cancel_generation;
+    browser_unlock(browser);
+    if (cancelled) {
+        return RADIO_BROWSER_ERR_CANCELLED;
+    }
+    return monotonic_time_us() >= deadline_us
+               ? RADIO_BROWSER_ERR_DEADLINE
+               : ESP_OK;
+}
+
+#ifndef RADIO_BROWSER_HOST_TEST
+static esp_err_t remaining_timeout_ms(
+    uint64_t deadline_us,
+    uint32_t *timeout_ms)
+{
+    const uint64_t now_us = monotonic_time_us();
+    if (now_us >= deadline_us) {
+        return RADIO_BROWSER_ERR_DEADLINE;
+    }
+    const uint64_t remaining_us = deadline_us - now_us;
+    uint64_t remaining_ms = (remaining_us + 999U) / 1000U;
+    if (remaining_ms == 0U) {
+        return RADIO_BROWSER_ERR_DEADLINE;
+    }
+    if (remaining_ms > UINT32_MAX) {
+        remaining_ms = UINT32_MAX;
+    }
+    *timeout_ms = (uint32_t)remaining_ms;
+    return ESP_OK;
+}
+#endif
 
 static void operation_leave(radio_browser_t *browser)
 {
@@ -130,7 +221,9 @@ static esp_err_t http_get(
     const char *url,
     char **body,
     size_t *length,
-    int *status_code)
+    int *status_code,
+    uint64_t cancel_generation,
+    uint64_t deadline_us)
 {
 #ifdef RADIO_BROWSER_HOST_TEST
     (void)browser;
@@ -138,17 +231,44 @@ static esp_err_t http_get(
     (void)body;
     (void)length;
     (void)status_code;
+    (void)cancel_generation;
+    (void)deadline_us;
+    (void)pthread_mutex_lock(&s_host_http_mutex);
+    s_host_http_entered = true;
+    (void)pthread_cond_broadcast(&s_host_http_condition);
+    while (s_host_http_blocked) {
+        (void)pthread_cond_wait(
+            &s_host_http_condition,
+            &s_host_http_mutex);
+    }
+    (void)pthread_mutex_unlock(&s_host_http_mutex);
     return ESP_ERR_NOT_SUPPORTED;
 #else
     *body = NULL;
     *length = 0U;
     *status_code = 0;
+    char *response = NULL;
+    uint32_t request_timeout_ms = 0U;
+    esp_err_t err = operation_status(
+        browser,
+        cancel_generation,
+        deadline_us);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = remaining_timeout_ms(deadline_us, &request_timeout_ms);
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (request_timeout_ms > browser->config.connection_timeout_ms) {
+        request_timeout_ms = browser->config.connection_timeout_ms;
+    }
     const esp_http_client_config_t config = {
         .url = url,
         .method = HTTP_METHOD_GET,
-        .timeout_ms = browser->config.connection_timeout_ms > (uint32_t)INT_MAX
+        .timeout_ms = request_timeout_ms > (uint32_t)INT_MAX
                           ? INT_MAX
-                          : (int)browser->config.connection_timeout_ms,
+                          : (int)request_timeout_ms,
         .buffer_size = 4096,
         .buffer_size_tx = 1024,
         .max_redirection_count = 2,
@@ -160,13 +280,17 @@ static esp_err_t http_get(
     if (client == NULL) {
         return ESP_ERR_NO_MEM;
     }
-    esp_err_t err = esp_http_client_set_header(
+    err = esp_http_client_set_header(
         client,
         "User-Agent",
         browser->config.user_agent);
     if (err != ESP_OK) {
         (void)esp_http_client_cleanup(client);
         return err;
+    }
+    err = operation_status(browser, cancel_generation, deadline_us);
+    if (err != ESP_OK) {
+        goto cleanup;
     }
     err = esp_http_client_set_header(
         client,
@@ -175,6 +299,10 @@ static esp_err_t http_get(
     if (err != ESP_OK) {
         (void)esp_http_client_cleanup(client);
         return err;
+    }
+    err = operation_status(browser, cancel_generation, deadline_us);
+    if (err != ESP_OK) {
+        goto cleanup;
     }
     err = esp_http_client_set_header(
         client,
@@ -185,14 +313,37 @@ static esp_err_t http_get(
         return err;
     }
 
+    err = operation_status(browser, cancel_generation, deadline_us);
+    if (err != ESP_OK) {
+        goto cleanup;
+    }
     err = esp_http_client_open(client, 0);
     if (err != ESP_OK) {
+        esp_err_t status_err = operation_status(
+            browser,
+            cancel_generation,
+            deadline_us);
+        if (status_err != ESP_OK) {
+            err = status_err;
+        }
         (void)esp_http_client_cleanup(client);
         return err;
     }
+    err = operation_status(browser, cancel_generation, deadline_us);
+    if (err != ESP_OK) {
+        goto cleanup;
+    }
     const int64_t content_length = esp_http_client_fetch_headers(client);
     if (content_length < 0) {
-        err = ESP_FAIL;
+        esp_err_t status_err = operation_status(
+            browser,
+            cancel_generation,
+            deadline_us);
+        err = status_err == ESP_OK ? ESP_FAIL : status_err;
+        goto cleanup;
+    }
+    err = operation_status(browser, cancel_generation, deadline_us);
+    if (err != ESP_OK) {
         goto cleanup;
     }
     if (content_length > (int64_t)browser->config.max_response_bytes) {
@@ -210,13 +361,17 @@ static esp_err_t http_get(
         err = ESP_ERR_INVALID_SIZE;
         goto cleanup;
     }
-    char *response = browser_malloc(capacity);
+    response = browser_malloc(capacity);
     if (response == NULL) {
         err = ESP_ERR_NO_MEM;
         goto cleanup;
     }
     size_t received = 0U;
     for (;;) {
+        err = operation_status(browser, cancel_generation, deadline_us);
+        if (err != ESP_OK) {
+            goto cleanup;
+        }
         if (content_length > 0 && received >= (size_t)content_length) {
             break;
         }
@@ -228,8 +383,11 @@ static esp_err_t http_get(
              */
             char extra = '\0';
             const int extra_read = esp_http_client_read(client, &extra, 1);
+            err = operation_status(browser, cancel_generation, deadline_us);
+            if (err != ESP_OK) {
+                goto cleanup;
+            }
             if (extra_read < 0 || extra_read > 0) {
-                browser_free(response);
                 err = ESP_ERR_INVALID_SIZE;
                 goto cleanup;
             }
@@ -243,7 +401,6 @@ static esp_err_t http_get(
             }
             char *grown = browser_realloc(response, next_capacity);
             if (grown == NULL) {
-                browser_free(response);
                 err = ESP_ERR_NO_MEM;
                 goto cleanup;
             }
@@ -255,8 +412,11 @@ static esp_err_t http_get(
             &response[received],
             (int)(capacity - received - 1U));
         if (read < 0) {
-            browser_free(response);
-            err = ESP_FAIL;
+            esp_err_t status_err = operation_status(
+                browser,
+                cancel_generation,
+                deadline_us);
+            err = status_err == ESP_OK ? ESP_FAIL : status_err;
             goto cleanup;
         }
         if (read == 0) {
@@ -264,14 +424,22 @@ static esp_err_t http_get(
         }
         received += (size_t)read;
     }
+    err = operation_status(browser, cancel_generation, deadline_us);
+    if (err != ESP_OK) {
+        goto cleanup;
+    }
     response[received] = '\0';
     *body = response;
+    response = NULL;
     *length = received;
     err = *status_code >= 200 && *status_code < 300
               ? ESP_OK
               : ESP_ERR_INVALID_RESPONSE;
 
 cleanup:
+    if (response != NULL) {
+        browser_free(response);
+    }
     (void)esp_http_client_close(client);
     (void)esp_http_client_cleanup(client);
     return err;
@@ -284,7 +452,10 @@ void radio_browser_config_default(radio_browser_config_t *config)
         return;
     }
     *config = (radio_browser_config_t) {
-        .connection_timeout_ms = 10000U,
+        .connection_timeout_ms =
+            RADIO_BROWSER_DEFAULT_CONNECTION_TIMEOUT_MS,
+        .operation_timeout_ms =
+            RADIO_BROWSER_DEFAULT_OPERATION_TIMEOUT_MS,
         .max_response_bytes = RADIO_BROWSER_MAX_RESPONSE_BYTES,
     };
     (void)snprintf(
@@ -305,8 +476,18 @@ esp_err_t radio_browser_create(
     radio_browser_config_default(&effective);
     if (config != NULL) {
         if (config->connection_timeout_ms > 0U) {
-            effective.connection_timeout_ms =
-                config->connection_timeout_ms;
+            if (config->connection_timeout_ms >
+                RADIO_BROWSER_MAX_CONNECTION_TIMEOUT_MS) {
+                return ESP_ERR_INVALID_ARG;
+            }
+            effective.connection_timeout_ms = config->connection_timeout_ms;
+        }
+        if (config->operation_timeout_ms > 0U) {
+            if (config->operation_timeout_ms >
+                RADIO_BROWSER_MAX_OPERATION_TIMEOUT_MS) {
+                return ESP_ERR_INVALID_ARG;
+            }
+            effective.operation_timeout_ms = config->operation_timeout_ms;
         }
         if (config->max_response_bytes > 0U &&
             config->max_response_bytes <= RADIO_BROWSER_MAX_RESPONSE_BYTES) {
@@ -396,6 +577,27 @@ esp_err_t radio_browser_deinitialize(radio_browser_t *browser)
     return ESP_OK;
 }
 
+esp_err_t radio_browser_cancel(radio_browser_t *browser)
+{
+    if (browser == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (browser_lock(browser) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    if (browser->destroying) {
+        browser_unlock(browser);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (browser->active_operations == 0U) {
+        browser_unlock(browser);
+        return ESP_ERR_NOT_FOUND;
+    }
+    ++browser->cancel_generation;
+    browser_unlock(browser);
+    return ESP_OK;
+}
+
 esp_err_t radio_browser_destroy(radio_browser_t *browser)
 {
     if (browser == NULL) {
@@ -409,6 +611,7 @@ esp_err_t radio_browser_destroy(radio_browser_t *browser)
         return ESP_ERR_INVALID_STATE;
     }
     browser->destroying = true;
+    ++browser->cancel_generation;
     const bool wait_for_operations = browser->active_operations > 0U;
     browser_unlock(browser);
 
@@ -448,10 +651,17 @@ esp_err_t radio_browser_discover(radio_browser_t *browser)
     if (browser == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
-    esp_err_t operation_err = operation_enter(browser, true);
+    uint64_t cancel_generation = 0U;
+    esp_err_t operation_err = operation_enter(
+        browser,
+        true,
+        &cancel_generation);
     if (operation_err != ESP_OK) {
         return operation_err;
     }
+    const uint64_t deadline_us =
+        monotonic_time_us() +
+        (uint64_t)browser->config.operation_timeout_ms * 1000ULL;
     radio_browser_mirror_t current[RADIO_BROWSER_MAX_MIRRORS];
     size_t current_count = 0U;
     if (browser_lock(browser) == ESP_OK) {
@@ -467,6 +677,14 @@ esp_err_t radio_browser_discover(radio_browser_t *browser)
     size_t discovered_count = 0U;
     esp_err_t last_error = ESP_ERR_NOT_FOUND;
     for (size_t index = 0U; index < current_count; ++index) {
+        esp_err_t err = operation_status(
+            browser,
+            cancel_generation,
+            deadline_us);
+        if (err != ESP_OK) {
+            last_error = err;
+            break;
+        }
         char url[RADIO_BROWSER_MIRROR_URL_MAX_LEN + 32U];
         (void)snprintf(
             url,
@@ -476,12 +694,21 @@ esp_err_t radio_browser_discover(radio_browser_t *browser)
         char *body = NULL;
         size_t length = 0U;
         int status = 0;
-        esp_err_t err = http_get(
+        err = http_get(
             browser,
             url,
             &body,
             &length,
-            &status);
+            &status,
+            cancel_generation,
+            deadline_us);
+        esp_err_t status_err = operation_status(
+            browser,
+            cancel_generation,
+            deadline_us);
+        if (status_err != ESP_OK) {
+            err = status_err;
+        }
         if (err == ESP_OK) {
             size_t parsed_count = 0U;
             err = radio_browser_codec_parse_servers(
@@ -490,6 +717,13 @@ esp_err_t radio_browser_discover(radio_browser_t *browser)
                 discovered,
                 RADIO_BROWSER_MAX_MIRRORS,
                 &parsed_count);
+            status_err = operation_status(
+                browser,
+                cancel_generation,
+                deadline_us);
+            if (status_err != ESP_OK) {
+                err = status_err;
+            }
             if (err == ESP_OK && parsed_count > 0U) {
                 discovered_count = parsed_count;
                 for (size_t fallback = 0U;
@@ -517,6 +751,10 @@ esp_err_t radio_browser_discover(radio_browser_t *browser)
         }
         browser_free(body);
         last_error = err;
+        if (err == RADIO_BROWSER_ERR_CANCELLED ||
+            err == RADIO_BROWSER_ERR_DEADLINE) {
+            break;
+        }
         ESP_LOGW(
             TAG,
             "mirror discovery failed for %s: status=%d error=%s",
@@ -527,6 +765,14 @@ esp_err_t radio_browser_discover(radio_browser_t *browser)
     if (discovered_count == 0U) {
         operation_leave(browser);
         return last_error;
+    }
+    esp_err_t status_err = operation_status(
+        browser,
+        cancel_generation,
+        deadline_us);
+    if (status_err != ESP_OK) {
+        operation_leave(browser);
+        return status_err;
     }
     if (browser_lock(browser) != ESP_OK) {
         operation_leave(browser);
@@ -564,11 +810,18 @@ esp_err_t radio_browser_search(
             : request->limit > RADIO_BROWSER_MAX_RESULTS
                   ? RADIO_BROWSER_MAX_RESULTS
                   : request->limit;
-    esp_err_t operation_err = operation_enter(browser, true);
+    uint64_t cancel_generation = 0U;
+    esp_err_t operation_err = operation_enter(
+        browser,
+        true,
+        &cancel_generation);
     if (operation_err != ESP_OK) {
         response->last_error = operation_err;
         return operation_err;
     }
+    const uint64_t deadline_us =
+        monotonic_time_us() +
+        (uint64_t)browser->config.operation_timeout_ms * 1000ULL;
     radio_browser_mirror_t mirrors[RADIO_BROWSER_MAX_MIRRORS];
     size_t mirror_count = 0U;
     if (browser_lock(browser) != ESP_OK) {
@@ -582,6 +835,14 @@ esp_err_t radio_browser_search(
 
     esp_err_t last_error = ESP_ERR_NOT_FOUND;
     for (size_t index = 0U; index < mirror_count; ++index) {
+        esp_err_t status_err = operation_status(
+            browser,
+            cancel_generation,
+            deadline_us);
+        if (status_err != ESP_OK) {
+            last_error = status_err;
+            break;
+        }
         char url[1024];
         esp_err_t err = radio_browser_codec_build_search_url(
             mirrors[index].url,
@@ -589,18 +850,48 @@ esp_err_t radio_browser_search(
             url,
             sizeof(url));
         if (err != ESP_OK) {
+            esp_err_t status_err = operation_status(
+                browser,
+                cancel_generation,
+                deadline_us);
+            if (status_err == RADIO_BROWSER_ERR_CANCELLED ||
+                status_err == RADIO_BROWSER_ERR_DEADLINE) {
+                last_error = status_err;
+                break;
+            }
             last_error = err;
             continue;
         }
         char *body = NULL;
         size_t length = 0U;
         int status = 0;
-        err = http_get(browser, url, &body, &length, &status);
+        err = http_get(
+            browser,
+            url,
+            &body,
+            &length,
+            &status,
+            cancel_generation,
+            deadline_us);
+        status_err = operation_status(
+            browser,
+            cancel_generation,
+            deadline_us);
+        if (status_err != ESP_OK) {
+            err = status_err;
+        }
         if (err == ESP_OK) {
             err = radio_browser_codec_parse_stations(
                 body,
                 length,
                 response);
+            status_err = operation_status(
+                browser,
+                cancel_generation,
+                deadline_us);
+            if (status_err != ESP_OK) {
+                err = status_err;
+            }
         }
         browser_free(body);
         if (err == ESP_OK) {
@@ -609,6 +900,10 @@ esp_err_t radio_browser_search(
             return ESP_OK;
         }
         last_error = err;
+        if (err == RADIO_BROWSER_ERR_CANCELLED ||
+            err == RADIO_BROWSER_ERR_DEADLINE) {
+            break;
+        }
         ESP_LOGW(
             TAG,
             "station search failed for %s: status=%d error=%s",
@@ -631,7 +926,11 @@ esp_err_t radio_browser_get_mirrors(
         (mirrors == NULL && capacity > 0U)) {
         return ESP_ERR_INVALID_ARG;
     }
-    esp_err_t operation_err = operation_enter(browser, false);
+    uint64_t cancel_generation = 0U;
+    esp_err_t operation_err = operation_enter(
+        browser,
+        false,
+        &cancel_generation);
     if (operation_err != ESP_OK) {
         return operation_err;
     }

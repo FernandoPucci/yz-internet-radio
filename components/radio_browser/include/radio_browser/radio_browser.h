@@ -15,6 +15,14 @@
 #define RADIO_BROWSER_MAX_RESPONSE_BYTES (256U * 1024U)
 #define RADIO_BROWSER_USER_AGENT_MAX_LEN 63U
 #define RADIO_BROWSER_MAX_WIRE_RESULTS (RADIO_BROWSER_MAX_RESULTS + 1U)
+#define RADIO_BROWSER_DEFAULT_CONNECTION_TIMEOUT_MS 10000U
+#define RADIO_BROWSER_MAX_CONNECTION_TIMEOUT_MS 60000U
+#define RADIO_BROWSER_DEFAULT_OPERATION_TIMEOUT_MS 30000U
+#define RADIO_BROWSER_MAX_OPERATION_TIMEOUT_MS 120000U
+
+#define RADIO_BROWSER_ERR_BASE 0x7100
+#define RADIO_BROWSER_ERR_CANCELLED (RADIO_BROWSER_ERR_BASE + 1)
+#define RADIO_BROWSER_ERR_DEADLINE (RADIO_BROWSER_ERR_BASE + 2)
 
 typedef struct radio_browser radio_browser_t;
 
@@ -24,6 +32,7 @@ typedef struct {
 
 typedef struct {
     uint32_t connection_timeout_ms;
+    uint32_t operation_timeout_ms;
     uint32_t max_response_bytes;
     char user_agent[RADIO_BROWSER_USER_AGENT_MAX_LEN + 1U];
 } radio_browser_config_t;
@@ -63,6 +72,12 @@ esp_err_t radio_browser_deinitialize(radio_browser_t *browser);
  * not start a new operation after destroy begins.
  */
 esp_err_t radio_browser_destroy(radio_browser_t *browser);
+
+/*
+ * Requests cooperative cancellation of all operations active at the time of
+ * the call. The current HTTP read may finish its socket timeout first.
+ */
+esp_err_t radio_browser_cancel(radio_browser_t *browser);
 
 /*
  * Discovers current HTTPS mirrors through /json/servers. If discovery fails,

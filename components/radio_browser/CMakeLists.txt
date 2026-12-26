@@ -10,6 +10,7 @@ idf_component_register(
         esp_http_client
         heap
         esp-tls
+        esp_timer
         freertos
         json
         station_manager

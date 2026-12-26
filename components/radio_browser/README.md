@@ -20,6 +20,22 @@ iniciar novas chamadas usando o ponteiro depois de começar o `destroy`.
 `deinitialize` impede novas consultas, mas não cancela uma requisição HTTP já
 em andamento.
 
+## Tempo e cancelamento
+
+- `connection_timeout_ms`: 10 s por padrão, máximo de 60 s; limita conexão e
+  leitura de cada tentativa HTTP.
+- `operation_timeout_ms`: 30 s por padrão, máximo de 120 s; é um deadline
+  global que inclui descoberta, todas as tentativas de mirror, leitura e
+  parsing da resposta.
+- Ao atingir o deadline, nenhum mirror adicional é tentado e
+  `RADIO_BROWSER_ERR_DEADLINE` é retornado.
+- `radio_browser_cancel()` solicita cancelamento cooperativo das operações
+  ativas e retorna `RADIO_BROWSER_ERR_CANCELLED` quando elas observam o pedido.
+  Uma leitura de socket já bloqueada pode concluir primeiro, limitada pelo
+  timeout efetivo restante.
+- `destroy()` também solicita cancelamento, mas aguarda o contador de
+  operações ativas antes de liberar mutexes e memória.
+
 ## Conversão
 
 `url_resolved` tem preferência sobre `url`. O `stationuuid` é mantido como
