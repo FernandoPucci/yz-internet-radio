@@ -1,4 +1,4 @@
-# Application Discovery — Gate 4B-1
+# Application Discovery — Gates 4B-1 a 4B-4
 
 ## Fronteira
 
@@ -12,8 +12,9 @@ O Controller não conhece HTTP, JSON ou `station_t` do RadioBrowser. O
 componente RadioBrowser não conhece UI, StationStorage ou Controller. O
 backend concreto é composto em `firmware/main/app_main.c`.
 
-`application_discovery_page_t` é opaco. O backend aloca e libera a página; os
-resultados não são persistidos neste Gate.
+`application_discovery_page_t` é opaco. O backend aloca e libera a página.
+Resultados remotos continuam temporários em RAM até uma ação explícita de
+favoritar. A UI recebe somente cópias de views e tokens por valor.
 
 ## Identidade e concorrência
 
@@ -29,7 +30,24 @@ Um cancelamento valida o request ID e não pode afetar uma operação posterior.
 
 `page_generation` é incrementado ao invalidar/substituir uma página. A consulta
 de um resultado valida `discovery_request_id`, `page_generation` e
-`result_index`; o Controller copia para `application_station_view_t`.
+`result_index`; o Controller copia para `application_station_view_t` ou para
+`station_t`, através de callbacks distintos. O segundo callback nunca expõe
+ponteiros pertencentes à página.
+
+Seleção remota:
+
+1. o Controller valida o token;
+2. copia o `station_t` enquanto a página está protegida;
+3. rejeita entrega HLS;
+4. registra a estação como seleção temporária no StationManager;
+5. solicita playback pelo fluxo de áudio existente.
+
+A seleção não chama StationStorage e não altera a sessão de áudio quando o
+token é inválido, expirado ou incompatível.
+
+O playback remoto é enfileirado de forma assíncrona depois da seleção. O
+Controller não chama o AudioEngine recursivamente enquanto processa o evento
+de descoberta.
 
 ## Completion, mailbox e ownership
 
@@ -87,11 +105,42 @@ Search mantém o failover existente entre os mirrors conhecidos.
 
 `components/application/test/test_application_discovery.c` usa backend fake
 controlável para validar latest-request-wins A/B/C, cancelamento de ativa e
-pendente, token, ownership, stop com timeout e segunda tentativa. Os testes
-não dependem da Internet pública. Os testes do RadioBrowser exercitam parsing,
-cancelamento cooperativo e deadline global com HTTP bloqueado por seam host.
+pendente, token, ownership, stop com timeout e segunda tentativa. O teste
+`test_application_catalog.c` cobre cópia de modelo, seleção remota,
+favoritamento, duplicidade, desfavoritamento com retry e `STOP_FAILED`.
+Os testes não dependem da Internet pública. Os testes do RadioBrowser
+exercitam parsing, cancelamento cooperativo e deadline global com HTTP
+bloqueado por seam host.
 
-## Limitações
+## Favoritos e persistência
 
-Não há UI de descoberta, seleção/reprodução de resultados remotos, favoritos
-ou persistência adicional neste Gate.
+Favoritar e desfavoritar são comandos do Application Controller. A UI não
+acessa StationManager ou StationStorage. A composição fornece ao Controller
+um callback transacional que usa `station_storage_commit_manager_mutation()`.
+
+Ao desfavoritar uma estação em reprodução, o Controller solicita stop pelo
+command sink e aguarda os eventos de playback. Uma falha permite exatamente
+uma nova solicitação. Após a segunda falha, o estado retorna
+`APPLICATION_CATALOG_ERR_STOP_FAILED` e a favorita permanece no catálogo.
+
+## Interface local
+
+A UI mantém um provider e um command sink neutros em relação ao domínio. Uma
+tela de resultados recebe uma página de até 20 emissoras e apresenta janelas
+locais de quatro itens; navegar entre essas janelas não repete a requisição
+HTTP. A
+tela usa a resolução efetiva de `320 × 240`, navegação pelo encoder, filtros
+rápidos (todas, Brasil, rock e favoritas), paginação bidirecional, menu de
+confirmação para reproduzir/favoritar e biblioteca de favoritas. As cores de
+compatibilidade verde, laranja e vermelho continuam visíveis por resultado. A
+tela não retém páginas ou ponteiros do Adapter. A digitação livre por
+caractere foi evitada: ela é impraticável com um único encoder. A descoberta
+não usa o gesto de pressionar e girar, reservado ao controle global de telas;
+rotação simples e clique são suficientes.
+
+## Limitações de validação física
+
+A busca HTTPS, a navegação no encoder, a seleção, a persistência após reboot e
+o comportamento durante reprodução ainda precisam de validação no ESP32-S3.
+Esta implementação não altera os buffers, limiar, DMA ou configuração TLS do
+pipeline de áudio.

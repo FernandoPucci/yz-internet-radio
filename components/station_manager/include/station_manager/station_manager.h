@@ -55,6 +55,11 @@ esp_err_t station_manager_get(
     station_id_t id,
     station_t *station);
 
+esp_err_t station_manager_get_favorite_at(
+    station_manager_t *manager,
+    size_t index,
+    station_t *station);
+
 /*
  * Adds a new favorite. The manager assigns the ID and sets favorite=true.
  * The input is copied during the call and is never retained by the manager.

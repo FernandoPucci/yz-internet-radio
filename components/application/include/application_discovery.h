@@ -1,6 +1,7 @@
 #pragma once
 
 #include "esp_err.h"
+#include "station_manager/station_model.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -16,6 +17,8 @@
     (APPLICATION_DISCOVERY_ERR_BASE + 1)
 #define APPLICATION_DISCOVERY_ERR_DEADLINE \
     (APPLICATION_DISCOVERY_ERR_BASE + 2)
+#define APPLICATION_DISCOVERY_ERR_RESULT_EXPIRED \
+    (APPLICATION_DISCOVERY_ERR_BASE + 3)
 
 typedef struct application_discovery_page application_discovery_page_t;
 
@@ -77,9 +80,11 @@ typedef enum {
 
 typedef struct {
     application_station_token_t token;
+    station_id_t station_id;
     char name[APPLICATION_DISCOVERY_NAME_MAX_LEN + 1U];
     char country_code[APPLICATION_DISCOVERY_COUNTRY_CODE_MAX_LEN + 1U];
     char country[APPLICATION_DISCOVERY_COUNTRY_MAX_LEN + 1U];
+    char tags[APPLICATION_DISCOVERY_TAG_MAX_LEN + 1U];
     char codec[APPLICATION_DISCOVERY_CODEC_MAX_LEN + 1U];
     uint32_t bitrate_bps;
     bool bitrate_valid;
@@ -102,6 +107,16 @@ typedef struct {
         const application_discovery_page_t *page,
         size_t index,
         application_station_view_t *view,
+        void *context);
+    /*
+     * Copies the normalized domain model without exposing page-owned memory.
+     * This callback is optional for read-only discovery backends and required
+     * by Controller operations that select or favorite a remote result.
+     */
+    esp_err_t (*page_copy_station_model)(
+        const application_discovery_page_t *page,
+        size_t index,
+        station_t *station,
         void *context);
     void (*page_release)(
         application_discovery_page_t *page,

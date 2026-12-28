@@ -6,6 +6,7 @@
 #include "simple_dec/esp_audio_simple_dec_default.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 
 #include <inttypes.h>
 #include <stdlib.h>
@@ -16,6 +17,9 @@ static const char *TAG = "audio_decoder";
 #define AUDIO_DECODER_DEFAULT_INPUT_BUFFER_BYTES 16384U
 #define AUDIO_DECODER_DEFAULT_OUTPUT_BUFFER_BYTES 8192U
 #define AUDIO_DECODER_MAX_INPUT_BUFFER_BYTES 65536U
+#define AUDIO_DECODER_MAX_PROCESS_INPUT_BYTES 8192U
+#define AUDIO_DECODER_MAX_FRAMES_PER_PROCESS 8U
+#define AUDIO_DECODER_MAX_FRAME_DECODE_TIME_US 250000LL
 
 struct audio_decoder {
     audio_decoder_config_t config;
@@ -235,16 +239,16 @@ esp_err_t audio_decoder_initialize(audio_decoder_t *decoder)
         .no_adts_header = false,
         .aac_plus_enable = decoder->config.enable_aac_plus,
     };
+    ESP_LOGI(
+        TAG,
+        "opening AAC ADTS decoder: aac_plus=%s cfg_size=%zu",
+        aac_config.aac_plus_enable ? "true" : "false",
+        sizeof(aac_config));
     esp_audio_simple_dec_cfg_t simple_config = {
         .dec_type = ESP_AUDIO_SIMPLE_DEC_TYPE_AAC,
         .dec_cfg = &aac_config,
         .cfg_size = sizeof(aac_config),
     };
-    ESP_LOGI(
-        TAG,
-        "opening AAC simple decoder: aac_plus=%s cfg_size=%zu",
-        aac_config.aac_plus_enable ? "true" : "false",
-        sizeof(aac_config));
     const esp_audio_err_t open_err = esp_audio_simple_dec_open(
         &simple_config,
         &decoder->simple_decoder);
@@ -252,7 +256,7 @@ esp_err_t audio_decoder_initialize(audio_decoder_t *decoder)
         const esp_err_t mapped_error = map_decoder_error(open_err);
         ESP_LOGE(
             TAG,
-            "AAC simple decoder open failed: codec_error=%s(%d) "
+        "AAC simple decoder open failed: codec_error=%s(%d) "
             "class=%s mapped_error=%s(%d)",
             decoder_error_name(open_err),
             (int)open_err,
@@ -325,8 +329,8 @@ static esp_err_t update_format(audio_decoder_t *decoder)
         info.sample_rate == 0U) {
         ESP_LOGE(
             TAG,
-            "unsupported decoded format rate=%" PRIu32 " channels=%u bits=%u",
-            info.sample_rate,
+            "unsupported decoded format rate=%u channels=%u bits=%u",
+            (unsigned)info.sample_rate,
             (unsigned)info.channel,
             (unsigned)info.bits_per_sample);
         return ESP_ERR_NOT_SUPPORTED;
@@ -341,6 +345,81 @@ static esp_err_t update_format(audio_decoder_t *decoder)
     };
     decoder->format_valid = true;
     return ESP_OK;
+}
+
+static bool is_adts_sync(const uint8_t *data, size_t bytes, size_t offset)
+{
+    return offset + 1U < bytes &&
+           data[offset] == 0xFFU &&
+           (data[offset + 1U] & 0xF6U) == 0xF0U;
+}
+
+static bool adts_frame_length(
+    const uint8_t *data,
+    size_t bytes,
+    size_t *frame_bytes)
+{
+    if (bytes < 7U || !is_adts_sync(data, bytes, 0U)) {
+        return false;
+    }
+    const uint8_t sampling_frequency_index =
+        (uint8_t)((data[2] >> 2U) & 0x0FU);
+    if (sampling_frequency_index == 0x0FU) {
+        return false;
+    }
+    const size_t header_bytes =
+        (data[1] & 0x01U) != 0U ? 7U : 9U;
+    if (bytes < header_bytes) {
+        return false;
+    }
+    const size_t length =
+        (((size_t)data[3] & 0x03U) << 11U) |
+        ((size_t)data[4] << 3U) |
+        ((size_t)data[5] >> 5U);
+    if (length < header_bytes) {
+        return false;
+    }
+    *frame_bytes = length;
+    return true;
+}
+
+static void discard_input_prefix(
+    audio_decoder_t *decoder,
+    size_t bytes)
+{
+    if (bytes >= decoder->input_size) {
+        decoder->input_size = 0U;
+        return;
+    }
+    decoder->input_size -= bytes;
+    memmove(
+        decoder->input_buffer,
+        decoder->input_buffer + bytes,
+        decoder->input_size);
+}
+
+static bool resync_adts_input(audio_decoder_t *decoder)
+{
+    for (size_t offset = 0U; offset + 1U < decoder->input_size; ++offset) {
+        if (is_adts_sync(
+                decoder->input_buffer,
+                decoder->input_size,
+                offset)) {
+            if (offset > 0U) {
+                discard_input_prefix(decoder, offset);
+            }
+            return true;
+        }
+    }
+    if (decoder->input_size > 1U) {
+        const uint8_t last = decoder->input_buffer[decoder->input_size - 1U];
+        decoder->input_size = last == 0xFFU ? 1U : 0U;
+        if (decoder->input_size == 1U) {
+            decoder->input_buffer[0] = last;
+        }
+        return false;
+    }
+    return false;
 }
 
 esp_err_t audio_decoder_process(
@@ -367,6 +446,17 @@ esp_err_t audio_decoder_process(
         TAG,
         "input data is null");
 
+    while (decoder->input_size <= AUDIO_DECODER_MAX_INPUT_BUFFER_BYTES &&
+           bytes > AUDIO_DECODER_MAX_INPUT_BUFFER_BYTES -
+               decoder->input_size) {
+        const size_t previous_input_size = decoder->input_size;
+        if (!resync_adts_input(decoder)) {
+            return ESP_ERR_INVALID_SIZE;
+        }
+        if (decoder->input_size >= previous_input_size) {
+            return ESP_ERR_INVALID_SIZE;
+        }
+    }
     ESP_RETURN_ON_FALSE(
         bytes <= SIZE_MAX - decoder->input_size,
         ESP_ERR_INVALID_SIZE,
@@ -383,10 +473,44 @@ esp_err_t audio_decoder_process(
     }
     *accepted_bytes = accepted;
 
+    size_t decoded_frames = 0U;
     while (decoder->input_size > 0U) {
+        if (!resync_adts_input(decoder)) {
+            break;
+        }
+        size_t first_frame_bytes = 0U;
+        if (!adts_frame_length(
+                decoder->input_buffer,
+                decoder->input_size,
+                &first_frame_bytes)) {
+            break;
+        }
+        if (first_frame_bytes > AUDIO_DECODER_MAX_PROCESS_INPUT_BYTES) {
+            /*
+             * A sync-looking payload can contain an arbitrary ADTS length.
+             * Skip only this candidate and continue searching for a real
+             * frame instead of turning the whole session into NOT_SUPPORTED.
+             */
+            discard_input_prefix(decoder, 1U);
+            continue;
+        }
+        if (decoder->input_size < first_frame_bytes) {
+            /*
+             * Keep a complete ADTS frame together. The AAC codec can report
+             * a hard parse failure when a frame header is valid but its
+             * payload is still split across transport reads.
+             */
+            break;
+        }
+        /*
+         * Decode exactly one complete ADTS frame. The loop still handles a
+         * bounded batch of frames, but never lets the codec interpret later
+         * frames or a malformed backlog as part of the current frame.
+         */
+        const size_t process_bytes = first_frame_bytes;
         esp_audio_simple_dec_raw_t raw = {
             .buffer = decoder->input_buffer,
-            .len = (uint32_t)decoder->input_size,
+            .len = (uint32_t)process_bytes,
             .eos = false,
             .consumed = 0U,
         };
@@ -397,8 +521,23 @@ esp_err_t audio_decoder_process(
             .decoded_size = 0U,
         };
 
+        const int64_t decode_started_us = esp_timer_get_time();
         const esp_audio_err_t decode_err =
-            esp_audio_simple_dec_process(decoder->simple_decoder, &raw, &frame);
+            esp_audio_simple_dec_process(
+                decoder->simple_decoder,
+                &raw,
+                &frame);
+        const int64_t decode_elapsed_us =
+            esp_timer_get_time() - decode_started_us;
+        if (decode_elapsed_us > AUDIO_DECODER_MAX_FRAME_DECODE_TIME_US) {
+            ESP_LOGW(
+                TAG,
+                "AAC frame decode too slow: elapsed_ms=%" PRId64
+                " limit_ms=%" PRId64,
+                decode_elapsed_us / 1000LL,
+                AUDIO_DECODER_MAX_FRAME_DECODE_TIME_US / 1000LL);
+            return ESP_ERR_NOT_SUPPORTED;
+        }
         if (decode_err == ESP_AUDIO_ERR_BUFF_NOT_ENOUGH) {
             if (frame.needed_size == 0U) {
                 return ESP_ERR_INVALID_SIZE;
@@ -415,6 +554,23 @@ esp_err_t audio_decoder_process(
             break;
         }
         if (decode_err != ESP_AUDIO_ERR_OK) {
+            ESP_LOGW(
+                TAG,
+                "AAC frame rejected: error=%s(%d) frame_bytes=%zu "
+                "buffered=%zu raw_consumed=%" PRIu32
+                " header=%02x%02x%02x%02x%02x%02x%02x",
+                decoder_error_name(decode_err),
+                (int)decode_err,
+                process_bytes,
+                decoder->input_size,
+                raw.consumed,
+                decoder->input_buffer[0],
+                decoder->input_buffer[1],
+                decoder->input_buffer[2],
+                decoder->input_buffer[3],
+                decoder->input_buffer[4],
+                decoder->input_buffer[5],
+                decoder->input_buffer[6]);
             return map_decoder_error(decode_err);
         }
         if (raw.consumed > decoder->input_size) {
@@ -444,6 +600,16 @@ esp_err_t audio_decoder_process(
             if (sink_err != ESP_OK) {
                 return sink_err;
             }
+            ++decoded_frames;
+        }
+        /*
+         * HE-AAC/SBR can consume substantially more CPU than plain AAC.
+         * Return a cooperative timeout after a small batch so the engine can
+         * yield and the task watchdog/other system tasks can run.
+         */
+        if (decoded_frames >= AUDIO_DECODER_MAX_FRAMES_PER_PROCESS &&
+            decoder->input_size > 0U) {
+            return ESP_ERR_TIMEOUT;
         }
         if (raw.consumed == 0U) {
             break;

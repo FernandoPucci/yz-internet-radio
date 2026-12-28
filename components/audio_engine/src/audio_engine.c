@@ -661,9 +661,23 @@ static void session_task(void *context)
                         decode_err,
                         engine->active_generation);
                 }
+                /*
+                 * The decoder deliberately limits each batch because
+                 * HE-AAC/SBR may otherwise monopolize the CPU while the
+                 * stream remains continuously readable.
+                 */
+                vTaskDelay(1);
                 break;
             }
             if (decode_err != ESP_OK) {
+                ESP_LOGE(
+                    TAG,
+                    "decoder process failed: error=%s(0x%08" PRIx32
+                    ") accepted=%zu pending=%zu",
+                    esp_err_to_name(decode_err),
+                    (uint32_t)decode_err,
+                    accepted,
+                    engine->decode_pending_size);
                 request_session_failure(
                     engine,
                     decode_err,
@@ -673,6 +687,13 @@ static void session_task(void *context)
             if (accepted == 0U) {
                 break;
             }
+            /*
+             * Yield even when one decoder call consumed its whole pending
+             * buffer. Some AAC+ streams make each call expensive enough that
+             * relying only on the batch timeout can still starve the idle task
+             * and the PCM output task.
+             */
+            vTaskDelay(1);
         }
     }
 
@@ -853,13 +874,14 @@ static esp_err_t session_start(
     }
     xSemaphoreTake(engine->session_stopped, 0);
 
-    if (xTaskCreate(
+    if (xTaskCreatePinnedToCore(
             session_task,
             "audio_session",
             engine->config.task_stack_size,
             engine,
             engine->config.task_priority,
-            &engine->session_task) != pdPASS) {
+            &engine->session_task,
+            0) != pdPASS) {
         engine->session_running = false;
         engine->session_accepting = false;
         return ESP_ERR_NO_MEM;
@@ -1078,13 +1100,13 @@ void audio_engine_config_default(audio_engine_config_t *config)
      * The normal streaming path also keeps TLS, decoder and stream state
      * alive when I2S is initialized. The normal path reserves the DMA-owned
      * PCM work buffer before the decoder is opened; this avoids depending on
-     * the post-decoder largest-block value. The normal path uses 32 frames
-     * (2048 bytes stereo S32) to provide enough scheduling margin for
+     * the post-decoder largest-block value. The normal path uses 128 I2S
+     * frames (1024 bytes stereo S32) to provide enough scheduling margin for
      * continuous playback. The mbedTLS allocations live in PSRAM, while
      * this DMA buffer remains in internal memory.
      */
     config->output_config.dma_desc_num = 4U;
-    config->output_config.dma_frame_num = 256U;
+    config->output_config.dma_frame_num = 128U;
     config->output_config.external_pcm_buffer_bytes = 524288U;
 }
 

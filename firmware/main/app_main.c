@@ -34,6 +34,32 @@
 
 static const char *TAG = "yz_firmware";
 
+static const char *station_source_name(station_source_t source)
+{
+    switch (source) {
+    case STATION_SOURCE_FACTORY:
+        return "factory";
+    case STATION_SOURCE_MANUAL:
+        return "manual";
+    case STATION_SOURCE_RADIO_BROWSER:
+        return "radio_browser";
+    default:
+        return "unknown";
+    }
+}
+
+static const char *station_delivery_name(station_delivery_t delivery)
+{
+    switch (delivery) {
+    case STATION_DELIVERY_DIRECT_STREAM:
+        return "direct";
+    case STATION_DELIVERY_HLS:
+        return "hls";
+    default:
+        return "unknown";
+    }
+}
+
 typedef struct {
     display_platform_t display;
     boot_splash_t splash;
@@ -173,6 +199,7 @@ static esp_err_t discovery_backend_page_copy_station(
     }
     const station_t *station = &concrete->response.results[index].station;
     *view = (application_station_view_t) {
+        .station_id = station->id,
         .bitrate_bps = station->bitrate_bps,
         .bitrate_valid = station->bitrate_bps > 0U,
         .delivery =
@@ -195,6 +222,45 @@ static esp_err_t discovery_backend_page_copy_station(
         "%s",
         station->country);
     (void)snprintf(view->codec, sizeof(view->codec), "%s", station->codec);
+    size_t tag_length = 0U;
+    for (size_t tag_index = 0U;
+         tag_index < STATION_MAX_TAGS;
+         ++tag_index) {
+        if (station->tags[tag_index][0] == '\0') {
+            continue;
+        }
+        const char *separator = tag_length == 0U ? "" : ", ";
+        const int written = snprintf(
+            &view->tags[tag_length],
+            sizeof(view->tags) - tag_length,
+            "%s%s",
+            separator,
+            station->tags[tag_index]);
+        if (written < 0 ||
+            (size_t)written >= sizeof(view->tags) - tag_length) {
+            break;
+        }
+        tag_length += (size_t)written;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t discovery_backend_page_copy_station_model(
+    const application_discovery_page_t *page,
+    size_t index,
+    station_t *station,
+    void *context)
+{
+    (void)context;
+    if (page == NULL || station == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const struct application_discovery_page *concrete =
+        (const struct application_discovery_page *)page;
+    if (index >= concrete->response.count) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    *station = concrete->response.results[index].station;
     return ESP_OK;
 }
 
@@ -253,6 +319,43 @@ static esp_err_t application_command_sink(
                 return ESP_ERR_INVALID_STATE;
             }
         }
+        ESP_LOGI(
+            TAG,
+            "station requested: id=%" PRIu64 " name=\"%s\" country=\"%s\" "
+            "language=\"%s\" codec=%s bitrate=%" PRIu32
+            " delivery=%s source=%s favorite=%s",
+            command->station.id,
+            command->station.name,
+            command->station.country,
+            command->station.language,
+            command->station.codec[0] != '\0'
+                ? command->station.codec
+                : "unknown",
+            command->station.bitrate_bps,
+            station_delivery_name(command->station.delivery),
+            station_source_name(command->station.source),
+            command->station.favorite ? "yes" : "no");
+        ESP_LOGI(
+            TAG,
+            "station stream: url=%s source_url=%s provider_id=%s",
+            command->station.stream_url,
+            command->station.source_url[0] != '\0'
+                ? command->station.source_url
+                : "-",
+            command->station.provider_id[0] != '\0'
+                ? command->station.provider_id
+                : "-");
+        ESP_LOGI(
+            TAG,
+            "station tags: [%s] [%s] [%s] [%s] [%s] [%s] [%s] [%s]",
+            command->station.tags[0],
+            command->station.tags[1],
+            command->station.tags[2],
+            command->station.tags[3],
+            command->station.tags[4],
+            command->station.tags[5],
+            command->station.tags[6],
+            command->station.tags[7]);
         return audio_engine_play(
             firmware->audio_engine,
             command->station.stream_url,
@@ -275,6 +378,26 @@ static esp_err_t application_command_sink(
     default:
         return ESP_ERR_NOT_SUPPORTED;
     }
+}
+
+static esp_err_t application_station_mutation_sink(
+    station_manager_t *manager,
+    application_station_mutation_t mutation,
+    void *mutation_context,
+    void *context)
+{
+    firmware_context_t *firmware = (firmware_context_t *)context;
+    if (firmware == NULL ||
+        firmware->station_storage == NULL ||
+        manager == NULL ||
+        mutation == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return station_storage_commit_manager_mutation(
+        firmware->station_storage,
+        manager,
+        mutation,
+        mutation_context);
 }
 
 #if !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
@@ -329,6 +452,16 @@ static void audio_engine_event_sink(
     default:
         playback_state = APPLICATION_PLAYBACK_STATE_STANDBY;
         break;
+    }
+    if (state == AUDIO_ENGINE_STATE_ERROR) {
+        ESP_LOGE(
+            TAG,
+            "audio session failed: request=%" PRIu64
+            " generation=%" PRIu32 " error=%s(0x%08" PRIx32 ")",
+            request_id,
+            session_generation,
+            esp_err_to_name(error),
+            (uint32_t)error);
     }
 
     const application_event_t event = {
@@ -441,6 +574,11 @@ static esp_err_t application_system_sink(
     firmware_context_t *firmware = (firmware_context_t *)context;
     if (firmware == NULL || firmware->standby == NULL) {
         return ESP_ERR_INVALID_STATE;
+    }
+    if (event != NULL &&
+        event->type == APPLICATION_EVENT_INPUT_BUTTON_LONG_PRESS &&
+        main_ui_is_discovery_active()) {
+        return ESP_OK;
     }
     return standby_controller_handle_input(firmware->standby, event);
 }
@@ -1027,6 +1165,8 @@ static esp_err_t ui_diagnostic_provider(
     ui_state->button_press_count = application_state.button_press_count;
     ui_state->button_release_count = application_state.button_release_count;
     ui_state->button_click_count = application_state.button_click_count;
+    ui_state->button_long_press_count =
+        application_state.button_long_press_count;
     ui_state->central_queue_overflow_count =
         application_state.central_queue_overflow_count;
     ui_state->navigation_gesture_count =
@@ -1187,6 +1327,13 @@ static esp_err_t ui_diagnostic_provider(
             ui_state->audio.metadata_bytes);
         ui_state->audio.metadata[ui_state->audio.metadata_bytes] = '\0';
     }
+    if (application_state.playback_station_valid) {
+        snprintf(
+            ui_state->audio.station_name,
+            sizeof(ui_state->audio.station_name),
+            "%s",
+            application_state.playback_station.name);
+    }
     switch (application_state.playback_state) {
     case APPLICATION_PLAYBACK_STATE_CONNECTING:
         ui_state->audio.state = UI_AUDIO_STATE_CONNECTING;
@@ -1240,6 +1387,243 @@ static esp_err_t ui_diagnostic_provider(
     }
 
     return ESP_OK;
+}
+
+static ui_discovery_phase_t ui_discovery_phase_from_application(
+    application_discovery_phase_t phase)
+{
+    switch (phase) {
+    case APPLICATION_DISCOVERY_LOADING:
+        return UI_DISCOVERY_PHASE_LOADING;
+    case APPLICATION_DISCOVERY_CANCELLING:
+        return UI_DISCOVERY_PHASE_CANCELLING;
+    case APPLICATION_DISCOVERY_READY:
+        return UI_DISCOVERY_PHASE_READY;
+    case APPLICATION_DISCOVERY_EMPTY:
+        return UI_DISCOVERY_PHASE_EMPTY;
+    case APPLICATION_DISCOVERY_ERROR:
+    case APPLICATION_DISCOVERY_TIMEOUT:
+        return UI_DISCOVERY_PHASE_ERROR;
+    case APPLICATION_DISCOVERY_CANCELLED:
+        return UI_DISCOVERY_PHASE_IDLE;
+    case APPLICATION_DISCOVERY_IDLE:
+    default:
+        return UI_DISCOVERY_PHASE_IDLE;
+    }
+}
+
+static void ui_discovery_copy_view(
+    const application_station_view_t *source,
+    ui_discovery_result_t *destination)
+{
+    memset(destination, 0, sizeof(*destination));
+    destination->token.discovery_request_id =
+        source->token.discovery_request_id;
+    destination->token.page_generation = source->token.page_generation;
+    destination->token.result_index = source->token.result_index;
+    destination->station_id = source->station_id;
+    snprintf(destination->name, sizeof(destination->name), "%s", source->name);
+    snprintf(
+        destination->country,
+        sizeof(destination->country),
+        "%s",
+        source->country);
+    snprintf(destination->tags, sizeof(destination->tags), "%s", source->tags);
+    snprintf(destination->codec, sizeof(destination->codec), "%s", source->codec);
+    destination->bitrate_bps = source->bitrate_bps;
+    destination->bitrate_valid = source->bitrate_valid;
+    destination->compatibility =
+        source->compatibility == APPLICATION_STATION_COMPATIBILITY_COMPATIBLE
+            ? UI_DISCOVERY_COMPATIBILITY_COMPATIBLE
+            : source->compatibility ==
+                    APPLICATION_STATION_COMPATIBILITY_INCOMPATIBLE
+                  ? UI_DISCOVERY_COMPATIBILITY_INCOMPATIBLE
+                  : UI_DISCOVERY_COMPATIBILITY_UNKNOWN;
+}
+
+static esp_err_t ui_discovery_provider(
+    ui_discovery_state_t *ui_state,
+    void *context)
+{
+    firmware_context_t *firmware = (firmware_context_t *)context;
+    if (ui_state == NULL || firmware == NULL ||
+        firmware->application == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const uint32_t requested_window_offset = ui_state->window_offset;
+    memset(ui_state, 0, sizeof(*ui_state));
+    ui_state->available = firmware->radio_browser != NULL;
+    if (!ui_state->available) {
+        ui_state->phase = UI_DISCOVERY_PHASE_UNAVAILABLE;
+        return ESP_OK;
+    }
+
+    application_discovery_state_t discovery;
+    esp_err_t err = application_controller_get_discovery_state(
+        firmware->application,
+        &discovery);
+    if (err != ESP_OK) {
+        return err;
+    }
+    ui_state->phase = ui_discovery_phase_from_application(discovery.phase);
+    ui_state->discovery_request_id = discovery.discovery_request_id;
+    ui_state->page_generation = discovery.page_generation;
+    ui_state->offset = discovery.offset;
+    ui_state->limit = discovery.limit;
+    ui_state->window_offset =
+        requested_window_offset < discovery.count
+            ? requested_window_offset
+            : 0U;
+    ui_state->count = discovery.count;
+    ui_state->has_more = discovery.has_more;
+    if (discovery.page_valid) {
+        ui_state->visible_count =
+            discovery.count - ui_state->window_offset;
+        if (ui_state->visible_count > UI_DISCOVERY_VISIBLE_RESULTS) {
+            ui_state->visible_count = UI_DISCOVERY_VISIBLE_RESULTS;
+        }
+        for (size_t index = 0U;
+             index < ui_state->visible_count;
+             ++index) {
+            application_station_view_t view;
+            err = application_controller_get_discovery_result(
+                firmware->application,
+                (application_station_token_t) {
+                    .discovery_request_id = discovery.discovery_request_id,
+                    .page_generation = discovery.page_generation,
+                    .result_index = (uint16_t)(
+                        ui_state->window_offset + index),
+                },
+                &view);
+            if (err != ESP_OK) {
+                ui_state->visible_count = index;
+                break;
+            }
+            ui_discovery_copy_view(&view, &ui_state->results[index]);
+        }
+    }
+
+    err = application_controller_get_favorite_count(
+        firmware->application,
+        &ui_state->favorite_count);
+    if (err != ESP_OK) {
+        return err;
+    }
+    ui_state->favorite_visible_count = ui_state->favorite_count;
+    if (ui_state->favorite_visible_count > UI_DISCOVERY_VISIBLE_RESULTS) {
+        ui_state->favorite_visible_count = UI_DISCOVERY_VISIBLE_RESULTS;
+    }
+    for (size_t index = 0U;
+         index < ui_state->favorite_visible_count;
+         ++index) {
+        application_station_view_t view;
+        err = application_controller_get_favorite_view(
+            firmware->application,
+            index,
+            &view);
+        if (err != ESP_OK) {
+            ui_state->favorite_visible_count = index;
+            break;
+        }
+        ui_discovery_copy_view(&view, &ui_state->favorites[index]);
+    }
+
+    application_state_t application_state;
+    err = application_controller_get_state(
+        firmware->application,
+        &application_state);
+    if (err == ESP_OK) {
+        ui_state->catalog_operation_id =
+            application_state.last_catalog_operation_id;
+        ui_state->catalog_error =
+            application_state.catalog_operation_error;
+        ui_state->catalog_operation_pending =
+            application_state.catalog_operation_state ==
+                APPLICATION_CATALOG_OPERATION_FAVORITING ||
+            application_state.catalog_operation_state ==
+                APPLICATION_CATALOG_OPERATION_UNFAVORITING ||
+            application_state.catalog_operation_state ==
+                APPLICATION_CATALOG_OPERATION_STOPPING;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t ui_discovery_command_sink(
+    const ui_discovery_command_t *command,
+    void *context)
+{
+    firmware_context_t *firmware = (firmware_context_t *)context;
+    if (command == NULL || firmware == NULL ||
+        firmware->application == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    switch (command->type) {
+    case UI_DISCOVERY_COMMAND_SEARCH:
+    case UI_DISCOVERY_COMMAND_NEXT_PAGE:
+    case UI_DISCOVERY_COMMAND_PREVIOUS_PAGE: {
+        application_discovery_query_t query = {0};
+        snprintf(query.name, sizeof(query.name), "%s", command->name);
+        snprintf(
+            query.country_code,
+            sizeof(query.country_code),
+            "%s",
+            command->country_code);
+        snprintf(query.tag, sizeof(query.tag), "%s", command->tag);
+        query.offset = command->offset;
+        query.limit = command->limit;
+        uint64_t request_id = 0U;
+        return application_controller_request_search(
+            firmware->application,
+            &query,
+            &request_id);
+    }
+    case UI_DISCOVERY_COMMAND_CANCEL: {
+        application_discovery_state_t state;
+        if (application_controller_get_discovery_state(
+                firmware->application,
+                &state) != ESP_OK ||
+            state.discovery_request_id == 0U) {
+            return ESP_ERR_NOT_FOUND;
+        }
+        return application_controller_cancel_search(
+            firmware->application,
+            state.discovery_request_id);
+    }
+    case UI_DISCOVERY_COMMAND_PLAY_RESULT:
+        return application_controller_request_discovery_play(
+            firmware->application,
+            (application_station_token_t) {
+                .discovery_request_id =
+                    command->token.discovery_request_id,
+                .page_generation = command->token.page_generation,
+                .result_index = command->token.result_index,
+            },
+            APPLICATION_EVENT_ORIGIN_UI);
+    case UI_DISCOVERY_COMMAND_FAVORITE_RESULT:
+        return application_controller_request_discovery_favorite(
+            firmware->application,
+            (application_station_token_t) {
+                .discovery_request_id =
+                    command->token.discovery_request_id,
+                .page_generation = command->token.page_generation,
+                .result_index = command->token.result_index,
+            },
+            APPLICATION_EVENT_ORIGIN_UI);
+    case UI_DISCOVERY_COMMAND_PLAY_FAVORITE:
+        return application_controller_request_play(
+            firmware->application,
+            command->station_id,
+            false,
+            APPLICATION_EVENT_ORIGIN_UI);
+    case UI_DISCOVERY_COMMAND_UNFAVORITE:
+        return application_controller_request_unfavorite(
+            firmware->application,
+            command->station_id,
+            APPLICATION_EVENT_ORIGIN_UI);
+    case UI_DISCOVERY_COMMAND_NONE:
+    default:
+        return ESP_ERR_NOT_SUPPORTED;
+    }
 }
 
 static esp_err_t ui_clock_provider(
@@ -1373,6 +1757,27 @@ static esp_err_t transition_to_main_ui(void *context)
         ESP_LOGE(
             TAG,
             "main UI lifecycle sink initialization failed: %s",
+            esp_err_to_name(err));
+        return err;
+    }
+
+    err = main_ui_set_discovery_provider(
+        ui_discovery_provider,
+        firmware);
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "main UI discovery provider initialization failed: %s",
+            esp_err_to_name(err));
+        return err;
+    }
+    err = main_ui_set_discovery_command_sink(
+        ui_discovery_command_sink,
+        firmware);
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "main UI discovery command initialization failed: %s",
             esp_err_to_name(err));
         return err;
     }
@@ -1580,14 +1985,19 @@ static esp_err_t start_wifi_service(firmware_context_t *firmware)
 
 static esp_err_t start_application_stack(firmware_context_t *firmware)
 {
-    application_controller_config_t application_config;
+    static application_controller_config_t application_config;
     application_controller_config_default(&application_config);
     application_config.station_manager = firmware->station_manager;
+    application_config.station_mutation_sink =
+        application_station_mutation_sink;
+    application_config.station_mutation_context = firmware;
     if (firmware->radio_browser != NULL) {
         application_config.discovery_backend = (application_discovery_backend_t) {
             .search = discovery_backend_search,
             .page_get_info = discovery_backend_page_get_info,
             .page_copy_station = discovery_backend_page_copy_station,
+            .page_copy_station_model =
+                discovery_backend_page_copy_station_model,
             .page_release = discovery_backend_page_release,
             .cancel = discovery_backend_cancel,
             .context = firmware,
@@ -1619,7 +2029,7 @@ static esp_err_t start_application_stack(firmware_context_t *firmware)
     }
 
 #if !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
-    audio_engine_config_t audio_engine_config;
+    static audio_engine_config_t audio_engine_config;
     audio_engine_config_default(&audio_engine_config);
     audio_engine_config.stream_url = CONFIG_YZ_AUDIO_STREAM_URL;
     audio_engine_config.output_config.bclk_gpio =
@@ -1648,7 +2058,7 @@ static esp_err_t start_application_stack(firmware_context_t *firmware)
 #endif
 
 #if CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
-    audio_output_i2s_config_t audio_config;
+    static audio_output_i2s_config_t audio_config;
     audio_output_i2s_config_default(&audio_config);
     audio_config.bclk_gpio = YZ_BOARD_AUDIO_I2S_BCLK_GPIO;
     audio_config.ws_gpio = YZ_BOARD_AUDIO_I2S_WS_GPIO;
@@ -1671,7 +2081,7 @@ static esp_err_t start_application_stack(firmware_context_t *firmware)
 #endif
 
 #if !CONFIG_YZ_AUDIO_I2S_DIAGNOSTIC
-    standby_controller_config_t standby_config;
+    static standby_controller_config_t standby_config;
     standby_controller_config_default(&standby_config);
     standby_config.prepare_ui = standby_prepare_ui;
     standby_config.prepare_ui_context = firmware;

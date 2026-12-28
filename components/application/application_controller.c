@@ -92,6 +92,16 @@ struct application_controller {
     bool discovery_mailbox_valid;
     discovery_terminal_record_t discovery_terminal;
     uint64_t discovery_terminal_consumed_sequence;
+    bool catalog_operation_pending;
+    uint64_t next_catalog_operation_id;
+    station_id_t catalog_station_id;
+    uint8_t catalog_stop_attempts;
+    uint64_t catalog_stop_request_id;
+    /*
+     * Keep the discovery model out of the application task stack. A station_t
+     * is large enough to matter during the discovery-to-audio handoff.
+     */
+    station_t catalog_station_scratch;
 };
 
 static bool audio_event_matches_locked(
@@ -330,18 +340,142 @@ static esp_err_t resolve_playback_station(
     if (station->delivery == STATION_DELIVERY_HLS) {
         return ESP_ERR_NOT_SUPPORTED;
     }
+    if (station->codec[0] != '\0') {
+        char codec[STATION_CODEC_MAX_LEN + 1U];
+        (void)snprintf(codec, sizeof(codec), "%s", station->codec);
+        for (size_t index = 0U; codec[index] != '\0'; ++index) {
+            if (codec[index] >= 'A' && codec[index] <= 'Z') {
+                codec[index] = (char)(codec[index] - 'A' + 'a');
+            }
+        }
+        if (strcmp(codec, "aac") != 0 &&
+            strcmp(codec, "he-aac") != 0 &&
+            strcmp(codec, "aacp") != 0) {
+            return ESP_ERR_NOT_SUPPORTED;
+        }
+    }
     return ESP_OK;
 }
+
+static esp_err_t dispatch_audio_command(
+    application_controller_t *controller,
+    const application_event_t *event,
+    uint64_t *request_id_out)
+{
+    if (controller == NULL || event == NULL ||
+        (event->type != APPLICATION_EVENT_AUDIO_PLAY &&
+         event->type != APPLICATION_EVENT_AUDIO_STOP &&
+         event->type != APPLICATION_EVENT_AUDIO_TEST_TOGGLE)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    application_command_t command = {
+        .event = *event,
+    };
+    if (xSemaphoreTake(controller->state_mutex, portMAX_DELAY) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    command.request_id =
+        event->type == APPLICATION_EVENT_AUDIO_TEST_TOGGLE
+            ? 0U
+            : ++controller->state.last_command_request_id;
+    xSemaphoreGive(controller->state_mutex);
+
+    if (controller->config.command_sink == NULL) {
+        if (event->type == APPLICATION_EVENT_AUDIO_PLAY ||
+            event->type == APPLICATION_EVENT_AUDIO_STOP) {
+            record_command_error(
+                controller,
+                command.request_id,
+                ESP_ERR_INVALID_STATE);
+        }
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    if (event->type == APPLICATION_EVENT_AUDIO_PLAY) {
+        const esp_err_t resolve_err = resolve_playback_station(
+            controller,
+            event,
+            &command.station);
+        if (resolve_err != ESP_OK) {
+            record_command_error(
+                controller,
+                command.request_id,
+                resolve_err);
+            ESP_LOGW(
+                TAG,
+                "playback station resolution failed: %s",
+                esp_err_to_name(resolve_err));
+            return resolve_err;
+        }
+        command.station_valid = true;
+    }
+
+    const esp_err_t err = controller->config.command_sink(
+        &command,
+        controller->config.command_sink_context);
+    if (err != ESP_OK) {
+        if (event->type == APPLICATION_EVENT_AUDIO_PLAY ||
+            event->type == APPLICATION_EVENT_AUDIO_STOP) {
+            record_command_error(controller, command.request_id, err);
+        }
+        ESP_LOGW(
+            TAG,
+            "application command failed: %s",
+            esp_err_to_name(err));
+        return err;
+    }
+
+    if (event->type == APPLICATION_EVENT_AUDIO_PLAY ||
+        event->type == APPLICATION_EVENT_AUDIO_STOP) {
+        if (xSemaphoreTake(controller->state_mutex, portMAX_DELAY) ==
+            pdTRUE) {
+            controller->transition_pending = true;
+            controller->pending_request_id = command.request_id;
+            controller->pending_command = event->type;
+            if (event->type == APPLICATION_EVENT_AUDIO_PLAY) {
+                controller->pending_station = command.station;
+                controller->pending_station_valid = true;
+                /*
+                 * Keep the selected station visible during the handoff.
+                 * Audio metadata may arrive later (and may be empty), so the
+                 * UI must not depend on the first decoder event to identify
+                 * the station.
+                 */
+                controller->state.playback_station = command.station;
+                controller->state.playback_station_valid = true;
+            } else {
+                controller->pending_station_valid = false;
+            }
+            xSemaphoreGive(controller->state_mutex);
+        }
+    }
+    if (request_id_out != NULL) {
+        *request_id_out = command.request_id;
+    }
+    return ESP_OK;
+}
+
+static void catalog_process_audio_event(
+    application_controller_t *controller,
+    const application_event_t *event);
+static void catalog_process_command(
+    application_controller_t *controller,
+    const application_event_t *event);
+static bool discovery_backend_model_valid(
+    const application_discovery_backend_t *backend);
+static esp_err_t copy_discovery_station_model(
+    application_controller_t *controller,
+    application_station_token_t token,
+    station_t *station);
 
 static void update_state(
     application_controller_t *controller,
     const application_event_t *event)
 {
     bool dispatch_system_event = false;
-    bool dispatch_command = false;
-    application_command_t command = {
-        .event = *event,
-    };
+    bool dispatch_audio = false;
+    bool dispatch_catalog = false;
 
     if (xSemaphoreTake(controller->state_mutex, portMAX_DELAY) != pdTRUE) {
         return;
@@ -381,11 +515,9 @@ static void update_state(
         ++controller->state.button_long_press_count;
         break;
     case APPLICATION_EVENT_AUDIO_TEST_TOGGLE:
-        break;
     case APPLICATION_EVENT_AUDIO_PLAY:
     case APPLICATION_EVENT_AUDIO_STOP:
-        command.request_id = ++controller->state.last_command_request_id;
-        dispatch_command = true;
+        dispatch_audio = true;
         break;
     case APPLICATION_EVENT_AUDIO_STATE_CHANGED:
         if (event->payload.audio.state >=
@@ -393,6 +525,12 @@ static void update_state(
             event->payload.audio.state <= APPLICATION_PLAYBACK_STATE_ERROR) {
             update_audio_state_locked(controller, event);
         }
+        break;
+    case APPLICATION_EVENT_DISCOVERY_PLAY:
+    case APPLICATION_EVENT_DISCOVERY_FAVORITE:
+    case APPLICATION_EVENT_STATION_FAVORITE:
+    case APPLICATION_EVENT_STATION_UNFAVORITE:
+        dispatch_catalog = true;
         break;
     case APPLICATION_EVENT_NONE:
     default:
@@ -423,73 +561,466 @@ static void update_state(
         }
     }
 
-    if (event->type == APPLICATION_EVENT_AUDIO_TEST_TOGGLE) {
-        command.request_id = 0U;
-        dispatch_command = true;
+    if (dispatch_audio) {
+        (void)dispatch_audio_command(controller, event, NULL);
+    }
+    if (event->type == APPLICATION_EVENT_AUDIO_STATE_CHANGED) {
+        catalog_process_audio_event(controller, event);
+    }
+    if (dispatch_catalog) {
+        catalog_process_command(controller, event);
+    }
+}
+
+typedef struct {
+    station_t station;
+    station_id_t created_id;
+} catalog_add_context_t;
+
+typedef struct {
+    station_id_t station_id;
+    bool favorite;
+} catalog_favorite_context_t;
+
+static esp_err_t catalog_add_mutation(
+    station_manager_t *manager,
+    void *context)
+{
+    catalog_add_context_t *add = (catalog_add_context_t *)context;
+    return station_manager_add(
+        manager,
+        &add->station,
+        &add->created_id);
+}
+
+static esp_err_t catalog_set_favorite_mutation(
+    station_manager_t *manager,
+    void *context)
+{
+    const catalog_favorite_context_t *favorite =
+        (const catalog_favorite_context_t *)context;
+    return station_manager_set_favorite(
+        manager,
+        favorite->station_id,
+        favorite->favorite);
+}
+
+static esp_err_t catalog_begin(
+    application_controller_t *controller,
+    application_catalog_operation_state_t state,
+    uint64_t *operation_id)
+{
+    if (xSemaphoreTake(controller->state_mutex, portMAX_DELAY) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    if (controller->catalog_operation_pending) {
+        xSemaphoreGive(controller->state_mutex);
+        return APPLICATION_CATALOG_ERR_BUSY;
+    }
+    ++controller->next_catalog_operation_id;
+    if (controller->next_catalog_operation_id == 0U) {
+        controller->next_catalog_operation_id = 1U;
+    }
+    controller->catalog_operation_pending = true;
+    controller->state.last_catalog_operation_id =
+        controller->next_catalog_operation_id;
+    controller->state.catalog_operation_state = state;
+    controller->state.catalog_operation_error = ESP_OK;
+    if (operation_id != NULL) {
+        *operation_id = controller->next_catalog_operation_id;
+    }
+    xSemaphoreGive(controller->state_mutex);
+    return ESP_OK;
+}
+
+static void catalog_finish(
+    application_controller_t *controller,
+    esp_err_t result)
+{
+    controller->catalog_operation_pending = false;
+    controller->catalog_stop_request_id = 0U;
+    controller->catalog_stop_attempts = 0U;
+    if (xSemaphoreTake(controller->state_mutex, portMAX_DELAY) != pdTRUE) {
+        return;
+    }
+    controller->state.catalog_operation_error = result;
+    controller->state.catalog_operation_state =
+        result == ESP_OK
+            ? APPLICATION_CATALOG_OPERATION_COMPLETED
+            : APPLICATION_CATALOG_OPERATION_ERROR;
+    xSemaphoreGive(controller->state_mutex);
+}
+
+static esp_err_t catalog_persist_favorite(
+    application_controller_t *controller,
+    const station_t *station)
+{
+    if (controller->config.station_manager == NULL ||
+        controller->config.station_mutation_sink == NULL ||
+        station == NULL) {
+        return ESP_ERR_INVALID_STATE;
     }
 
-    if (dispatch_command) {
-        if (controller->config.command_sink == NULL) {
-            if (event->type == APPLICATION_EVENT_AUDIO_PLAY ||
-                event->type == APPLICATION_EVENT_AUDIO_STOP) {
-                record_command_error(
-                    controller,
-                    command.request_id,
-                    ESP_ERR_INVALID_STATE);
-            }
-            return;
-        }
-        if (event->type == APPLICATION_EVENT_AUDIO_PLAY) {
-            const esp_err_t resolve_err = resolve_playback_station(
-                controller,
-                event,
-                &command.station);
-            if (resolve_err != ESP_OK) {
-                record_command_error(
-                    controller,
-                    command.request_id,
-                    resolve_err);
-                ESP_LOGW(
-                    TAG,
-                    "playback station resolution failed: %s",
-                    esp_err_to_name(resolve_err));
-                return;
-            }
-            command.station_valid = true;
-        }
+    station_t selected;
+    const bool selected_is_same =
+        station_manager_get_selected(
+            controller->config.station_manager,
+            &selected) == ESP_OK &&
+        !selected.favorite &&
+        strcmp(selected.stream_url, station->stream_url) == 0 &&
+        strcmp(selected.provider_id, station->provider_id) == 0;
 
-        const esp_err_t err = controller->config.command_sink(
-            &command,
-            controller->config.command_sink_context);
-        if (err != ESP_OK) {
-            if (event->type == APPLICATION_EVENT_AUDIO_PLAY ||
-                event->type == APPLICATION_EVENT_AUDIO_STOP) {
-                record_command_error(controller, command.request_id, err);
-            }
-            ESP_LOGW(
-                TAG,
-                "application command failed: %s",
-                esp_err_to_name(err));
-            return;
-        }
+    if (selected_is_same) {
+        catalog_favorite_context_t context = {
+            .station_id = selected.id,
+            .favorite = true,
+        };
+        return controller->config.station_mutation_sink(
+            controller->config.station_manager,
+            catalog_set_favorite_mutation,
+            &context,
+            controller->config.station_mutation_context);
+    }
 
-        if (event->type == APPLICATION_EVENT_AUDIO_PLAY ||
-            event->type == APPLICATION_EVENT_AUDIO_STOP) {
-            if (xSemaphoreTake(
-                    controller->state_mutex,
-                    portMAX_DELAY) == pdTRUE) {
-                controller->transition_pending = true;
-                controller->pending_request_id = command.request_id;
-                controller->pending_command = event->type;
-                if (event->type == APPLICATION_EVENT_AUDIO_PLAY) {
-                    controller->pending_station = command.station;
-                    controller->pending_station_valid = true;
+    catalog_add_context_t context = {
+        .station = *station,
+    };
+    context.station.id = 0U;
+    context.station.favorite = false;
+    return controller->config.station_mutation_sink(
+        controller->config.station_manager,
+        catalog_add_mutation,
+        &context,
+        controller->config.station_mutation_context);
+}
+
+static esp_err_t catalog_persist_unfavorite(
+    application_controller_t *controller,
+    station_id_t station_id)
+{
+    if (controller->config.station_manager == NULL ||
+        controller->config.station_mutation_sink == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    catalog_favorite_context_t context = {
+        .station_id = station_id,
+        .favorite = false,
+    };
+    return controller->config.station_mutation_sink(
+        controller->config.station_manager,
+        catalog_set_favorite_mutation,
+        &context,
+        controller->config.station_mutation_context);
+}
+
+static esp_err_t catalog_request_stop_attempt(
+    application_controller_t *controller)
+{
+    application_event_t stop = {
+        .type = APPLICATION_EVENT_AUDIO_STOP,
+        .origin = APPLICATION_EVENT_ORIGIN_UI,
+    };
+    ++controller->catalog_stop_attempts;
+    uint64_t request_id = 0U;
+    const esp_err_t err = dispatch_audio_command(
+        controller,
+        &stop,
+        &request_id);
+    if (err == ESP_OK) {
+        controller->catalog_stop_request_id = request_id;
+    }
+    return err;
+}
+
+static void catalog_fail_stop(
+    application_controller_t *controller,
+    esp_err_t error)
+{
+    (void)error;
+    catalog_finish(controller, APPLICATION_CATALOG_ERR_STOP_FAILED);
+}
+
+static void catalog_process_audio_event(
+    application_controller_t *controller,
+    const application_event_t *event)
+{
+    if (!controller->catalog_operation_pending ||
+        controller->catalog_stop_request_id == 0U ||
+        event == NULL ||
+        event->payload.audio.request_id !=
+            controller->catalog_stop_request_id) {
+        return;
+    }
+
+    const application_playback_state_t state =
+        (application_playback_state_t)event->payload.audio.state;
+    if (state == APPLICATION_PLAYBACK_STATE_STANDBY) {
+        const esp_err_t err = catalog_persist_unfavorite(
+            controller,
+            controller->catalog_station_id);
+        catalog_finish(controller, err);
+    } else if (state == APPLICATION_PLAYBACK_STATE_ERROR) {
+        if (controller->catalog_stop_attempts < 2U) {
+            if (catalog_request_stop_attempt(controller) != ESP_OK) {
+                if (controller->catalog_stop_attempts < 2U) {
+                    if (catalog_request_stop_attempt(controller) != ESP_OK) {
+                        catalog_fail_stop(controller, ESP_FAIL);
+                    }
                 } else {
-                    controller->pending_station_valid = false;
+                    catalog_fail_stop(controller, ESP_FAIL);
                 }
-                xSemaphoreGive(controller->state_mutex);
+            }
+        } else {
+            catalog_fail_stop(controller, ESP_FAIL);
+        }
+    }
+}
+
+static void catalog_process_discovery_play(
+    application_controller_t *controller,
+    const application_event_t *event)
+{
+    if (!discovery_backend_model_valid(
+            &controller->config.discovery_backend)) {
+        record_command_error(
+            controller,
+            0U,
+            ESP_ERR_NOT_SUPPORTED);
+        return;
+    }
+    station_t *station = &controller->catalog_station_scratch;
+    const application_station_token_t token = {
+        .discovery_request_id =
+            event->payload.discovery.discovery_request_id,
+        .page_generation = event->payload.discovery.page_generation,
+        .result_index = event->payload.discovery.result_index,
+    };
+    esp_err_t err = copy_discovery_station_model(
+        controller,
+        token,
+        station);
+    if (err == ESP_OK && station->delivery == STATION_DELIVERY_HLS) {
+        err = ESP_ERR_NOT_SUPPORTED;
+    }
+    if (err == ESP_OK && station->codec[0] != '\0') {
+        char codec[STATION_CODEC_MAX_LEN + 1U];
+        (void)snprintf(codec, sizeof(codec), "%s", station->codec);
+        for (size_t index = 0U; codec[index] != '\0'; ++index) {
+            if (codec[index] >= 'A' && codec[index] <= 'Z') {
+                codec[index] = (char)(codec[index] - 'A' + 'a');
             }
         }
+        if (strcmp(codec, "aac") != 0 &&
+            strcmp(codec, "he-aac") != 0 &&
+            strcmp(codec, "aacp") != 0) {
+            err = ESP_ERR_NOT_SUPPORTED;
+        }
+    }
+    if (err != ESP_OK) {
+        record_command_error(controller, 0U, err);
+        return;
+    }
+    err = station_manager_select_temporary(
+        controller->config.station_manager,
+        station);
+    if (err != ESP_OK) {
+        record_command_error(controller, 0U, err);
+        return;
+    }
+    err = station_manager_get_selected(
+        controller->config.station_manager,
+        station);
+    if (err != ESP_OK) {
+        record_command_error(controller, 0U, err);
+        return;
+    }
+    const application_event_t play = {
+        .type = APPLICATION_EVENT_AUDIO_PLAY,
+        .origin = event->origin,
+        .payload = {
+            .command = {
+                .station_id = station->id,
+                .temporary = true,
+            },
+        },
+        .timestamp_us = event->timestamp_us,
+    };
+    /*
+     * Do not enter the audio command path recursively while processing the
+     * discovery event.  The audio engine may synchronously inspect or publish
+     * state, and keeping this work in the controller queue avoids holding the
+     * catalog/event-processing context across that handoff.
+     */
+    if (application_controller_publish(controller, &play) != ESP_OK) {
+        record_command_error(controller, 0U, ESP_ERR_TIMEOUT);
+    }
+}
+
+static void catalog_process_command(
+    application_controller_t *controller,
+    const application_event_t *event)
+{
+    if (event->type == APPLICATION_EVENT_DISCOVERY_PLAY) {
+        catalog_process_discovery_play(controller, event);
+        return;
+    }
+    if (controller->catalog_operation_pending) {
+        record_command_error(controller, 0U, APPLICATION_CATALOG_ERR_BUSY);
+        return;
+    }
+
+    if (event->type == APPLICATION_EVENT_DISCOVERY_FAVORITE) {
+        if (!discovery_backend_model_valid(
+                &controller->config.discovery_backend)) {
+            record_command_error(controller, 0U, ESP_ERR_NOT_SUPPORTED);
+            return;
+        }
+        station_t station;
+        const application_station_token_t token = {
+            .discovery_request_id =
+                event->payload.discovery.discovery_request_id,
+            .page_generation = event->payload.discovery.page_generation,
+            .result_index = event->payload.discovery.result_index,
+        };
+        esp_err_t err = copy_discovery_station_model(
+            controller,
+            token,
+            &station);
+        if (err != ESP_OK) {
+            record_command_error(controller, 0U, err);
+            return;
+        }
+        if (catalog_begin(
+                controller,
+                APPLICATION_CATALOG_OPERATION_FAVORITING,
+                NULL) != ESP_OK) {
+            record_command_error(
+                controller,
+                0U,
+                APPLICATION_CATALOG_ERR_BUSY);
+            return;
+        }
+        err = catalog_persist_favorite(controller, &station);
+        catalog_finish(controller, err);
+        return;
+    }
+
+    const station_id_t station_id = event->payload.station.station_id;
+    station_t station;
+    esp_err_t err = station_manager_get(
+        controller->config.station_manager,
+        station_id,
+        &station);
+    if (err != ESP_OK) {
+        record_command_error(controller, 0U, err);
+        return;
+    }
+
+    if (event->type == APPLICATION_EVENT_STATION_FAVORITE) {
+        if (catalog_begin(
+                controller,
+                APPLICATION_CATALOG_OPERATION_FAVORITING,
+                NULL) != ESP_OK) {
+            record_command_error(
+                controller,
+                0U,
+                APPLICATION_CATALOG_ERR_BUSY);
+            return;
+        }
+        err = catalog_persist_favorite(controller, &station);
+        catalog_finish(controller, err);
+        return;
+    }
+
+    if (event->type != APPLICATION_EVENT_STATION_UNFAVORITE ||
+        !station.favorite) {
+        record_command_error(
+            controller,
+            0U,
+            event->type == APPLICATION_EVENT_STATION_UNFAVORITE
+                ? STATION_MANAGER_ERR_INVALID_STATION
+                : ESP_ERR_NOT_SUPPORTED);
+        return;
+    }
+    if (catalog_begin(
+            controller,
+            APPLICATION_CATALOG_OPERATION_UNFAVORITING,
+            NULL) != ESP_OK) {
+        record_command_error(controller, 0U, APPLICATION_CATALOG_ERR_BUSY);
+        return;
+    }
+    controller->catalog_station_id = station_id;
+
+    bool active = false;
+    if (xSemaphoreTake(controller->state_mutex, portMAX_DELAY) == pdTRUE) {
+        active = controller->state.playback_session_valid &&
+            controller->state.playback_station_valid &&
+            controller->state.playback_station.id == station_id;
+        xSemaphoreGive(controller->state_mutex);
+    }
+    if (!active) {
+        err = catalog_persist_unfavorite(controller, station_id);
+        catalog_finish(controller, err);
+        return;
+    }
+
+    if (xSemaphoreTake(controller->state_mutex, portMAX_DELAY) == pdTRUE) {
+        controller->state.catalog_operation_state =
+            APPLICATION_CATALOG_OPERATION_STOPPING;
+        xSemaphoreGive(controller->state_mutex);
+    }
+    if (catalog_request_stop_attempt(controller) != ESP_OK) {
+        if (catalog_request_stop_attempt(controller) != ESP_OK) {
+            catalog_fail_stop(controller, ESP_FAIL);
+        }
+    }
+}
+
+static void station_to_application_view(
+    const station_t *station,
+    application_station_view_t *view)
+{
+    *view = (application_station_view_t) {
+        .station_id = station->id,
+        .bitrate_bps = station->bitrate_bps,
+        .bitrate_valid = station->bitrate_bps > 0U,
+        .delivery =
+            station->delivery == STATION_DELIVERY_HLS
+                ? APPLICATION_STATION_DELIVERY_HLS
+                : station->delivery == STATION_DELIVERY_DIRECT_STREAM
+                      ? APPLICATION_STATION_DELIVERY_DIRECT_STREAM
+                      : APPLICATION_STATION_DELIVERY_UNKNOWN,
+        .compatibility = APPLICATION_STATION_COMPATIBILITY_UNKNOWN,
+    };
+    (void)snprintf(view->name, sizeof(view->name), "%s", station->name);
+    (void)snprintf(
+        view->country_code,
+        sizeof(view->country_code),
+        "%s",
+        station->country_code);
+    (void)snprintf(
+        view->country,
+        sizeof(view->country),
+        "%s",
+        station->country);
+    (void)snprintf(view->codec, sizeof(view->codec), "%s", station->codec);
+    size_t tag_length = 0U;
+    for (size_t index = 0U; index < STATION_MAX_TAGS; ++index) {
+        if (station->tags[index][0] == '\0') {
+            continue;
+        }
+        const char *separator = tag_length == 0U ? "" : ", ";
+        const int written = snprintf(
+            &view->tags[tag_length],
+            sizeof(view->tags) - tag_length,
+            "%s%s",
+            separator,
+            station->tags[index]);
+        if (written < 0 ||
+            (size_t)written >= sizeof(view->tags) - tag_length) {
+            break;
+        }
+        tag_length += (size_t)written;
     }
 }
 
@@ -549,6 +1080,13 @@ static bool discovery_backend_valid(
            backend->cancel != NULL;
 }
 
+static bool discovery_backend_model_valid(
+    const application_discovery_backend_t *backend)
+{
+    return discovery_backend_valid(backend) &&
+           backend->page_copy_station_model != NULL;
+}
+
 static void discovery_release_page(
     application_controller_t *controller,
     application_discovery_page_t *page)
@@ -559,6 +1097,43 @@ static void discovery_release_page(
             page,
             controller->config.discovery_backend.context);
     }
+}
+
+static esp_err_t copy_discovery_station_model(
+    application_controller_t *controller,
+    application_station_token_t token,
+    station_t *station)
+{
+    if (controller == NULL || station == NULL ||
+        !discovery_backend_model_valid(
+            &controller->config.discovery_backend)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(controller->discovery_mutex, portMAX_DELAY) !=
+        pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    const bool valid =
+        controller->discovery_state.page_valid &&
+        controller->discovery_page != NULL &&
+        token.discovery_request_id ==
+            controller->discovery_page_request_id &&
+        token.discovery_request_id ==
+            controller->discovery_state.discovery_request_id &&
+        token.page_generation == controller->discovery_page_generation &&
+        token.result_index < controller->discovery_state.count;
+    if (!valid) {
+        xSemaphoreGive(controller->discovery_mutex);
+        return APPLICATION_DISCOVERY_ERR_RESULT_EXPIRED;
+    }
+    const esp_err_t err =
+        controller->config.discovery_backend.page_copy_station_model(
+            controller->discovery_page,
+            token.result_index,
+            station,
+            controller->config.discovery_backend.context);
+    xSemaphoreGive(controller->discovery_mutex);
+    return err;
 }
 
 static void discovery_record_terminal_locked(
@@ -644,12 +1219,12 @@ static void discovery_reconcile_terminal(
     xSemaphoreGive(controller->discovery_mutex);
 }
 
-static void discovery_process_completion(
+static application_discovery_page_t *discovery_process_completion_locked(
     application_controller_t *controller,
     const discovery_completion_t *completion)
 {
     if (completion == NULL) {
-        return;
+        return NULL;
     }
 
     application_discovery_page_info_t info = {0};
@@ -659,14 +1234,6 @@ static void discovery_process_completion(
             completion->page,
             &info,
             controller->config.discovery_backend.context);
-    }
-
-    if (xSemaphoreTake(controller->discovery_mutex, portMAX_DELAY) !=
-        pdTRUE) {
-        if (completion->page != NULL) {
-            discovery_release_page(controller, completion->page);
-        }
-        return;
     }
 
     const bool current =
@@ -697,29 +1264,13 @@ static void discovery_process_completion(
             NULL);
         page_to_release = completion->page;
     }
-    xSemaphoreGive(controller->discovery_mutex);
-
-    /*
-     * Page release is deliberately outside discovery_mutex. The backend owns
-     * its page implementation and release must never be forced to run while
-     * the controller lock is held.
-     */
-    if (page_to_release != NULL) {
-        discovery_release_page(controller, page_to_release);
-    }
+    return page_to_release;
 }
 
 static void discovery_process_deliveries(
     application_controller_t *controller)
 {
     discovery_completion_t completion;
-    while (xQueueReceive(
-               controller->discovery_completion_queue,
-               &completion,
-               0U) == pdPASS) {
-        discovery_process_completion(controller, &completion);
-    }
-
     if (xSemaphoreTake(controller->discovery_mutex, 0U) == pdTRUE) {
         if (controller->discovery_mailbox_valid) {
             completion = controller->discovery_mailbox_completion;
@@ -727,8 +1278,20 @@ static void discovery_process_deliveries(
                 (discovery_completion_t){0};
             controller->discovery_mailbox_page = NULL;
             controller->discovery_mailbox_valid = false;
+            /*
+             * Apply the handoff while holding the lock we already own.  The
+             * previous implementation released the mutex and immediately
+             * acquired it again, which allowed the worker and UI provider to
+             * contend indefinitely during a playback click.
+             */
+            application_discovery_page_t *page_to_release =
+                discovery_process_completion_locked(
+                    controller,
+                    &completion);
             xSemaphoreGive(controller->discovery_mutex);
-            discovery_process_completion(controller, &completion);
+            if (page_to_release != NULL) {
+                discovery_release_page(controller, page_to_release);
+            }
         } else {
             xSemaphoreGive(controller->discovery_mutex);
         }
@@ -741,48 +1304,35 @@ static void discovery_publish_completion(
     const discovery_completion_t *completion)
 {
     bool published = false;
-    if (xQueueSend(
-            controller->discovery_completion_queue,
-            completion,
-            0U) == pdPASS) {
-        published = true;
-    } else if (xSemaphoreTake(
-                   controller->discovery_mutex,
-                   pdMS_TO_TICKS(
-                       APPLICATION_CONTROLLER_DISCOVERY_HANDOFF_TIMEOUT_MS)) ==
-               pdTRUE) {
+    if (xSemaphoreTake(
+            controller->discovery_mutex,
+            pdMS_TO_TICKS(
+                APPLICATION_CONTROLLER_DISCOVERY_HANDOFF_TIMEOUT_MS)) ==
+        pdTRUE) {
         if (!controller->discovery_mailbox_valid) {
             controller->discovery_mailbox_completion = *completion;
             controller->discovery_mailbox_page = completion->page;
             controller->discovery_mailbox_valid = true;
             published = true;
+            discovery_record_terminal_locked(
+                controller,
+                completion->request_id,
+                completion->lifecycle_generation,
+                completion->result,
+                DISCOVERY_HANDOFF_PUBLISHED,
+                false);
         }
         xSemaphoreGive(controller->discovery_mutex);
     }
-
-    if (xSemaphoreTake(controller->discovery_mutex, portMAX_DELAY) !=
-        pdTRUE) {
-        if (!published && completion->page != NULL) {
-            discovery_release_page(controller, completion->page);
-        }
-        return;
-    }
-    if (published) {
-        discovery_record_terminal_locked(
-            controller,
-            completion->request_id,
-            completion->lifecycle_generation,
-            completion->result,
-            DISCOVERY_HANDOFF_PUBLISHED,
-            false);
-    }
-    xSemaphoreGive(controller->discovery_mutex);
 
     if (!published) {
         if (completion->page != NULL) {
             discovery_release_page(controller, completion->page);
         }
-        if (xSemaphoreTake(controller->discovery_mutex, portMAX_DELAY) ==
+        if (xSemaphoreTake(
+                controller->discovery_mutex,
+                pdMS_TO_TICKS(
+                    APPLICATION_CONTROLLER_DISCOVERY_HANDOFF_TIMEOUT_MS)) ==
             pdTRUE) {
             discovery_record_terminal_locked(
                 controller,
@@ -815,7 +1365,10 @@ static void discovery_worker(void *context)
         uint64_t request_id = 0U;
         uint32_t lifecycle_generation = 0U;
         bool should_search = false;
-        if (xSemaphoreTake(controller->discovery_mutex, portMAX_DELAY) ==
+        if (xSemaphoreTake(
+                controller->discovery_mutex,
+                pdMS_TO_TICKS(
+                    APPLICATION_CONTROLLER_DISCOVERY_HANDOFF_TIMEOUT_MS)) ==
             pdTRUE) {
             if (!controller->discovery_active_valid &&
                 controller->discovery_pending_valid &&
@@ -835,6 +1388,8 @@ static void discovery_worker(void *context)
                 should_search = true;
             }
             xSemaphoreGive(controller->discovery_mutex);
+        } else {
+            continue;
         }
         if (!should_search) {
             continue;
@@ -875,7 +1430,10 @@ static void discovery_worker(void *context)
         };
         discovery_publish_completion(controller, &completion);
 
-        if (xSemaphoreTake(controller->discovery_mutex, portMAX_DELAY) ==
+        if (xSemaphoreTake(
+                controller->discovery_mutex,
+                pdMS_TO_TICKS(
+                    APPLICATION_CONTROLLER_DISCOVERY_HANDOFF_TIMEOUT_MS)) ==
             pdTRUE) {
             if (controller->discovery_active_valid &&
                 controller->discovery_active_request_id == request_id) {
@@ -886,7 +1444,10 @@ static void discovery_worker(void *context)
         xSemaphoreGive(controller->discovery_wakeup);
     }
 
-    if (xSemaphoreTake(controller->discovery_mutex, portMAX_DELAY) ==
+    if (xSemaphoreTake(
+            controller->discovery_mutex,
+            pdMS_TO_TICKS(
+                APPLICATION_CONTROLLER_DISCOVERY_HANDOFF_TIMEOUT_MS)) ==
         pdTRUE) {
         controller->discovery_active_valid = false;
         controller->discovery_pending_valid = false;
@@ -912,7 +1473,6 @@ static void application_task(void *context)
     ESP_LOGI(TAG, "application controller task started");
 
     while (controller->running) {
-        discovery_process_deliveries(controller);
         if (xQueueReceive(controller->metadata_queue, &metadata, 0) ==
             pdPASS) {
             update_metadata(controller, &metadata);
@@ -931,7 +1491,6 @@ static void application_task(void *context)
         }
     }
 
-    discovery_process_deliveries(controller);
     controller->task = NULL;
     xSemaphoreGive(controller->stopped);
     vTaskDelete(NULL);
@@ -1321,6 +1880,90 @@ esp_err_t application_controller_request_stop(
     return application_controller_publish(controller, &event);
 }
 
+esp_err_t application_controller_request_discovery_play(
+    application_controller_t *controller,
+    application_station_token_t token,
+    application_event_origin_t origin)
+{
+    if (controller == NULL || token.discovery_request_id == 0U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const application_event_t event = {
+        .type = APPLICATION_EVENT_DISCOVERY_PLAY,
+        .origin = origin,
+        .payload = {
+            .discovery = {
+                .discovery_request_id = token.discovery_request_id,
+                .page_generation = token.page_generation,
+                .result_index = token.result_index,
+            },
+        },
+    };
+    return application_controller_publish(controller, &event);
+}
+
+esp_err_t application_controller_request_discovery_favorite(
+    application_controller_t *controller,
+    application_station_token_t token,
+    application_event_origin_t origin)
+{
+    if (controller == NULL || token.discovery_request_id == 0U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const application_event_t event = {
+        .type = APPLICATION_EVENT_DISCOVERY_FAVORITE,
+        .origin = origin,
+        .payload = {
+            .discovery = {
+                .discovery_request_id = token.discovery_request_id,
+                .page_generation = token.page_generation,
+                .result_index = token.result_index,
+            },
+        },
+    };
+    return application_controller_publish(controller, &event);
+}
+
+esp_err_t application_controller_request_favorite(
+    application_controller_t *controller,
+    station_id_t station_id,
+    application_event_origin_t origin)
+{
+    if (controller == NULL || station_id == 0U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const application_event_t event = {
+        .type = APPLICATION_EVENT_STATION_FAVORITE,
+        .origin = origin,
+        .payload = {
+            .station = {
+                .station_id = station_id,
+            },
+        },
+    };
+    return application_controller_publish(controller, &event);
+}
+
+esp_err_t application_controller_request_unfavorite(
+    application_controller_t *controller,
+    station_id_t station_id,
+    application_event_origin_t origin)
+{
+    if (controller == NULL || station_id == 0U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const application_event_t event = {
+        .type = APPLICATION_EVENT_STATION_UNFAVORITE,
+        .origin = origin,
+        .payload = {
+            .station = {
+                .station_id = station_id,
+            },
+        },
+    };
+    return application_controller_publish(controller, &event);
+}
+
 esp_err_t application_controller_publish_audio_metadata(
     application_controller_t *controller,
     const char *metadata,
@@ -1614,5 +2257,39 @@ esp_err_t application_controller_get_discovery_result(
     }
     xSemaphoreGive(controller->discovery_mutex);
     return result;
+}
+
+esp_err_t application_controller_get_favorite_count(
+    application_controller_t *controller,
+    size_t *count)
+{
+    if (controller == NULL || count == NULL ||
+        controller->config.station_manager == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return station_manager_get_favorite_count(
+        controller->config.station_manager,
+        count);
+}
+
+esp_err_t application_controller_get_favorite_view(
+    application_controller_t *controller,
+    size_t index,
+    application_station_view_t *view)
+{
+    if (controller == NULL || view == NULL ||
+        controller->config.station_manager == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    station_t station;
+    const esp_err_t err = station_manager_get_favorite_at(
+        controller->config.station_manager,
+        index,
+        &station);
+    if (err != ESP_OK) {
+        return err;
+    }
+    station_to_application_view(&station, view);
+    return ESP_OK;
 }
 

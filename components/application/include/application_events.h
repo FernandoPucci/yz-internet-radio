@@ -20,6 +20,10 @@ typedef enum {
     APPLICATION_EVENT_AUDIO_PLAY,
     APPLICATION_EVENT_AUDIO_STOP,
     APPLICATION_EVENT_AUDIO_STATE_CHANGED,
+    APPLICATION_EVENT_DISCOVERY_PLAY,
+    APPLICATION_EVENT_DISCOVERY_FAVORITE,
+    APPLICATION_EVENT_STATION_FAVORITE,
+    APPLICATION_EVENT_STATION_UNFAVORITE,
 } application_event_type_t;
 
 typedef enum {
@@ -42,6 +46,15 @@ typedef enum {
     APPLICATION_AUDIO_CODEC_AAC,
 } application_audio_codec_t;
 
+typedef enum {
+    APPLICATION_CATALOG_OPERATION_IDLE = 0,
+    APPLICATION_CATALOG_OPERATION_FAVORITING,
+    APPLICATION_CATALOG_OPERATION_UNFAVORITING,
+    APPLICATION_CATALOG_OPERATION_STOPPING,
+    APPLICATION_CATALOG_OPERATION_COMPLETED,
+    APPLICATION_CATALOG_OPERATION_ERROR,
+} application_catalog_operation_state_t;
+
 typedef union {
     int32_t value;
     struct {
@@ -60,6 +73,14 @@ typedef union {
         uint64_t request_id;
         uint32_t session_generation;
     } audio;
+    struct {
+        uint64_t discovery_request_id;
+        uint32_t page_generation;
+        uint16_t result_index;
+    } discovery;
+    struct {
+        station_id_t station_id;
+    } station;
 } application_event_payload_t;
 
 typedef struct {
@@ -114,6 +135,9 @@ typedef struct {
     station_t playback_station;
     uint64_t last_command_error_request_id;
     int32_t last_command_error;
+    uint64_t last_catalog_operation_id;
+    application_catalog_operation_state_t catalog_operation_state;
+    int32_t catalog_operation_error;
     application_environmental_state_t environmental;
 } application_state_t;
 

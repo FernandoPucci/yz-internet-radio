@@ -648,6 +648,27 @@ esp_err_t station_manager_get(
     return ESP_OK;
 }
 
+esp_err_t station_manager_get_favorite_at(
+    station_manager_t *manager,
+    size_t index,
+    station_t *station)
+{
+    if (station == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_err_t err = lock_initialized(manager);
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (index >= manager->favorite_count) {
+        manager_unlock(manager);
+        return ESP_ERR_NOT_FOUND;
+    }
+    *station = manager->favorites[index];
+    manager_unlock(manager);
+    return ESP_OK;
+}
+
 esp_err_t station_manager_add(
     station_manager_t *manager,
     const station_t *station,

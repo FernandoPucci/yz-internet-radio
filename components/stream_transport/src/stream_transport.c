@@ -2176,6 +2176,16 @@ static esp_err_t open_client(stream_transport_t *transport)
         esp_http_client_get_transport_type(transport->client) ==
         HTTP_TRANSPORT_OVER_SSL;
     char final_url[STREAM_TRANSPORT_URL_MAX_LEN];
+    char logged_original_url[STREAM_TRANSPORT_URL_MAX_LEN];
+    char logged_icy_name[STREAM_TRANSPORT_ICY_NAME_MAX_LEN];
+    char logged_content_type[STREAM_TRANSPORT_CONTENT_TYPE_MAX_LEN];
+    uint32_t logged_icy_bitrate_kbps = 0U;
+    uint32_t logged_metaint = 0U;
+    uint32_t logged_redirect_count = 0U;
+    int logged_http_status = 0;
+    bool logged_icy_name_present = false;
+    bool logged_content_type_present = false;
+    bool logged_metadata_present = false;
     (void)esp_http_client_get_url(
         transport->client,
         final_url,
@@ -2194,7 +2204,46 @@ static esp_err_t open_client(stream_transport_t *transport)
         sizeof(transport->snapshot.final_url),
         "%s",
         final_url);
+    logged_http_status = transport->snapshot.http_status;
+    logged_redirect_count = transport->snapshot.redirect_count;
+    logged_icy_name_present = transport->snapshot.icy_name_present;
+    logged_icy_bitrate_kbps = transport->snapshot.icy_bitrate_kbps;
+    logged_metaint = transport->snapshot.icy_metaint;
+    logged_metadata_present = transport->snapshot.icy_metadata_present;
+    logged_content_type_present = transport->snapshot.content_type_present;
+    snprintf(
+        logged_icy_name,
+        sizeof(logged_icy_name),
+        "%s",
+        transport->snapshot.icy_name);
+    snprintf(
+        logged_original_url,
+        sizeof(logged_original_url),
+        "%s",
+        transport->snapshot.original_url);
+    snprintf(
+        logged_content_type,
+        sizeof(logged_content_type),
+        "%s",
+        transport->snapshot.content_type);
     xSemaphoreGive(transport->state_mutex);
+
+    ESP_LOGI(
+        TAG,
+        "stream connected: http=%d https=%s chunked=%s redirects=%" PRIu32
+        " content_type=%s icy_name=\"%s\" icy_bitrate=%" PRIu32
+        "kbps metaint=%" PRIu32 " metadata=%s url=%s final=%s",
+        logged_http_status,
+        https ? "yes" : "no",
+        chunked ? "yes" : "no",
+        logged_redirect_count,
+        logged_content_type_present ? logged_content_type : "-",
+        logged_icy_name_present ? logged_icy_name : "-",
+        logged_icy_bitrate_kbps,
+        logged_metaint,
+        logged_metadata_present ? "yes" : "no",
+        logged_original_url,
+        final_url);
 
     stream_transport_icy_parser_initialize(
         &transport->icy_parser,

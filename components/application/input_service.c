@@ -19,7 +19,6 @@ struct input_service {
     volatile bool running;
     bool task_started;
     bool button_pressed;
-    bool suppress_click;
     bool long_press_fired;
     int64_t button_pressed_since_us;
 };
@@ -35,22 +34,15 @@ static bool translate_event(
 
     switch (source->type) {
     case ENCODER_EVENT_ROTATE_CW:
-        if (service->button_pressed) {
-            service->suppress_click = true;
-        }
         target->type = APPLICATION_EVENT_INPUT_ROTATE_CW;
         target->payload.value = 1;
         return true;
     case ENCODER_EVENT_ROTATE_CCW:
-        if (service->button_pressed) {
-            service->suppress_click = true;
-        }
         target->type = APPLICATION_EVENT_INPUT_ROTATE_CCW;
         target->payload.value = -1;
         return true;
     case ENCODER_EVENT_BUTTON_PRESSED:
         service->button_pressed = true;
-        service->suppress_click = false;
         service->long_press_fired = false;
         service->button_pressed_since_us = source->timestamp_us;
         target->type = APPLICATION_EVENT_INPUT_BUTTON_PRESSED;
@@ -60,12 +52,6 @@ static bool translate_event(
         target->type = APPLICATION_EVENT_INPUT_BUTTON_RELEASED;
         return true;
     case ENCODER_EVENT_BUTTON_CLICK:
-        if (service->suppress_click) {
-            service->suppress_click = false;
-            service->long_press_fired = false;
-            ESP_LOGI(TAG, "combined press-and-rotate gesture; click suppressed");
-            return false;
-        }
         target->type = APPLICATION_EVENT_INPUT_BUTTON_CLICK;
         return true;
     default:
@@ -93,7 +79,6 @@ static void input_task(void *context)
                 .timestamp_us = esp_timer_get_time(),
             };
             service->long_press_fired = true;
-            service->suppress_click = true;
             (void)application_controller_publish(
                 service->controller,
                 &long_press_event);

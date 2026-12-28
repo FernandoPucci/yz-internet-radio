@@ -25,6 +25,18 @@ typedef esp_err_t (*application_command_sink_t)(
 typedef esp_err_t (*application_system_sink_t)(
     const application_event_t *event,
     void *context);
+typedef esp_err_t (*application_station_mutation_t)(
+    station_manager_t *manager,
+    void *context);
+typedef esp_err_t (*application_station_mutation_sink_t)(
+    station_manager_t *manager,
+    application_station_mutation_t mutation,
+    void *mutation_context,
+    void *context);
+
+#define APPLICATION_CATALOG_ERR_BASE 0x7300
+#define APPLICATION_CATALOG_ERR_BUSY (APPLICATION_CATALOG_ERR_BASE + 1)
+#define APPLICATION_CATALOG_ERR_STOP_FAILED (APPLICATION_CATALOG_ERR_BASE + 2)
 
 typedef struct {
     uint32_t event_queue_length;
@@ -33,6 +45,8 @@ typedef struct {
     uint32_t discovery_operation_timeout_ms;
     uint32_t discovery_stop_timeout_ms;
     station_manager_t *station_manager;
+    application_station_mutation_sink_t station_mutation_sink;
+    void *station_mutation_context;
     application_discovery_backend_t discovery_backend;
     application_command_sink_t command_sink;
     void *command_sink_context;
@@ -44,9 +58,11 @@ typedef struct {
 /*
  * The controller also dispatches audio commands synchronously. The metadata
  * snapshot and the Application -> AudioEngine -> transport call chain require
- * more stack than the original event-only controller.
+ * more stack than the original event-only controller. Playback commands carry
+ * a complete station_t model, so leave headroom for the discovery-to-audio
+ * handoff and its nested manager calls.
  */
-#define APPLICATION_CONTROLLER_DEFAULT_TASK_STACK_SIZE 8192U
+#define APPLICATION_CONTROLLER_DEFAULT_TASK_STACK_SIZE 12288U
 #define APPLICATION_CONTROLLER_DEFAULT_TASK_PRIORITY 5U
 #define APPLICATION_CONTROLLER_DEFAULT_DISCOVERY_OPERATION_TIMEOUT_MS 120000U
 #define APPLICATION_CONTROLLER_DEFAULT_DISCOVERY_STOP_TIMEOUT_MS 125000U
@@ -79,6 +95,26 @@ esp_err_t application_controller_request_play(
 
 esp_err_t application_controller_request_stop(
     application_controller_t *controller,
+    application_event_origin_t origin);
+
+esp_err_t application_controller_request_discovery_play(
+    application_controller_t *controller,
+    application_station_token_t token,
+    application_event_origin_t origin);
+
+esp_err_t application_controller_request_discovery_favorite(
+    application_controller_t *controller,
+    application_station_token_t token,
+    application_event_origin_t origin);
+
+esp_err_t application_controller_request_favorite(
+    application_controller_t *controller,
+    station_id_t station_id,
+    application_event_origin_t origin);
+
+esp_err_t application_controller_request_unfavorite(
+    application_controller_t *controller,
+    station_id_t station_id,
     application_event_origin_t origin);
 
 /*
@@ -119,5 +155,14 @@ esp_err_t application_controller_get_discovery_state(
 esp_err_t application_controller_get_discovery_result(
     application_controller_t *controller,
     application_station_token_t token,
+    application_station_view_t *view);
+
+esp_err_t application_controller_get_favorite_count(
+    application_controller_t *controller,
+    size_t *count);
+
+esp_err_t application_controller_get_favorite_view(
+    application_controller_t *controller,
+    size_t index,
     application_station_view_t *view);
 
