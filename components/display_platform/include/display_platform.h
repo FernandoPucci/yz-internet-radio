@@ -10,8 +10,8 @@
 #define DISPLAY_PHYSICAL_HEIGHT      320
 #define DISPLAY_WIDTH                320
 #define DISPLAY_HEIGHT               240
-#define DISPLAY_PIXEL_CLOCK_HZ       (10 * 1000 * 1000)
-#define DISPLAY_DRAW_BUFFER_LINES    24
+#define DISPLAY_PIXEL_CLOCK_HZ       (20 * 1000 * 1000)
+#define DISPLAY_DRAW_BUFFER_LINES    4
 
 #define DISPLAY_PIN_SCLK             YZ_BOARD_TFT_SCLK_GPIO
 #define DISPLAY_PIN_MOSI             YZ_BOARD_TFT_MOSI_GPIO

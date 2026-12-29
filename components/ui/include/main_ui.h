@@ -13,6 +13,11 @@
 #define UI_STANDBY_CLOCK_TEXT_MAX_LEN 8U
 #define UI_CLOCK_DATE_MAX_LEN 32U
 #define UI_CLOCK_YEAR_MAX_LEN 20U
+#define UI_DISCOVERY_NAME_MAX_LEN 96U
+#define UI_DISCOVERY_TAG_MAX_LEN 96U
+#define UI_DISCOVERY_COUNTRY_MAX_LEN 64U
+#define UI_DISCOVERY_CODEC_MAX_LEN 32U
+#define UI_DISCOVERY_VISIBLE_RESULTS 4U
 
 typedef enum {
     UI_LAST_INPUT_EVENT_NONE = 0,
@@ -89,6 +94,7 @@ typedef struct {
     bool metadata_truncated;
     size_t metadata_bytes;
     char metadata[UI_AUDIO_METADATA_MAX_LEN + 1U];
+    char station_name[UI_DISCOVERY_NAME_MAX_LEN + 1U];
     ui_audio_pattern_t pattern;
     bool left_active;
     bool right_active;
@@ -119,12 +125,68 @@ typedef struct {
     int32_t last_error;
 } ui_environmental_state_t;
 
+typedef enum {
+    UI_DISCOVERY_PHASE_UNAVAILABLE = 0,
+    UI_DISCOVERY_PHASE_IDLE,
+    UI_DISCOVERY_PHASE_LOADING,
+    UI_DISCOVERY_PHASE_CANCELLING,
+    UI_DISCOVERY_PHASE_READY,
+    UI_DISCOVERY_PHASE_EMPTY,
+    UI_DISCOVERY_PHASE_ERROR,
+    UI_DISCOVERY_PHASE_COMPLETED,
+} ui_discovery_phase_t;
+
+typedef enum {
+    UI_DISCOVERY_COMPATIBILITY_UNKNOWN = 0,
+    UI_DISCOVERY_COMPATIBILITY_COMPATIBLE,
+    UI_DISCOVERY_COMPATIBILITY_INCOMPATIBLE,
+} ui_discovery_compatibility_t;
+
+typedef struct {
+    uint64_t discovery_request_id;
+    uint32_t page_generation;
+    uint16_t result_index;
+} ui_discovery_token_t;
+
+typedef struct {
+    ui_discovery_token_t token;
+    uint64_t station_id;
+    char name[UI_DISCOVERY_NAME_MAX_LEN + 1U];
+    char country[UI_DISCOVERY_COUNTRY_MAX_LEN + 1U];
+    char tags[UI_DISCOVERY_TAG_MAX_LEN + 1U];
+    char codec[UI_DISCOVERY_CODEC_MAX_LEN + 1U];
+    uint32_t bitrate_bps;
+    bool bitrate_valid;
+    ui_discovery_compatibility_t compatibility;
+} ui_discovery_result_t;
+
+typedef struct {
+    bool available;
+    ui_discovery_phase_t phase;
+    uint64_t discovery_request_id;
+    uint32_t page_generation;
+    uint32_t offset;
+    uint32_t limit;
+    uint32_t window_offset;
+    size_t count;
+    bool has_more;
+    size_t visible_count;
+    ui_discovery_result_t results[UI_DISCOVERY_VISIBLE_RESULTS];
+    size_t favorite_count;
+    size_t favorite_visible_count;
+    ui_discovery_result_t favorites[UI_DISCOVERY_VISIBLE_RESULTS];
+    uint64_t catalog_operation_id;
+    int32_t catalog_error;
+    bool catalog_operation_pending;
+} ui_discovery_state_t;
+
 typedef struct {
     uint32_t rotate_cw_count;
     uint32_t rotate_ccw_count;
     uint32_t button_press_count;
     uint32_t button_release_count;
     uint32_t button_click_count;
+    uint32_t button_long_press_count;
     uint32_t central_queue_overflow_count;
     uint32_t navigation_gesture_count;
     int32_t navigation_gesture_direction;
@@ -133,6 +195,7 @@ typedef struct {
     ui_wifi_diagnostic_state_t wifi;
     ui_audio_diagnostic_state_t audio;
     ui_environmental_state_t environmental;
+    ui_discovery_state_t discovery;
 } ui_diagnostic_state_t;
 
 typedef enum {
@@ -141,6 +204,29 @@ typedef enum {
     UI_COMMAND_AUDIO_PLAY,
     UI_COMMAND_AUDIO_STOP,
 } ui_command_t;
+
+typedef enum {
+    UI_DISCOVERY_COMMAND_NONE = 0,
+    UI_DISCOVERY_COMMAND_SEARCH,
+    UI_DISCOVERY_COMMAND_CANCEL,
+    UI_DISCOVERY_COMMAND_PLAY_RESULT,
+    UI_DISCOVERY_COMMAND_FAVORITE_RESULT,
+    UI_DISCOVERY_COMMAND_PLAY_FAVORITE,
+    UI_DISCOVERY_COMMAND_UNFAVORITE,
+    UI_DISCOVERY_COMMAND_NEXT_PAGE,
+    UI_DISCOVERY_COMMAND_PREVIOUS_PAGE,
+} ui_discovery_command_type_t;
+
+typedef struct {
+    ui_discovery_command_type_t type;
+    ui_discovery_token_t token;
+    uint64_t station_id;
+    uint32_t offset;
+    uint32_t limit;
+    char name[UI_DISCOVERY_NAME_MAX_LEN + 1U];
+    char country_code[3];
+    char tag[UI_DISCOVERY_TAG_MAX_LEN + 1U];
+} ui_discovery_command_t;
 
 typedef enum {
     MAIN_UI_MODE_NORMAL = 0,
@@ -160,6 +246,12 @@ typedef esp_err_t (*main_ui_diagnostic_provider_t)(
     void *context);
 typedef esp_err_t (*main_ui_command_sink_t)(
     ui_command_t command,
+    void *context);
+typedef esp_err_t (*main_ui_discovery_provider_t)(
+    ui_discovery_state_t *state,
+    void *context);
+typedef esp_err_t (*main_ui_discovery_command_sink_t)(
+    const ui_discovery_command_t *command,
     void *context);
 typedef void (*main_ui_lifecycle_sink_t)(
     main_ui_lifecycle_event_t event,
@@ -182,7 +274,17 @@ esp_err_t main_ui_set_lifecycle_sink(
     main_ui_lifecycle_sink_t sink,
     void *context);
 
+esp_err_t main_ui_set_discovery_provider(
+    main_ui_discovery_provider_t provider,
+    void *context);
+
+esp_err_t main_ui_set_discovery_command_sink(
+    main_ui_discovery_command_sink_t sink,
+    void *context);
+
 esp_err_t main_ui_request_mode(main_ui_mode_t mode);
+
+bool main_ui_is_discovery_active(void);
 
 esp_err_t main_ui_start(void *context);
 esp_err_t main_ui_start_with_provider(

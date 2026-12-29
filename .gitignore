@@ -3,6 +3,7 @@
 
 # ESP-IDF generated files
 build/
+firmware/build-diagnostic/
 sdkconfig
 sdkconfig.old
 managed_components/

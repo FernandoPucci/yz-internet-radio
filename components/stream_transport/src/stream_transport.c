@@ -24,6 +24,10 @@
 
 static const char *TAG = "stream_transport";
 
+extern const uint8_t
+    _binary_sectigo_public_server_authentication_ca_dv_r36_pem_start[]
+        asm("_binary_sectigo_public_server_authentication_ca_dv_r36_pem_start");
+
 #define STREAM_TRANSPORT_INTERNAL_HEAP_CAPS \
     (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
 #define STREAM_TRANSPORT_DMA_HEAP_CAPS \
@@ -31,7 +35,7 @@ static const char *TAG = "stream_transport";
 #define STREAM_TRANSPORT_PSRAM_HEAP_CAPS \
     (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 
-#define STREAM_TRANSPORT_DEFAULT_CONNECTION_TIMEOUT_MS 10000U
+#define STREAM_TRANSPORT_DEFAULT_CONNECTION_TIMEOUT_MS 20000U
 #define STREAM_TRANSPORT_DEFAULT_READ_TIMEOUT_MS 5000U
 #define STREAM_TRANSPORT_DEFAULT_MAX_IDLE_TIME_MS 15000U
 #define STREAM_TRANSPORT_DEFAULT_MAX_REDIRECTS 5U
@@ -1294,6 +1298,20 @@ static esp_err_t build_host_header(
     return err;
 }
 
+static bool is_brasilstream_host(const char *host)
+{
+    static const char suffix[] = ".brasilstream.com.br";
+    if (host == NULL) {
+        return false;
+    }
+    const size_t host_length = strlen(host);
+    const size_t suffix_length = sizeof(suffix) - 1U;
+    return host_length > suffix_length &&
+           strcasecmp(
+               host + host_length - suffix_length,
+               suffix) == 0;
+}
+
 static esp_err_t publish_event(
     stream_transport_t *transport,
     stream_transport_state_t state,
@@ -1901,6 +1919,8 @@ static esp_err_t open_client(stream_transport_t *transport)
     if (err != ESP_OK) {
         return err;
     }
+    const bool use_brasilstream_root =
+        is_brasilstream_host(host_header);
 
     esp_http_client_config_t client_config = {
         .url = current_url,
@@ -1909,9 +1929,16 @@ static esp_err_t open_client(stream_transport_t *transport)
         .buffer_size_tx = 1024,
         .max_redirection_count = (int)transport->config.max_redirects,
         .disable_auto_redirect = true,
+        .tls_version = ESP_HTTP_CLIENT_TLS_VER_TLS_1_2,
         .event_handler = http_event_handler,
         .user_data = transport,
-        .crt_bundle_attach = esp_crt_bundle_attach,
+        .cert_pem = use_brasilstream_root
+            ? (const char *)
+                _binary_sectigo_public_server_authentication_ca_dv_r36_pem_start
+            : NULL,
+        .crt_bundle_attach = use_brasilstream_root
+            ? NULL
+            : esp_crt_bundle_attach,
         .keep_alive_enable = true,
     };
     log_transport_memory(
@@ -1980,11 +2007,37 @@ static esp_err_t open_client(stream_transport_t *transport)
             true,
             err);
         if (err != ESP_OK) {
+            int tls_error_code = 0;
+            int tls_flags = 0;
+            const esp_err_t tls_error =
+                esp_http_client_get_and_clear_last_tls_error(
+                    transport->client,
+                    &tls_error_code,
+                    &tls_flags);
+            ESP_LOGE(
+                TAG,
+                "HTTP open failed url=%s err=%s errno=%d "
+                "tls_detail=%s(%" PRId32 ") tls_code=0x%x tls_flags=0x%x",
+                current_url,
+                esp_err_to_name(err),
+                esp_http_client_get_errno(transport->client),
+                esp_err_to_name(tls_error),
+                tls_error,
+                tls_error_code,
+                tls_flags);
             return err;
         }
         const int64_t content_length =
             esp_http_client_fetch_headers(transport->client);
         if (content_length < 0) {
+            ESP_LOGE(
+                TAG,
+                "HTTP fetch headers failed url=%s content_length=%" PRId64
+                " status=%d errno=%d",
+                current_url,
+                content_length,
+                esp_http_client_get_status_code(transport->client),
+                esp_http_client_get_errno(transport->client));
             return ESP_FAIL;
         }
 
@@ -2131,6 +2184,16 @@ static esp_err_t open_client(stream_transport_t *transport)
         esp_http_client_get_transport_type(transport->client) ==
         HTTP_TRANSPORT_OVER_SSL;
     char final_url[STREAM_TRANSPORT_URL_MAX_LEN];
+    char logged_original_url[STREAM_TRANSPORT_URL_MAX_LEN];
+    char logged_icy_name[STREAM_TRANSPORT_ICY_NAME_MAX_LEN];
+    char logged_content_type[STREAM_TRANSPORT_CONTENT_TYPE_MAX_LEN];
+    uint32_t logged_icy_bitrate_kbps = 0U;
+    uint32_t logged_metaint = 0U;
+    uint32_t logged_redirect_count = 0U;
+    int logged_http_status = 0;
+    bool logged_icy_name_present = false;
+    bool logged_content_type_present = false;
+    bool logged_metadata_present = false;
     (void)esp_http_client_get_url(
         transport->client,
         final_url,
@@ -2149,7 +2212,46 @@ static esp_err_t open_client(stream_transport_t *transport)
         sizeof(transport->snapshot.final_url),
         "%s",
         final_url);
+    logged_http_status = transport->snapshot.http_status;
+    logged_redirect_count = transport->snapshot.redirect_count;
+    logged_icy_name_present = transport->snapshot.icy_name_present;
+    logged_icy_bitrate_kbps = transport->snapshot.icy_bitrate_kbps;
+    logged_metaint = transport->snapshot.icy_metaint;
+    logged_metadata_present = transport->snapshot.icy_metadata_present;
+    logged_content_type_present = transport->snapshot.content_type_present;
+    snprintf(
+        logged_icy_name,
+        sizeof(logged_icy_name),
+        "%s",
+        transport->snapshot.icy_name);
+    snprintf(
+        logged_original_url,
+        sizeof(logged_original_url),
+        "%s",
+        transport->snapshot.original_url);
+    snprintf(
+        logged_content_type,
+        sizeof(logged_content_type),
+        "%s",
+        transport->snapshot.content_type);
     xSemaphoreGive(transport->state_mutex);
+
+    ESP_LOGI(
+        TAG,
+        "stream connected: http=%d https=%s chunked=%s redirects=%" PRIu32
+        " content_type=%s icy_name=\"%s\" icy_bitrate=%" PRIu32
+        "kbps metaint=%" PRIu32 " metadata=%s url=%s final=%s",
+        logged_http_status,
+        https ? "yes" : "no",
+        chunked ? "yes" : "no",
+        logged_redirect_count,
+        logged_content_type_present ? logged_content_type : "-",
+        logged_icy_name_present ? logged_icy_name : "-",
+        logged_icy_bitrate_kbps,
+        logged_metaint,
+        logged_metadata_present ? "yes" : "no",
+        logged_original_url,
+        final_url);
 
     stream_transport_icy_parser_initialize(
         &transport->icy_parser,
@@ -2198,15 +2300,74 @@ static void transport_task(void *context)
             &idle_tracker,
             esp_timer_get_time());
         while (atomic_load_explicit(&transport->running, memory_order_acquire)) {
+            const uint64_t read_started_us =
+                (uint64_t)esp_timer_get_time();
             const int read = esp_http_client_read(
                 transport->client,
                 (char *)transport->read_buffer,
                 (int)transport->config.read_buffer_bytes);
+            const uint64_t read_elapsed_us =
+                (uint64_t)esp_timer_get_time() - read_started_us;
+            if (xSemaphoreTake(
+                    transport->state_mutex,
+                    pdMS_TO_TICKS(100)) == pdTRUE) {
+                ++transport->snapshot.read_calls;
+                transport->snapshot.last_read_duration_us =
+                    read_elapsed_us;
+                if (read_elapsed_us >
+                    transport->snapshot.max_read_duration_us) {
+                    transport->snapshot.max_read_duration_us =
+                        read_elapsed_us;
+                }
+                if (read > 0) {
+                    transport->snapshot.read_bytes += (uint64_t)read;
+                } else if (read == 0) {
+                    ++transport->snapshot.read_zero_count;
+                } else if (read == -ESP_ERR_HTTP_EAGAIN) {
+                    ++transport->snapshot.read_eagain_count;
+                }
+                xSemaphoreGive(transport->state_mutex);
+            }
             if (read > 0) {
+                const uint64_t body_started_us =
+                    (uint64_t)esp_timer_get_time();
                 err = process_body(
                     transport,
                     transport->read_buffer,
                     (size_t)read);
+                const uint64_t body_elapsed_us =
+                    (uint64_t)esp_timer_get_time() - body_started_us;
+                if (xSemaphoreTake(
+                        transport->state_mutex,
+                        pdMS_TO_TICKS(100)) == pdTRUE) {
+                    transport->snapshot.last_body_process_duration_us =
+                        body_elapsed_us;
+                    if (body_elapsed_us >
+                        transport->snapshot.max_body_process_duration_us) {
+                        transport->snapshot.max_body_process_duration_us =
+                            body_elapsed_us;
+                    }
+                    if (err == ESP_OK) {
+                        const uint64_t activity_at_us =
+                            (uint64_t)esp_timer_get_time();
+                        if (transport->snapshot.last_body_activity_at_us >
+                                0U &&
+                            activity_at_us >
+                                transport->snapshot.last_body_activity_at_us) {
+                            const uint64_t gap_us =
+                                activity_at_us -
+                                transport->snapshot.last_body_activity_at_us;
+                            if (gap_us >
+                                transport->snapshot.max_body_activity_gap_us) {
+                                transport->snapshot.max_body_activity_gap_us =
+                                    gap_us;
+                            }
+                        }
+                        transport->snapshot.last_body_activity_at_us =
+                            activity_at_us;
+                    }
+                    xSemaphoreGive(transport->state_mutex);
+                }
                 if (err != ESP_OK) {
                     error_observed_while_running =
                         error_wins_cancellation(transport);
@@ -2419,6 +2580,16 @@ static esp_err_t reset_transport_state(stream_transport_t *transport)
     transport->snapshot.bytes_received = 0U;
     transport->snapshot.metadata_blocks = 0U;
     transport->snapshot.read_errors = 0U;
+    transport->snapshot.read_calls = 0U;
+    transport->snapshot.read_bytes = 0U;
+    transport->snapshot.read_zero_count = 0U;
+    transport->snapshot.read_eagain_count = 0U;
+    transport->snapshot.last_read_duration_us = 0U;
+    transport->snapshot.max_read_duration_us = 0U;
+    transport->snapshot.last_body_process_duration_us = 0U;
+    transport->snapshot.max_body_process_duration_us = 0U;
+    transport->snapshot.last_body_activity_at_us = 0U;
+    transport->snapshot.max_body_activity_gap_us = 0U;
     transport->snapshot.last_error = ESP_OK;
     transport->snapshot.final_url[0] = '\0';
     transport->snapshot.content_type[0] = '\0';
@@ -2521,8 +2692,16 @@ esp_err_t stream_transport_connect(stream_transport_t *transport)
         xSemaphoreGive(transport->lifecycle_mutex);
         ESP_LOGE(
             TAG,
-            "transport connect attempt=%" PRIu32 " task creation failed",
-            attempt);
+            "transport connect attempt=%" PRIu32
+            " task creation failed stack=%" PRIu32
+            " priority=%u",
+            attempt,
+            transport->config.task_stack_size,
+            (unsigned)transport->config.task_priority);
+        log_transport_memory(
+            "after_transport_task_create_failed",
+            true,
+            ESP_ERR_NO_MEM);
         return ESP_ERR_NO_MEM;
     }
     xSemaphoreGive(transport->lifecycle_mutex);

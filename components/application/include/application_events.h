@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "station_manager/station_model.h"
+
 #define APPLICATION_AUDIO_METADATA_MAX_LEN 256U
 
 typedef enum {
@@ -18,6 +20,10 @@ typedef enum {
     APPLICATION_EVENT_AUDIO_PLAY,
     APPLICATION_EVENT_AUDIO_STOP,
     APPLICATION_EVENT_AUDIO_STATE_CHANGED,
+    APPLICATION_EVENT_DISCOVERY_PLAY,
+    APPLICATION_EVENT_DISCOVERY_FAVORITE,
+    APPLICATION_EVENT_STATION_FAVORITE,
+    APPLICATION_EVENT_STATION_UNFAVORITE,
 } application_event_type_t;
 
 typedef enum {
@@ -40,8 +46,21 @@ typedef enum {
     APPLICATION_AUDIO_CODEC_AAC,
 } application_audio_codec_t;
 
+typedef enum {
+    APPLICATION_CATALOG_OPERATION_IDLE = 0,
+    APPLICATION_CATALOG_OPERATION_FAVORITING,
+    APPLICATION_CATALOG_OPERATION_UNFAVORITING,
+    APPLICATION_CATALOG_OPERATION_STOPPING,
+    APPLICATION_CATALOG_OPERATION_COMPLETED,
+    APPLICATION_CATALOG_OPERATION_ERROR,
+} application_catalog_operation_state_t;
+
 typedef union {
     int32_t value;
+    struct {
+        station_id_t station_id;
+        bool temporary;
+    } command;
     struct {
         int32_t state;
         int32_t error;
@@ -51,7 +70,17 @@ typedef union {
         uint8_t channels;
         uint8_t bits_per_sample;
         uint32_t bitrate_bps;
+        uint64_t request_id;
+        uint32_t session_generation;
     } audio;
+    struct {
+        uint64_t discovery_request_id;
+        uint32_t page_generation;
+        uint16_t result_index;
+    } discovery;
+    struct {
+        station_id_t station_id;
+    } station;
 } application_event_payload_t;
 
 typedef struct {
@@ -98,6 +127,17 @@ typedef struct {
     bool audio_metadata_truncated;
     size_t audio_metadata_bytes;
     char audio_metadata[APPLICATION_AUDIO_METADATA_MAX_LEN + 1U];
+    uint64_t last_command_request_id;
+    uint64_t active_playback_request_id;
+    uint32_t active_session_generation;
+    bool playback_session_valid;
+    bool playback_station_valid;
+    station_t playback_station;
+    uint64_t last_command_error_request_id;
+    int32_t last_command_error;
+    uint64_t last_catalog_operation_id;
+    application_catalog_operation_state_t catalog_operation_state;
+    int32_t catalog_operation_error;
     application_environmental_state_t environmental;
 } application_state_t;
 

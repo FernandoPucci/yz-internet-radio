@@ -18,7 +18,12 @@
 #define AUDIO_OUTPUT_I2S_DEFAULT_FADE_SAMPLES 240U
 #define AUDIO_OUTPUT_I2S_DEFAULT_WRITE_TIMEOUT_MS 100U
 #define AUDIO_OUTPUT_I2S_DEFAULT_TASK_STACK_SIZE 4096U
-#define AUDIO_OUTPUT_I2S_DEFAULT_TASK_PRIORITY 6U
+/*
+ * The external PCM task must be able to drain the stream promptly when the
+ * AAC decoder is running a costly frame. A missed I2S block is audible even
+ * when the decoder eventually catches up.
+ */
+#define AUDIO_OUTPUT_I2S_DEFAULT_TASK_PRIORITY 8U
 #define AUDIO_OUTPUT_I2S_PCM_FRAME_BYTES 8U
 
 typedef enum {
@@ -73,7 +78,17 @@ typedef struct {
     audio_output_i2s_pattern_t pattern;
     bool left_active;
     bool right_active;
+    bool driver_clock_valid;
+    bool driver_is_enabled;
     uint32_t sample_rate_hz;
+    uint32_t driver_sample_rate_hz;
+    uint32_t driver_bclk_hz;
+    uint32_t driver_mclk_hz;
+    uint32_t driver_sclk_hz;
+    uint32_t driver_mclk_multiple;
+    uint32_t driver_bclk_div;
+    uint32_t driver_slot_bit_width;
+    uint32_t driver_slot_mode;
     uint32_t tone_frequency_hz;
     uint32_t data_bit_width;
     uint32_t slot_bit_width;
@@ -86,10 +101,23 @@ typedef struct {
     uint64_t write_calls;
     uint64_t write_failures;
     uint64_t write_timeouts;
+    uint64_t pcm_bytes_produced;
     uint64_t pcm_bytes_written;
     uint64_t pcm_underflows;
+    uint64_t pcm_write_blocks;
+    uint64_t pcm_silence_blocks;
+    uint64_t pcm_empty_reads;
+    uint64_t pcm_partial_blocks;
+    uint64_t pcm_max_gap_us;
+    uint64_t pcm_last_received_at_us;
+    uint64_t pcm_last_write_at_us;
+    uint64_t pcm_max_write_interval_us;
     size_t pcm_buffer_bytes;
     size_t pcm_buffer_used_bytes;
+    size_t pcm_buffer_min_used_bytes;
+    size_t pcm_buffer_max_used_bytes;
+    size_t pcm_buffer_average_used_bytes;
+    uint64_t pcm_buffer_level_samples;
     uint8_t volume_percent;
     esp_err_t last_error;
 } audio_output_i2s_snapshot_t;

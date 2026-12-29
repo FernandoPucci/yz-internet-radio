@@ -36,6 +36,16 @@ typedef struct {
     uint64_t bytes_received;
     uint64_t metadata_blocks;
     uint64_t read_errors;
+    uint64_t read_calls;
+    uint64_t read_bytes;
+    uint64_t read_zero_count;
+    uint64_t read_eagain_count;
+    uint64_t last_read_duration_us;
+    uint64_t max_read_duration_us;
+    uint64_t last_body_process_duration_us;
+    uint64_t max_body_process_duration_us;
+    uint64_t last_body_activity_at_us;
+    uint64_t max_body_activity_gap_us;
     esp_err_t last_error;
     char original_url[STREAM_TRANSPORT_URL_MAX_LEN];
     char final_url[STREAM_TRANSPORT_URL_MAX_LEN];

@@ -1,0 +1,16 @@
+idf_component_register(
+    SRCS
+        "src/station_storage.c"
+        "src/station_storage_codec.c"
+    INCLUDE_DIRS
+        "include"
+    PRIV_INCLUDE_DIRS
+        "src"
+    REQUIRES
+        esp_partition
+        fatfs
+        freertos
+        json
+        station_manager
+        wear_levelling
+)

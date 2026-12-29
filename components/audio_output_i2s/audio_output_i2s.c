@@ -263,12 +263,44 @@ static void record_external_write(
         return;
     }
 
+    bool log_underflow = false;
+    uint64_t underflow_count = 0U;
+    size_t buffer_used_bytes = 0U;
+    size_t buffer_capacity_bytes = 0U;
+    uint64_t bytes_produced = 0U;
+    uint64_t total_bytes_written = 0U;
+    uint64_t max_gap_us = 0U;
+    uint64_t max_write_interval_us = 0U;
+    const uint64_t now_us = (uint64_t)esp_timer_get_time();
     ++output->snapshot.write_calls;
     output->snapshot.frames_sent +=
         bytes_written / AUDIO_OUTPUT_I2S_PCM_FRAME_BYTES;
     output->snapshot.pcm_bytes_written += bytes_written;
+    ++output->snapshot.pcm_write_blocks;
+    if (output->snapshot.pcm_last_write_at_us > 0U &&
+        now_us > output->snapshot.pcm_last_write_at_us) {
+        const uint64_t interval_us =
+            now_us - output->snapshot.pcm_last_write_at_us;
+        if (interval_us > output->snapshot.pcm_max_write_interval_us) {
+            output->snapshot.pcm_max_write_interval_us = interval_us;
+        }
+    }
+    output->snapshot.pcm_last_write_at_us = now_us;
     if (underflow) {
         ++output->snapshot.pcm_underflows;
+        ++output->snapshot.pcm_silence_blocks;
+        ++output->snapshot.pcm_empty_reads;
+        underflow_count = output->snapshot.pcm_underflows;
+        log_underflow =
+            underflow_count == 1U || underflow_count % 100U == 0U;
+        if (output->snapshot.pcm_last_received_at_us > 0U &&
+            now_us > output->snapshot.pcm_last_received_at_us) {
+            const uint64_t gap_us =
+                now_us - output->snapshot.pcm_last_received_at_us;
+            if (gap_us > output->snapshot.pcm_max_gap_us) {
+                output->snapshot.pcm_max_gap_us = gap_us;
+            }
+        }
     }
     if (error != ESP_OK || bytes_written != expected_bytes) {
         ++output->snapshot.write_failures;
@@ -281,8 +313,47 @@ static void record_external_write(
     if (output->pcm_stream != NULL) {
         output->snapshot.pcm_buffer_used_bytes =
             xStreamBufferBytesAvailable(output->pcm_stream);
+        const size_t used_bytes = output->snapshot.pcm_buffer_used_bytes;
+        buffer_used_bytes = used_bytes;
+        if (output->snapshot.pcm_buffer_level_samples == 0U ||
+            used_bytes < output->snapshot.pcm_buffer_min_used_bytes) {
+            output->snapshot.pcm_buffer_min_used_bytes = used_bytes;
+        }
+        if (used_bytes > output->snapshot.pcm_buffer_max_used_bytes) {
+            output->snapshot.pcm_buffer_max_used_bytes = used_bytes;
+        }
+        ++output->snapshot.pcm_buffer_level_samples;
+        output->snapshot.pcm_buffer_average_used_bytes =
+            (output->snapshot.pcm_buffer_average_used_bytes *
+                 (output->snapshot.pcm_buffer_level_samples - 1U) +
+             used_bytes) /
+            output->snapshot.pcm_buffer_level_samples;
+    }
+    if (log_underflow) {
+        buffer_capacity_bytes = output->snapshot.pcm_buffer_bytes;
+        bytes_produced = output->snapshot.pcm_bytes_produced;
+        total_bytes_written = output->snapshot.pcm_bytes_written;
+        max_gap_us = output->snapshot.pcm_max_gap_us;
+        max_write_interval_us =
+            output->snapshot.pcm_max_write_interval_us;
     }
     xSemaphoreGive(output->state_mutex);
+
+    if (log_underflow) {
+        ESP_LOGW(
+            TAG,
+            "PCM_UNDERFLOW count=%" PRIu64
+            " buffer_used=%zu/%zu produced=%" PRIu64
+            " written=%" PRIu64 " max_gap_us=%" PRIu64
+            " max_write_interval_us=%" PRIu64,
+            underflow_count,
+            buffer_used_bytes,
+            buffer_capacity_bytes,
+            bytes_produced,
+            total_bytes_written,
+            max_gap_us,
+            max_write_interval_us);
+    }
 }
 
 static void record_external_buffer_level(audio_output_i2s_t *output)
@@ -293,6 +364,29 @@ static void record_external_buffer_level(audio_output_i2s_t *output)
     }
     output->snapshot.pcm_buffer_used_bytes =
         xStreamBufferBytesAvailable(output->pcm_stream);
+    const size_t used_bytes = output->snapshot.pcm_buffer_used_bytes;
+    if (output->snapshot.pcm_buffer_level_samples == 0U ||
+        used_bytes < output->snapshot.pcm_buffer_min_used_bytes) {
+        output->snapshot.pcm_buffer_min_used_bytes = used_bytes;
+    }
+    if (used_bytes > output->snapshot.pcm_buffer_max_used_bytes) {
+        output->snapshot.pcm_buffer_max_used_bytes = used_bytes;
+    }
+    ++output->snapshot.pcm_buffer_level_samples;
+    output->snapshot.pcm_buffer_average_used_bytes =
+        (output->snapshot.pcm_buffer_average_used_bytes *
+             (output->snapshot.pcm_buffer_level_samples - 1U) +
+         used_bytes) /
+        output->snapshot.pcm_buffer_level_samples;
+    xSemaphoreGive(output->state_mutex);
+}
+
+static void record_external_partial_block(audio_output_i2s_t *output)
+{
+    if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+        return;
+    }
+    ++output->snapshot.pcm_partial_blocks;
     xSemaphoreGive(output->state_mutex);
 }
 
@@ -364,6 +458,7 @@ static void external_audio_task(void *context)
                 ((uint8_t *)output->pcm_buffer) + complete_bytes,
                 incomplete_bytes);
             pending_bytes = incomplete_bytes;
+            record_external_partial_block(output);
         }
 
         if (complete_bytes == 0U) {
@@ -602,16 +697,46 @@ esp_err_t audio_output_i2s_create(
         TAG,
         "invalid I2S configuration");
 
+    const size_t pcm_buffer_bytes =
+        config->dma_frame_num * 2U * sizeof(int32_t);
+    ESP_LOGI(
+        TAG,
+        "PCM DMA allocation: requested=%zu free=%zu largest=%zu",
+        pcm_buffer_bytes,
+        heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA),
+        heap_caps_get_largest_free_block(
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+    /*
+     * This must be the first session allocation. The internal heap is also
+     * used by mutexes, stream-buffer control blocks and the I2S driver. If
+     * those objects are allocated first, they can fragment the last
+     * DMA-capable block even when the aggregate free heap is sufficient.
+     */
+    int32_t *pcm_buffer = heap_caps_malloc(
+        pcm_buffer_bytes,
+        MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    if (pcm_buffer == NULL) {
+        ESP_LOGE(
+            TAG,
+            "create allocation failed: PCM work buffer requested=%zu bytes "
+            "caps=INTERNAL|DMA",
+            pcm_buffer_bytes);
+        return ESP_ERR_NO_MEM;
+    }
+
     audio_output_i2s_t *created = calloc(1, sizeof(*created));
     if (created == NULL) {
         ESP_LOGE(
             TAG,
             "create allocation failed: output structure requested=%zu bytes",
             sizeof(*created));
+        heap_caps_free(pcm_buffer);
         return ESP_ERR_NO_MEM;
     }
 
     created->config = *config;
+    created->pcm_buffer = pcm_buffer;
+    created->pcm_buffer_bytes = pcm_buffer_bytes;
     created->pcm_format = (audio_output_i2s_pcm_format_config_t) {
         .sample_rate_hz = config->sample_rate_hz,
         .channels = 2U,
@@ -663,11 +788,6 @@ esp_err_t audio_output_i2s_create(
             }
         }
     }
-    created->pcm_buffer_bytes =
-        config->dma_frame_num * 2U * sizeof(created->pcm_buffer[0]);
-    created->pcm_buffer = heap_caps_malloc(
-        created->pcm_buffer_bytes,
-        MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
     const bool state_mutex_failed = created->state_mutex == NULL;
     const bool stopped_failed = created->stopped == NULL;
     const bool pcm_buffer_failed = created->pcm_buffer == NULL;
@@ -1016,13 +1136,34 @@ esp_err_t audio_output_i2s_set_format(
     if (initialized) {
         i2s_std_clk_config_t clock_config =
             I2S_STD_CLK_DEFAULT_CONFIG(format->sample_rate_hz);
+        if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) !=
+            pdTRUE) {
+            return ESP_ERR_TIMEOUT;
+        }
+        /*
+         * Keep the component state lock while the driver configuration is
+         * changed. The snapshot path reads mode_cfg under the same lock, so
+         * it cannot observe a partially updated standard-mode configuration.
+         */
+        if (output->running || output->task_started ||
+            output->tx_channel == NULL ||
+            (output->snapshot.state != AUDIO_OUTPUT_I2S_STATE_READY &&
+             output->snapshot.state != AUDIO_OUTPUT_I2S_STATE_STOPPED)) {
+            xSemaphoreGive(output->state_mutex);
+            return ESP_ERR_INVALID_STATE;
+        }
         const esp_err_t err = i2s_channel_reconfig_std_clock(
             output->tx_channel,
             &clock_config);
         if (err != ESP_OK) {
-            set_error(output, err);
+            output->snapshot.last_error = err;
+            output->snapshot.state = AUDIO_OUTPUT_I2S_STATE_ERROR;
+            xSemaphoreGive(output->state_mutex);
             return err;
         }
+        output->snapshot.sample_rate_hz = format->sample_rate_hz;
+        output->snapshot.last_error = ESP_OK;
+        xSemaphoreGive(output->state_mutex);
     }
 
     output->config.sample_rate_hz = format->sample_rate_hz;
@@ -1068,8 +1209,33 @@ esp_err_t audio_output_i2s_write_pcm(
     }
     if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) ==
         pdTRUE) {
+        const uint64_t now_us = (uint64_t)esp_timer_get_time();
+        if (output->snapshot.pcm_last_received_at_us > 0U &&
+            now_us > output->snapshot.pcm_last_received_at_us) {
+            const uint64_t gap_us =
+                now_us - output->snapshot.pcm_last_received_at_us;
+            if (gap_us > output->snapshot.pcm_max_gap_us) {
+                output->snapshot.pcm_max_gap_us = gap_us;
+            }
+        }
+        output->snapshot.pcm_bytes_produced += bytes;
+        output->snapshot.pcm_last_received_at_us = now_us;
         output->snapshot.pcm_buffer_used_bytes =
             xStreamBufferBytesAvailable(output->pcm_stream);
+        const size_t used_bytes = output->snapshot.pcm_buffer_used_bytes;
+        if (output->snapshot.pcm_buffer_level_samples == 0U ||
+            used_bytes < output->snapshot.pcm_buffer_min_used_bytes) {
+            output->snapshot.pcm_buffer_min_used_bytes = used_bytes;
+        }
+        if (used_bytes > output->snapshot.pcm_buffer_max_used_bytes) {
+            output->snapshot.pcm_buffer_max_used_bytes = used_bytes;
+        }
+        ++output->snapshot.pcm_buffer_level_samples;
+        output->snapshot.pcm_buffer_average_used_bytes =
+            (output->snapshot.pcm_buffer_average_used_bytes *
+                 (output->snapshot.pcm_buffer_level_samples - 1U) +
+             used_bytes) /
+            output->snapshot.pcm_buffer_level_samples;
         xSemaphoreGive(output->state_mutex);
     }
     return ESP_OK;
@@ -1137,6 +1303,51 @@ esp_err_t audio_output_i2s_toggle(audio_output_i2s_t *output)
     return ESP_ERR_INVALID_STATE;
 }
 
+static void capture_driver_info_locked(
+    audio_output_i2s_t *output,
+    audio_output_i2s_snapshot_t *snapshot)
+{
+    snapshot->driver_clock_valid = false;
+    snapshot->driver_is_enabled = false;
+    snapshot->driver_sample_rate_hz = 0U;
+    snapshot->driver_bclk_hz = 0U;
+    snapshot->driver_mclk_hz = 0U;
+    snapshot->driver_sclk_hz = 0U;
+    snapshot->driver_mclk_multiple = 0U;
+    snapshot->driver_bclk_div = 0U;
+    snapshot->driver_slot_bit_width = 0U;
+    snapshot->driver_slot_mode = 0U;
+
+    if (output->tx_channel == NULL) {
+        return;
+    }
+
+    i2s_chan_info_t channel_info = {0};
+    if (i2s_channel_get_info(output->tx_channel, &channel_info) != ESP_OK) {
+        return;
+    }
+
+    snapshot->driver_is_enabled = channel_info.is_enabled;
+    if (channel_info.mode != I2S_COMM_MODE_STD ||
+        channel_info.mode_cfg == NULL) {
+        return;
+    }
+
+    const i2s_std_config_t *std_config =
+        (const i2s_std_config_t *)channel_info.mode_cfg;
+    snapshot->driver_clock_valid = true;
+    snapshot->driver_sample_rate_hz = std_config->clk_cfg.sample_rate_hz;
+    snapshot->driver_bclk_hz = channel_info.bclk_hz;
+    snapshot->driver_mclk_hz = channel_info.mclk_hz;
+    snapshot->driver_sclk_hz = channel_info.sclk_hz;
+    snapshot->driver_mclk_multiple =
+        (uint32_t)std_config->clk_cfg.mclk_multiple;
+    snapshot->driver_bclk_div = std_config->clk_cfg.bclk_div;
+    snapshot->driver_slot_bit_width =
+        (uint32_t)std_config->slot_cfg.slot_bit_width;
+    snapshot->driver_slot_mode = (uint32_t)std_config->slot_cfg.slot_mode;
+}
+
 esp_err_t audio_output_i2s_get_snapshot(
     audio_output_i2s_t *output,
     audio_output_i2s_snapshot_t *snapshot)
@@ -1150,6 +1361,7 @@ esp_err_t audio_output_i2s_get_snapshot(
     if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
+    capture_driver_info_locked(output, &output->snapshot);
     *snapshot = output->snapshot;
     if (snapshot->state == AUDIO_OUTPUT_I2S_STATE_RUNNING) {
         update_runtime_locked(output);

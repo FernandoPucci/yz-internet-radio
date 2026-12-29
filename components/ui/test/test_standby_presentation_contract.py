@@ -58,6 +58,15 @@ def test_audio_cleanup_is_not_run_in_the_coordinator_task():
     assert "STANDBY_CONTROLLER_STANDBY_PRESENTING" in STANDBY_SOURCE
 
 
+def test_favorites_menu_uses_the_selected_favorite_station():
+    assert "s_discovery_filter == UI_DISCOVERY_FILTER_FAVORITES" in UI_SOURCE
+    assert "state->favorites[s_discovery_selected].station_id" in UI_SOURCE
+    assert (
+        "s_discovery_view == UI_DISCOVERY_VIEW_MENU &&\n"
+        "            s_discovery_filter == UI_DISCOVERY_FILTER_FAVORITES"
+    ) in UI_SOURCE
+
+
 if __name__ == "__main__":
     tests = [
         test_three_lvgl_screens_are_loaded_exclusively,
@@ -65,6 +74,7 @@ if __name__ == "__main__":
         test_clock_spacing_is_specific_to_each_screen,
         test_clock_colons_blink_in_sync_every_500_ms,
         test_audio_cleanup_is_not_run_in_the_coordinator_task,
+        test_favorites_menu_uses_the_selected_favorite_station,
     ]
     for test in tests:
         test()

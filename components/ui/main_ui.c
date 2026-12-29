@@ -18,7 +18,7 @@
 static const char *TAG = "main_ui";
 #define MAIN_UI_DIAGNOSTIC_TASK_STACK_SIZE 6144U
 #define MAIN_UI_DIAGNOSTIC_UPDATE_PERIOD_MS 100U
-#define MAIN_UI_BITRATE_UPDATE_PERIOD_MS 1000U
+#define MAIN_UI_BITRATE_UPDATE_PERIOD_MS 500U
 #define MAIN_UI_CLOCK_COLON_BLINK_PERIOD_MS 500U
 #define MAIN_UI_SCREEN_FADE_DURATION_MS 600U
 
@@ -44,6 +44,10 @@ static main_ui_command_sink_t s_command_sink;
 static void *s_command_context;
 static main_ui_clock_provider_t s_clock_provider;
 static void *s_clock_context;
+static main_ui_discovery_provider_t s_discovery_provider;
+static void *s_discovery_provider_context;
+static main_ui_discovery_command_sink_t s_discovery_command_sink;
+static void *s_discovery_command_context;
 static main_ui_lifecycle_sink_t s_lifecycle_sink;
 static void *s_lifecycle_context;
 static QueueHandle_t s_mode_queue;
@@ -61,15 +65,545 @@ static char s_environment_temperature_text[16];
 static char s_environment_pressure_text[16];
 static bool s_environment_header_initialized;
 static uint32_t s_previous_button_click_count;
-static uint32_t s_previous_navigation_gesture_count;
+static uint32_t s_previous_screen_rotation_cw_count;
+static uint32_t s_previous_screen_rotation_ccw_count;
+static bool s_screen_input_initialized;
+static uint32_t s_previous_discovery_rotation_cw_count;
+static uint32_t s_previous_discovery_rotation_ccw_count;
+static uint32_t s_previous_discovery_button_click_count;
+static uint32_t s_previous_discovery_long_press_count;
+static bool s_discovery_initialized;
+static uint8_t s_discovery_action;
+static uint8_t s_discovery_filter;
+static size_t s_discovery_selected;
+static uint32_t s_discovery_window_offset;
 
 typedef enum {
     UI_SCREEN_ENCODER = 0,
     UI_SCREEN_WIFI,
     UI_SCREEN_AUDIO,
+    UI_SCREEN_DISCOVERY,
 } ui_screen_t;
 
 static ui_screen_t s_screen;
+
+static lv_obj_t *s_discovery_panel;
+static lv_obj_t *s_discovery_title;
+static lv_obj_t *s_discovery_query;
+static lv_obj_t *s_discovery_rows[UI_DISCOVERY_VISIBLE_RESULTS];
+static lv_obj_t *s_discovery_status;
+static lv_obj_t *s_discovery_footer;
+
+typedef enum {
+    UI_DISCOVERY_VIEW_SEARCH = 0,
+    UI_DISCOVERY_VIEW_RESULTS,
+    UI_DISCOVERY_VIEW_LIBRARY,
+    UI_DISCOVERY_VIEW_MENU,
+} ui_discovery_view_t;
+
+static ui_discovery_view_t s_discovery_view;
+
+typedef enum {
+    UI_DISCOVERY_FILTER_ALL = 0,
+    UI_DISCOVERY_FILTER_BRAZIL,
+    UI_DISCOVERY_FILTER_ROCK,
+    UI_DISCOVERY_FILTER_FAVORITES,
+    UI_DISCOVERY_FILTER_COUNT,
+} ui_discovery_filter_t;
+
+static const char *const s_discovery_filter_names[] = {
+    "TODAS",
+    "BRASIL",
+    "ROCK",
+    "FAVORITAS",
+};
+
+static const char *discovery_filter_name(uint8_t filter)
+{
+    return filter < UI_DISCOVERY_FILTER_COUNT
+        ? s_discovery_filter_names[filter]
+        : s_discovery_filter_names[UI_DISCOVERY_FILTER_ALL];
+}
+
+static const char *discovery_phase_name(ui_discovery_phase_t phase)
+{
+    switch (phase) {
+    case UI_DISCOVERY_PHASE_LOADING:
+        return "BUSCANDO...";
+    case UI_DISCOVERY_PHASE_CANCELLING:
+        return "CANCELANDO...";
+    case UI_DISCOVERY_PHASE_EMPTY:
+        return "NENHUMA EMISSORA";
+    case UI_DISCOVERY_PHASE_ERROR:
+        return "ERRO NA BUSCA";
+    case UI_DISCOVERY_PHASE_READY:
+        return "RESULTADOS";
+    case UI_DISCOVERY_PHASE_COMPLETED:
+        return "CONCLUIDO";
+    case UI_DISCOVERY_PHASE_UNAVAILABLE:
+        return "INDISPONIVEL";
+    case UI_DISCOVERY_PHASE_IDLE:
+    default:
+        return "BUSCA";
+    }
+}
+
+static lv_color_t discovery_compatibility_color(
+    ui_discovery_compatibility_t compatibility)
+{
+    switch (compatibility) {
+    case UI_DISCOVERY_COMPATIBILITY_COMPATIBLE:
+        return lv_color_hex(0x4DFF88);
+    case UI_DISCOVERY_COMPATIBILITY_INCOMPATIBLE:
+        return lv_color_hex(0xFF5C5C);
+    case UI_DISCOVERY_COMPATIBILITY_UNKNOWN:
+    default:
+        return lv_color_hex(0xFFD166);
+    }
+}
+
+static void discovery_set_visible(bool visible)
+{
+    if (s_discovery_panel != NULL) {
+        lv_obj_set_hidden(s_discovery_panel, !visible);
+    }
+}
+
+static void discovery_style_row(
+    lv_obj_t *row,
+    bool selected,
+    lv_color_t text_color)
+{
+    lv_obj_set_style_text_color(row, text_color, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(
+        row,
+        selected ? lv_color_hex(0x064A63) : lv_color_hex(0x04101D),
+        LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(
+        row,
+        selected ? LV_OPA_COVER : LV_OPA_TRANSP,
+        LV_PART_MAIN);
+    lv_obj_set_style_border_color(
+        row,
+        selected ? lv_color_hex(0x00D9FF) : lv_color_hex(0x04101D),
+        LV_PART_MAIN);
+    lv_obj_set_style_border_width(
+        row,
+        selected ? 1U : 0U,
+        LV_PART_MAIN);
+}
+
+static void update_discovery_screen(const ui_discovery_state_t *state)
+{
+    if (state == NULL || s_discovery_panel == NULL) {
+        return;
+    }
+
+    const bool library = s_discovery_view == UI_DISCOVERY_VIEW_LIBRARY;
+    const bool search = s_discovery_view == UI_DISCOVERY_VIEW_SEARCH;
+    const bool menu = s_discovery_view == UI_DISCOVERY_VIEW_MENU;
+    const bool menu_library =
+        menu && s_discovery_filter == UI_DISCOVERY_FILTER_FAVORITES;
+    lv_label_set_text(
+        s_discovery_title,
+        library
+            ? "FAVORITAS"
+            : search
+                  ? "BUSCA RAPIDA"
+                  : menu ? "OPCOES" : "EMISSORAS");
+
+    if (search) {
+        char query[220];
+        snprintf(
+            query,
+            sizeof(query),
+            "Filtro selecionado: %s\n"
+            "Gire para escolher uma lista",
+            discovery_filter_name(s_discovery_filter));
+        lv_label_set_text(s_discovery_query, query);
+        for (size_t index = 0U;
+             index < UI_DISCOVERY_VISIBLE_RESULTS;
+             ++index) {
+            if (index < UI_DISCOVERY_FILTER_COUNT) {
+                char row[64];
+                snprintf(
+                    row,
+                    sizeof(row),
+                    "%c %s",
+                    index == s_discovery_filter ? '>' : ' ',
+                    discovery_filter_name((uint8_t)index));
+                lv_label_set_text(s_discovery_rows[index], row);
+                discovery_style_row(
+                    s_discovery_rows[index],
+                    index == s_discovery_filter,
+                    index == s_discovery_filter
+                        ? lv_color_hex(0x00D9FF)
+                        : lv_color_hex(0xF4F8FC));
+            } else {
+                lv_label_set_text(s_discovery_rows[index], "");
+            }
+        }
+        lv_label_set_text(s_discovery_status, "Clique para abrir a lista");
+        lv_label_set_text(
+            s_discovery_footer,
+            "Pressao longa: voltar | clique: confirmar");
+        return;
+    }
+
+    if (menu) {
+        static const char *const result_menu[] = {
+            "REPRODUZIR",
+            "FAVORITAR EMISSORA",
+            "BUSCAR OUTRA LISTA",
+            "VOLTAR",
+        };
+        static const char *const library_menu[] = {
+            "REPRODUZIR",
+            "DESFAVORITAR EMISSORA",
+            "BUSCAR OUTRA LISTA",
+            "VOLTAR",
+        };
+        const char *const *items_menu =
+            menu_library ? library_menu : result_menu;
+        const size_t item_count = menu_library ? 3U : 4U;
+        for (size_t index = 0U;
+             index < UI_DISCOVERY_VISIBLE_RESULTS;
+             ++index) {
+            if (index < item_count) {
+                char row[96];
+                snprintf(
+                    row,
+                    sizeof(row),
+                    "%c %s",
+                    index == s_discovery_action ? '>' : ' ',
+                    items_menu[index]);
+                lv_label_set_text(s_discovery_rows[index], row);
+                discovery_style_row(
+                    s_discovery_rows[index],
+                    index == s_discovery_action,
+                    lv_color_hex(0xF4F8FC));
+            } else {
+                lv_label_set_text(s_discovery_rows[index], "");
+            }
+        }
+        lv_label_set_text(
+            s_discovery_query,
+            "Acoes da emissora selecionada");
+        lv_label_set_text(s_discovery_status, "Clique para confirmar");
+        lv_label_set_text(
+            s_discovery_footer,
+            "Gire: escolher | clique: confirmar");
+        return;
+    }
+
+    const ui_discovery_result_t *items =
+        library ? state->favorites : state->results;
+    const size_t count =
+        library ? state->favorite_visible_count : state->visible_count;
+    char query[220];
+    if (library) {
+        snprintf(
+            query,
+            sizeof(query),
+            "Biblioteca: %u favoritas",
+            (unsigned)state->favorite_count);
+    } else {
+        snprintf(
+            query,
+            sizeof(query),
+            "%s  filtro %s  %lu-%lu",
+            discovery_phase_name(state->phase),
+            discovery_filter_name(s_discovery_filter),
+            (unsigned long)(state->offset + state->window_offset + 1U),
+            (unsigned long)(
+                state->offset + state->window_offset + state->visible_count));
+    }
+    lv_label_set_text(s_discovery_query, query);
+
+    for (size_t index = 0U;
+         index < UI_DISCOVERY_VISIBLE_RESULTS;
+         ++index) {
+        if (index >= count) {
+            lv_label_set_text(s_discovery_rows[index], "");
+            discovery_style_row(
+                s_discovery_rows[index],
+                false,
+                lv_color_hex(0xF4F8FC));
+            continue;
+        }
+        char row[320];
+        const ui_discovery_result_t *item = &items[index];
+        snprintf(
+            row,
+            sizeof(row),
+            "%c %.96s\n%.64s%s%.96s",
+            index == s_discovery_selected ? '>' : ' ',
+            item->name[0] != '\0' ? item->name : "(sem nome)",
+            item->country[0] != '\0' ? item->country : "--",
+            item->tags[0] != '\0' ? "  " : "",
+            item->tags[0] != '\0' ? item->tags : "");
+        lv_label_set_text(s_discovery_rows[index], row);
+        discovery_style_row(
+            s_discovery_rows[index],
+            index == s_discovery_selected,
+            index == s_discovery_selected
+                ? lv_color_hex(0x00D9FF)
+                : discovery_compatibility_color(item->compatibility));
+    }
+
+    lv_label_set_text(
+        s_discovery_footer,
+        "Gire: escolher | clique: abrir");
+    if (state->catalog_operation_pending) {
+        lv_label_set_text(s_discovery_status, "ATUALIZANDO FAVORITOS...");
+    } else if (state->catalog_error != ESP_OK) {
+        lv_label_set_text(s_discovery_status, "OPERACAO FALHOU");
+    } else if (!library && state->phase == UI_DISCOVERY_PHASE_LOADING) {
+        lv_label_set_text(s_discovery_status, "Aguarde ou clique para cancelar");
+    } else {
+        lv_label_set_text(
+            s_discovery_status,
+            state->has_more && !library
+                ? "Ha mais resultados"
+                : "Fim da lista");
+    }
+}
+
+static void discovery_copy_command_query(
+    ui_discovery_command_t *command,
+    uint32_t offset)
+{
+    command->offset = offset;
+    command->limit = 20U;
+    command->name[0] = '\0';
+    command->country_code[0] = '\0';
+    command->tag[0] = '\0';
+    switch (s_discovery_filter) {
+    case UI_DISCOVERY_FILTER_BRAZIL:
+        snprintf(
+            command->country_code,
+            sizeof(command->country_code),
+            "BR");
+        break;
+    case UI_DISCOVERY_FILTER_ROCK:
+        snprintf(command->tag, sizeof(command->tag), "rock");
+        break;
+    case UI_DISCOVERY_FILTER_ALL:
+    case UI_DISCOVERY_FILTER_FAVORITES:
+    default:
+        break;
+    }
+}
+
+static void discovery_emit(
+    ui_discovery_command_type_t type,
+    const ui_discovery_state_t *state)
+{
+    if (s_discovery_command_sink == NULL || state == NULL) {
+        return;
+    }
+    ui_discovery_command_t command = {
+        .type = type,
+    };
+    if (type == UI_DISCOVERY_COMMAND_SEARCH ||
+        type == UI_DISCOVERY_COMMAND_NEXT_PAGE ||
+        type == UI_DISCOVERY_COMMAND_PREVIOUS_PAGE) {
+        uint32_t offset = 0U;
+        if (type == UI_DISCOVERY_COMMAND_NEXT_PAGE) {
+            offset = state->offset + state->limit;
+        } else if (type == UI_DISCOVERY_COMMAND_PREVIOUS_PAGE &&
+                   state->offset >= state->limit) {
+            offset = state->offset - state->limit;
+        }
+        discovery_copy_command_query(&command, offset);
+    } else if (
+        s_discovery_view == UI_DISCOVERY_VIEW_LIBRARY ||
+        (s_discovery_view == UI_DISCOVERY_VIEW_MENU &&
+         s_discovery_filter == UI_DISCOVERY_FILTER_FAVORITES)) {
+        if (s_discovery_selected < state->favorite_visible_count) {
+            command.station_id =
+                state->favorites[s_discovery_selected].station_id;
+        }
+        if (s_discovery_view == UI_DISCOVERY_VIEW_MENU &&
+            s_discovery_filter == UI_DISCOVERY_FILTER_FAVORITES &&
+            s_discovery_selected < state->favorite_visible_count) {
+            command.station_id =
+                state->favorites[s_discovery_selected].station_id;
+        }
+    } else if (s_discovery_selected < state->visible_count) {
+        command.token = state->results[s_discovery_selected].token;
+    }
+    (void)s_discovery_command_sink(
+        &command,
+        s_discovery_command_context);
+}
+
+static void update_discovery_input(
+    const ui_diagnostic_state_t *state)
+{
+    const ui_discovery_state_t *discovery = &state->discovery;
+    if (!s_discovery_initialized) {
+        s_discovery_initialized = true;
+        s_discovery_view =
+            discovery->phase == UI_DISCOVERY_PHASE_READY ||
+                    discovery->phase == UI_DISCOVERY_PHASE_LOADING
+                ? UI_DISCOVERY_VIEW_RESULTS
+                : UI_DISCOVERY_VIEW_SEARCH;
+        s_discovery_selected = 0U;
+        s_discovery_action = 0U;
+        s_discovery_filter = UI_DISCOVERY_FILTER_BRAZIL;
+        s_discovery_window_offset = 0U;
+        if (discovery->phase == UI_DISCOVERY_PHASE_IDLE) {
+            s_discovery_view = UI_DISCOVERY_VIEW_RESULTS;
+            discovery_emit(UI_DISCOVERY_COMMAND_SEARCH, discovery);
+        }
+    }
+
+    const uint32_t cw_delta =
+        state->rotate_cw_count - s_previous_discovery_rotation_cw_count;
+    const uint32_t ccw_delta =
+        state->rotate_ccw_count - s_previous_discovery_rotation_ccw_count;
+    const uint32_t click_delta =
+        state->button_click_count - s_previous_discovery_button_click_count;
+    const uint32_t long_press_delta =
+        state->button_long_press_count -
+        s_previous_discovery_long_press_count;
+    s_previous_discovery_rotation_cw_count = state->rotate_cw_count;
+    s_previous_discovery_rotation_ccw_count = state->rotate_ccw_count;
+    s_previous_discovery_button_click_count = state->button_click_count;
+    s_previous_discovery_long_press_count = state->button_long_press_count;
+
+    /*
+     * The system sink deliberately ignores the global shutdown gesture while
+     * discovery is active. Use that same gesture locally as the unambiguous
+     * "leave discovery" action instead of trapping the user in this screen.
+     */
+    if (long_press_delta > 0U) {
+        s_screen = UI_SCREEN_AUDIO;
+        s_discovery_initialized = false;
+        return;
+    }
+    if (s_discovery_view == UI_DISCOVERY_VIEW_SEARCH) {
+        for (uint32_t index = 0U; index < cw_delta; ++index) {
+            s_discovery_filter =
+                (uint8_t)((s_discovery_filter + 1U) %
+                          UI_DISCOVERY_FILTER_COUNT);
+        }
+        for (uint32_t index = 0U; index < ccw_delta; ++index) {
+            s_discovery_filter =
+                s_discovery_filter == 0U
+                    ? UI_DISCOVERY_FILTER_COUNT - 1U
+                    : s_discovery_filter - 1U;
+        }
+        if (click_delta > 0U) {
+            if (s_discovery_filter == UI_DISCOVERY_FILTER_FAVORITES) {
+                s_discovery_view = UI_DISCOVERY_VIEW_LIBRARY;
+                s_discovery_selected = 0U;
+                s_discovery_window_offset = 0U;
+            } else {
+                discovery_emit(UI_DISCOVERY_COMMAND_SEARCH, discovery);
+                s_discovery_view = UI_DISCOVERY_VIEW_RESULTS;
+                s_discovery_selected = 0U;
+                s_discovery_window_offset = 0U;
+            }
+        }
+        return;
+    }
+
+    if (s_discovery_view == UI_DISCOVERY_VIEW_MENU) {
+        const bool menu_library =
+            s_discovery_filter == UI_DISCOVERY_FILTER_FAVORITES;
+        const size_t item_count = 4U;
+        for (uint32_t index = 0U; index < cw_delta; ++index) {
+            s_discovery_action =
+                (uint8_t)((s_discovery_action + 1U) % item_count);
+        }
+        for (uint32_t index = 0U; index < ccw_delta; ++index) {
+            s_discovery_action =
+                s_discovery_action == 0U
+                    ? (uint8_t)(item_count - 1U)
+                    : s_discovery_action - 1U;
+        }
+        if (click_delta == 0U) {
+            return;
+        }
+        if (menu_library) {
+            if (s_discovery_action == 0U) {
+                discovery_emit(UI_DISCOVERY_COMMAND_PLAY_FAVORITE, discovery);
+                s_screen = UI_SCREEN_AUDIO;
+                s_discovery_initialized = false;
+            } else if (s_discovery_action == 1U) {
+                discovery_emit(UI_DISCOVERY_COMMAND_UNFAVORITE, discovery);
+                s_discovery_view = UI_DISCOVERY_VIEW_LIBRARY;
+            } else if (s_discovery_action == 2U) {
+                s_discovery_view = UI_DISCOVERY_VIEW_SEARCH;
+            } else {
+                s_screen = UI_SCREEN_AUDIO;
+            }
+        } else if (s_discovery_action == 0U) {
+            discovery_emit(UI_DISCOVERY_COMMAND_PLAY_RESULT, discovery);
+            s_screen = UI_SCREEN_AUDIO;
+            s_discovery_initialized = false;
+        } else if (s_discovery_action == 1U) {
+            discovery_emit(UI_DISCOVERY_COMMAND_FAVORITE_RESULT, discovery);
+            s_discovery_view = UI_DISCOVERY_VIEW_RESULTS;
+        } else if (s_discovery_action == 2U) {
+            s_discovery_view = UI_DISCOVERY_VIEW_SEARCH;
+            s_discovery_window_offset = 0U;
+        } else {
+            s_screen = UI_SCREEN_AUDIO;
+        }
+        return;
+    }
+
+    const size_t count =
+        s_discovery_view == UI_DISCOVERY_VIEW_LIBRARY
+            ? discovery->favorite_visible_count
+            : discovery->visible_count;
+    if (cw_delta > 0U && count > 0U) {
+        for (uint32_t index = 0U; index < cw_delta; ++index) {
+            if (s_discovery_selected + 1U < count) {
+                ++s_discovery_selected;
+            } else if (
+                s_discovery_view == UI_DISCOVERY_VIEW_RESULTS &&
+                s_discovery_window_offset + count < discovery->count) {
+                s_discovery_window_offset += (uint32_t)count;
+                s_discovery_selected = 0U;
+            } else if (
+                s_discovery_view == UI_DISCOVERY_VIEW_RESULTS &&
+                discovery->has_more) {
+                discovery_emit(UI_DISCOVERY_COMMAND_NEXT_PAGE, discovery);
+                s_discovery_window_offset = 0U;
+                s_discovery_selected = 0U;
+                break;
+            }
+        }
+    }
+    if (ccw_delta > 0U && count > 0U) {
+        for (uint32_t index = 0U; index < ccw_delta; ++index) {
+            if (s_discovery_selected > 0U) {
+                --s_discovery_selected;
+            } else if (
+                s_discovery_view == UI_DISCOVERY_VIEW_RESULTS &&
+                s_discovery_window_offset >= count) {
+                s_discovery_window_offset -= (uint32_t)count;
+                s_discovery_selected = count - 1U;
+            } else if (
+                s_discovery_view == UI_DISCOVERY_VIEW_RESULTS &&
+                discovery->offset >= discovery->limit) {
+                discovery_emit(UI_DISCOVERY_COMMAND_PREVIOUS_PAGE, discovery);
+                s_discovery_window_offset = 0U;
+                s_discovery_selected = 0U;
+                break;
+            }
+        }
+    }
+
+    if (click_delta > 0U && count > 0U) {
+        s_discovery_view = UI_DISCOVERY_VIEW_MENU;
+        s_discovery_action = 0U;
+    }
+}
 
 extern const lv_font_t yz_font_liberation_sans_regular_16;
 extern const lv_font_t yz_font_liberation_sans_bold_20;
@@ -115,18 +649,20 @@ static void log_lvgl_buffer_capabilities(lv_display_t *display)
     ESP_LOGI(
         TAG,
         "LVGL draw buffer: address=%p size=%" PRIu32
-        " external_ram=%s dma_external=%s address_mod4=%" PRIuPTR
+        " external_ram=%s dma_internal=%s dma_external=%s address_mod4=%" PRIuPTR
         " size_mod4=%" PRIu32,
         buffer->data,
         buffer->data_size,
         external_ram ? "true" : "false",
+        esp_ptr_dma_capable(buffer->data) ? "true" : "false",
         dma_external ? "true" : "false",
         address % 4U,
         buffer->data_size % 4U);
-    if (!external_ram || !dma_external) {
+    if ((!external_ram && !esp_ptr_dma_capable(buffer->data)) ||
+        (external_ram && !dma_external)) {
         ESP_LOGW(
             TAG,
-            "LVGL draw buffer is not suitable for direct PSRAM DMA");
+            "LVGL draw buffer is not suitable for SPI DMA");
     }
 }
 
@@ -649,8 +1185,17 @@ static void format_station_title(
         return;
     }
     snprintf(destination, capacity, "%s", fallback);
-    if (audio == NULL || !audio->metadata_valid ||
-        audio->metadata_bytes == 0U) {
+    if (audio == NULL) {
+        return;
+    }
+    if (!audio->metadata_valid || audio->metadata_bytes == 0U) {
+        if (audio->station_name[0] != '\0') {
+            snprintf(
+                destination,
+                capacity,
+                "%s",
+                audio->station_name);
+        }
         return;
     }
 
@@ -695,6 +1240,13 @@ static void format_station_title(
         --title_bytes;
     }
     if (title_bytes == 0U || is_blank_text(title_start, title_bytes)) {
+        if (audio->station_name[0] != '\0') {
+            snprintf(
+                destination,
+                capacity,
+                "%s",
+                audio->station_name);
+        }
         return;
     }
 
@@ -1020,7 +1572,7 @@ static void update_encoder_screen(const ui_diagnostic_state_t *state)
     snprintf(
         text,
         sizeof(text),
-        "Wi-Fi: botao + giro troca tela\n"
+         "Gire: troca tela | clique: acao\n"
         "Reproducao: %s\n"
         "Ultimo: %s\n"
         "CW:%" PRIu32 " CCW:%" PRIu32 " clique:%" PRIu32 " ovf:%" PRIu32,
@@ -1231,18 +1783,27 @@ static void update_audio_screen(
         if (!s_audio_bitrate_initialized ||
             refresh_bitrate ||
             bitrate_available != s_audio_bitrate_available) {
+            char next_bitrate[sizeof(s_audio_bitrate)];
             if (bitrate_available) {
                 snprintf(
-                    s_audio_bitrate,
-                    sizeof(s_audio_bitrate),
+                    next_bitrate,
+                    sizeof(next_bitrate),
                     "%lu.%02lu kbps",
                     (unsigned long)(audio->audio_bitrate_bps / 1000U),
                     (unsigned long)((audio->audio_bitrate_bps % 1000U) / 10U));
             } else {
                 snprintf(
+                    next_bitrate,
+                    sizeof(next_bitrate),
+                    "indisponivel");
+            }
+            if (!s_audio_bitrate_initialized ||
+                strcmp(s_audio_bitrate, next_bitrate) != 0) {
+                snprintf(
                     s_audio_bitrate,
                     sizeof(s_audio_bitrate),
-                    "indisponivel");
+                    "%s",
+                    next_bitrate);
             }
             s_audio_bitrate_initialized = true;
             s_audio_bitrate_available = bitrate_available;
@@ -1315,29 +1876,72 @@ static void update_audio_screen(
 static ui_command_t update_screen_from_input(
     const ui_diagnostic_state_t *state)
 {
-    const uint32_t screen_count = state->audio.available ? 3U : 2U;
+    const uint32_t screen_count =
+        state->audio.available ? 4U : 3U;
+
+    if (!s_screen_input_initialized) {
+        s_screen_input_initialized = true;
+        s_previous_screen_rotation_cw_count = state->rotate_cw_count;
+        s_previous_screen_rotation_ccw_count =
+            state->rotate_ccw_count;
+    }
+
+    if (s_screen == UI_SCREEN_DISCOVERY) {
+        update_discovery_input(state);
+        s_previous_screen_rotation_cw_count = state->rotate_cw_count;
+        s_previous_screen_rotation_ccw_count =
+            state->rotate_ccw_count;
+        s_previous_button_click_count = state->button_click_count;
+        return UI_COMMAND_NONE;
+    }
 
     if ((uint32_t)s_screen >= screen_count) {
         s_screen = UI_SCREEN_ENCODER;
     }
 
-    const bool navigation_gesture =
-        state->navigation_gesture_count !=
-        s_previous_navigation_gesture_count;
-    if (navigation_gesture) {
-        const int direction =
-            state->navigation_gesture_direction >= 0 ? 1 : -1;
-        int next_screen = (int)s_screen + direction;
-        if (next_screen < 0) {
-            next_screen = (int)screen_count - 1;
-        } else if (next_screen >= (int)screen_count) {
-            next_screen = 0;
+    const uint32_t cw_delta =
+        state->rotate_cw_count - s_previous_screen_rotation_cw_count;
+    const uint32_t ccw_delta =
+        state->rotate_ccw_count - s_previous_screen_rotation_ccw_count;
+    s_previous_screen_rotation_cw_count = state->rotate_cw_count;
+    s_previous_screen_rotation_ccw_count = state->rotate_ccw_count;
+    for (uint32_t index = 0U; index < cw_delta; ++index) {
+        s_screen = (ui_screen_t)(
+            ((uint32_t)s_screen + 1U) % screen_count);
+        if (s_screen == UI_SCREEN_DISCOVERY) {
+            s_discovery_initialized = false;
+            s_discovery_selected = 0U;
+            s_discovery_action = 0U;
+            s_previous_discovery_rotation_cw_count =
+                state->rotate_cw_count;
+            s_previous_discovery_rotation_ccw_count =
+                state->rotate_ccw_count;
+            s_previous_discovery_button_click_count =
+                state->button_click_count;
+            s_previous_discovery_long_press_count =
+                state->button_long_press_count;
         }
-        s_screen = (ui_screen_t)next_screen;
+    }
+    for (uint32_t index = 0U; index < ccw_delta; ++index) {
+        s_screen = (ui_screen_t)(
+            s_screen == UI_SCREEN_ENCODER
+                ? screen_count - 1U
+                : (uint32_t)s_screen - 1U);
+        if (s_screen == UI_SCREEN_DISCOVERY) {
+            s_discovery_initialized = false;
+            s_discovery_selected = 0U;
+            s_discovery_action = 0U;
+            s_previous_discovery_rotation_cw_count =
+                state->rotate_cw_count;
+            s_previous_discovery_rotation_ccw_count =
+                state->rotate_ccw_count;
+            s_previous_discovery_button_click_count =
+                state->button_click_count;
+            s_previous_discovery_long_press_count =
+                state->button_long_press_count;
+        }
     }
 
-    s_previous_navigation_gesture_count =
-        state->navigation_gesture_count;
     const bool button_click =
         state->button_click_count != s_previous_button_click_count;
     s_previous_button_click_count = state->button_click_count;
@@ -1375,6 +1979,8 @@ static ui_command_t update_diagnostic_data(
         update_audio_screen(
             state,
             refresh_bitrate || previous_screen != UI_SCREEN_AUDIO);
+    } else if (s_screen == UI_SCREEN_DISCOVERY) {
+        update_discovery_screen(&state->discovery);
     } else {
         update_encoder_screen(state);
     }
@@ -1591,6 +2197,82 @@ static esp_err_t create_main_screen(void)
     s_station = station;
     s_state = state;
 
+    s_discovery_panel = lv_obj_create(screen);
+    lv_obj_remove_style_all(s_discovery_panel);
+    lv_obj_set_size(
+        s_discovery_panel,
+        DISPLAY_WIDTH,
+        DISPLAY_HEIGHT - 27);
+    lv_obj_set_pos(s_discovery_panel, 0, 27);
+    lv_obj_set_style_bg_color(
+        s_discovery_panel,
+        lv_color_hex(0x04101D),
+        LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_discovery_panel, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_scrollable(s_discovery_panel, false);
+
+    s_discovery_title = lv_label_create(s_discovery_panel);
+    set_label_style(
+        s_discovery_title,
+        &yz_font_liberation_sans_regular_16,
+        lv_color_hex(0x00D9FF));
+    lv_obj_set_width(s_discovery_title, 304);
+    lv_obj_align(s_discovery_title, LV_ALIGN_TOP_MID, 0, 4);
+
+    s_discovery_query = lv_label_create(s_discovery_panel);
+    set_label_style(
+        s_discovery_query,
+        &yz_font_dejavu_sans_bold_11,
+        lv_color_hex(0x9CBBD0));
+    lv_label_set_long_mode(s_discovery_query, LV_LABEL_LONG_MODE_CLIP);
+    lv_obj_set_width(s_discovery_query, 304);
+    lv_obj_align(s_discovery_query, LV_ALIGN_TOP_MID, 0, 28);
+
+    for (size_t index = 0U;
+         index < UI_DISCOVERY_VISIBLE_RESULTS;
+         ++index) {
+        s_discovery_rows[index] = lv_label_create(s_discovery_panel);
+        set_label_style(
+            s_discovery_rows[index],
+            &yz_font_dejavu_sans_bold_11,
+            lv_color_hex(0xFFD166));
+        lv_label_set_long_mode(
+            s_discovery_rows[index],
+            LV_LABEL_LONG_MODE_CLIP);
+        lv_obj_set_width(s_discovery_rows[index], 304);
+        lv_obj_set_height(s_discovery_rows[index], 32);
+        lv_obj_set_style_text_align(
+            s_discovery_rows[index],
+            LV_TEXT_ALIGN_LEFT,
+            LV_PART_MAIN);
+        lv_obj_align(
+            s_discovery_rows[index],
+            LV_ALIGN_TOP_MID,
+            0,
+            53 + (int32_t)index * 34);
+    }
+
+    s_discovery_status = lv_label_create(s_discovery_panel);
+    set_label_style(
+        s_discovery_status,
+        &yz_font_dejavu_sans_bold_11,
+        lv_color_hex(0xF4F8FC));
+    lv_obj_set_width(s_discovery_status, 304);
+    lv_obj_align(s_discovery_status, LV_ALIGN_BOTTOM_MID, 0, -31);
+
+    s_discovery_footer = lv_label_create(s_discovery_panel);
+    set_label_style(
+        s_discovery_footer,
+        &yz_font_dejavu_sans_bold_11,
+        lv_color_hex(0x9CBBD0));
+    lv_obj_set_width(s_discovery_footer, 304);
+    lv_obj_align(s_discovery_footer, LV_ALIGN_BOTTOM_MID, 0, -5);
+    lv_label_set_text(s_discovery_title, "DESCOBRIR EMISSORAS");
+    lv_label_set_text(s_discovery_query, "");
+    lv_label_set_text(s_discovery_status, "");
+    lv_label_set_text(s_discovery_footer, "");
+    discovery_set_visible(false);
+
     s_shutdown_panel = lv_obj_create(NULL);
     lv_obj_remove_style_all(s_shutdown_panel);
     lv_obj_set_size(s_shutdown_panel, DISPLAY_WIDTH, DISPLAY_HEIGHT);
@@ -1713,7 +2395,7 @@ static void diagnostic_task(void *context)
     int64_t next_bitrate_refresh_us = 0;
 
     while (true) {
-        ui_diagnostic_state_t state;
+        static ui_diagnostic_state_t state;
         const int64_t now_us = esp_timer_get_time();
         const bool refresh_bitrate = now_us >= next_bitrate_refresh_us;
         const bool colon_visibility_changed =
@@ -1782,6 +2464,14 @@ static void diagnostic_task(void *context)
         if (s_diagnostic_provider(
                 &state,
                 s_diagnostic_provider_context) == ESP_OK) {
+            if (s_discovery_provider != NULL &&
+                s_screen == UI_SCREEN_DISCOVERY) {
+                state.discovery.window_offset =
+                    s_discovery_window_offset;
+                (void)s_discovery_provider(
+                    &state.discovery,
+                    s_discovery_provider_context);
+            }
             ui_command_t command = UI_COMMAND_NONE;
             if (lvgl_port_lock(100)) {
                 if (clock_snapshot_available &&
@@ -1825,6 +2515,7 @@ static void diagnostic_task(void *context)
                         s_clock_colon_visible);
                     update_standby_environment(&state.environmental);
                 } else {
+                    discovery_set_visible(s_screen == UI_SCREEN_DISCOVERY);
                     update_environmental_header(&state.environmental);
                     command = update_diagnostic_data(&state, refresh_bitrate);
                 }
@@ -1903,7 +2594,7 @@ esp_err_t main_ui_start_with_provider_and_command_and_clock(
         .io_handle = display->io,
         .panel_handle = display->panel,
         .buffer_size = DISPLAY_WIDTH * DISPLAY_DRAW_BUFFER_LINES,
-        .double_buffer = true,
+        .double_buffer = false,
         .hres = DISPLAY_WIDTH,
         .vres = DISPLAY_HEIGHT,
         .monochrome = false,
@@ -1914,12 +2605,8 @@ esp_err_t main_ui_start_with_provider_and_command_and_clock(
         },
         .color_format = LV_COLOR_FORMAT_RGB565,
         .flags = {
-            /*
-             * ESP32-S3 PSRAM is DMA-capable through the external-memory
-             * SPI DMA path, but is not selected by MALLOC_CAP_DMA.
-             */
-            .buff_dma = false,
-            .buff_spiram = true,
+            .buff_dma = true,
+            .buff_spiram = false,
             .sw_rotate = false,
             .swap_bytes = true,
             .full_refresh = false,
@@ -1987,6 +2674,35 @@ esp_err_t main_ui_set_lifecycle_sink(
     s_lifecycle_sink = sink;
     s_lifecycle_context = context;
     return ESP_OK;
+}
+
+esp_err_t main_ui_set_discovery_provider(
+    main_ui_discovery_provider_t provider,
+    void *context)
+{
+    if (s_display == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_discovery_provider = provider;
+    s_discovery_provider_context = context;
+    return ESP_OK;
+}
+
+esp_err_t main_ui_set_discovery_command_sink(
+    main_ui_discovery_command_sink_t sink,
+    void *context)
+{
+    if (s_display == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_discovery_command_sink = sink;
+    s_discovery_command_context = context;
+    return ESP_OK;
+}
+
+bool main_ui_is_discovery_active(void)
+{
+    return s_screen == UI_SCREEN_DISCOVERY;
 }
 
 esp_err_t main_ui_request_mode(main_ui_mode_t mode)

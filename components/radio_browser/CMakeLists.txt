@@ -1,0 +1,17 @@
+idf_component_register(
+    SRCS
+        "src/radio_browser.c"
+        "src/radio_browser_codec.c"
+    INCLUDE_DIRS
+        "include"
+    PRIV_INCLUDE_DIRS
+        "src"
+    REQUIRES
+        esp_http_client
+        heap
+        esp-tls
+        esp_timer
+        freertos
+        json
+        station_manager
+)
