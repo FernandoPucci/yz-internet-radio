@@ -424,6 +424,12 @@ static void discovery_emit(
             command.station_id =
                 state->favorites[s_discovery_selected].station_id;
         }
+        if (s_discovery_view == UI_DISCOVERY_VIEW_MENU &&
+            s_discovery_filter == UI_DISCOVERY_FILTER_FAVORITES &&
+            s_discovery_selected < state->favorite_visible_count) {
+            command.station_id =
+                state->favorites[s_discovery_selected].station_id;
+        }
     } else if (s_discovery_selected < state->visible_count) {
         command.token = state->results[s_discovery_selected].token;
     }
