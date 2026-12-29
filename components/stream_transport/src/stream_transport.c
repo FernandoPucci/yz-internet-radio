@@ -2030,6 +2030,14 @@ static esp_err_t open_client(stream_transport_t *transport)
         const int64_t content_length =
             esp_http_client_fetch_headers(transport->client);
         if (content_length < 0) {
+            ESP_LOGE(
+                TAG,
+                "HTTP fetch headers failed url=%s content_length=%" PRId64
+                " status=%d errno=%d",
+                current_url,
+                content_length,
+                esp_http_client_get_status_code(transport->client),
+                esp_http_client_get_errno(transport->client));
             return ESP_FAIL;
         }
 
@@ -2615,8 +2623,16 @@ esp_err_t stream_transport_connect(stream_transport_t *transport)
         xSemaphoreGive(transport->lifecycle_mutex);
         ESP_LOGE(
             TAG,
-            "transport connect attempt=%" PRIu32 " task creation failed",
-            attempt);
+            "transport connect attempt=%" PRIu32
+            " task creation failed stack=%" PRIu32
+            " priority=%u",
+            attempt,
+            transport->config.task_stack_size,
+            (unsigned)transport->config.task_priority);
+        log_transport_memory(
+            "after_transport_task_create_failed",
+            true,
+            ESP_ERR_NO_MEM);
         return ESP_ERR_NO_MEM;
     }
     xSemaphoreGive(transport->lifecycle_mutex);

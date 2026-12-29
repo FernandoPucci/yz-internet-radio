@@ -44,6 +44,18 @@ typedef struct {
     audio_output_i2s_snapshot_t output;
     uint64_t decoded_pcm_bytes;
     uint64_t decoder_errors;
+    size_t encoded_buffer_used_bytes;
+    size_t encoded_buffer_high_water_bytes;
+    size_t decode_pending_bytes;
+    size_t decode_pending_high_water_bytes;
+    uint64_t encoded_bytes_received;
+    uint64_t encoded_bytes_to_decoder;
+    uint64_t encoded_bytes_accepted;
+    uint64_t decoder_process_calls;
+    uint64_t decoder_process_time_us;
+    uint64_t decoder_max_process_time_us;
+    uint64_t decoder_slow_calls;
+    audio_decoder_diagnostics_t decoder_diagnostics;
     esp_err_t last_error;
 } audio_engine_snapshot_t;
 

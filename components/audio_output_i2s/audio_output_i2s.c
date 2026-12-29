@@ -263,12 +263,44 @@ static void record_external_write(
         return;
     }
 
+    bool log_underflow = false;
+    uint64_t underflow_count = 0U;
+    size_t buffer_used_bytes = 0U;
+    size_t buffer_capacity_bytes = 0U;
+    uint64_t bytes_produced = 0U;
+    uint64_t total_bytes_written = 0U;
+    uint64_t max_gap_us = 0U;
+    uint64_t max_write_interval_us = 0U;
+    const uint64_t now_us = (uint64_t)esp_timer_get_time();
     ++output->snapshot.write_calls;
     output->snapshot.frames_sent +=
         bytes_written / AUDIO_OUTPUT_I2S_PCM_FRAME_BYTES;
     output->snapshot.pcm_bytes_written += bytes_written;
+    ++output->snapshot.pcm_write_blocks;
+    if (output->snapshot.pcm_last_write_at_us > 0U &&
+        now_us > output->snapshot.pcm_last_write_at_us) {
+        const uint64_t interval_us =
+            now_us - output->snapshot.pcm_last_write_at_us;
+        if (interval_us > output->snapshot.pcm_max_write_interval_us) {
+            output->snapshot.pcm_max_write_interval_us = interval_us;
+        }
+    }
+    output->snapshot.pcm_last_write_at_us = now_us;
     if (underflow) {
         ++output->snapshot.pcm_underflows;
+        ++output->snapshot.pcm_silence_blocks;
+        ++output->snapshot.pcm_empty_reads;
+        underflow_count = output->snapshot.pcm_underflows;
+        log_underflow =
+            underflow_count == 1U || underflow_count % 100U == 0U;
+        if (output->snapshot.pcm_last_received_at_us > 0U &&
+            now_us > output->snapshot.pcm_last_received_at_us) {
+            const uint64_t gap_us =
+                now_us - output->snapshot.pcm_last_received_at_us;
+            if (gap_us > output->snapshot.pcm_max_gap_us) {
+                output->snapshot.pcm_max_gap_us = gap_us;
+            }
+        }
     }
     if (error != ESP_OK || bytes_written != expected_bytes) {
         ++output->snapshot.write_failures;
@@ -281,8 +313,47 @@ static void record_external_write(
     if (output->pcm_stream != NULL) {
         output->snapshot.pcm_buffer_used_bytes =
             xStreamBufferBytesAvailable(output->pcm_stream);
+        const size_t used_bytes = output->snapshot.pcm_buffer_used_bytes;
+        buffer_used_bytes = used_bytes;
+        if (output->snapshot.pcm_buffer_level_samples == 0U ||
+            used_bytes < output->snapshot.pcm_buffer_min_used_bytes) {
+            output->snapshot.pcm_buffer_min_used_bytes = used_bytes;
+        }
+        if (used_bytes > output->snapshot.pcm_buffer_max_used_bytes) {
+            output->snapshot.pcm_buffer_max_used_bytes = used_bytes;
+        }
+        ++output->snapshot.pcm_buffer_level_samples;
+        output->snapshot.pcm_buffer_average_used_bytes =
+            (output->snapshot.pcm_buffer_average_used_bytes *
+                 (output->snapshot.pcm_buffer_level_samples - 1U) +
+             used_bytes) /
+            output->snapshot.pcm_buffer_level_samples;
+    }
+    if (log_underflow) {
+        buffer_capacity_bytes = output->snapshot.pcm_buffer_bytes;
+        bytes_produced = output->snapshot.pcm_bytes_produced;
+        total_bytes_written = output->snapshot.pcm_bytes_written;
+        max_gap_us = output->snapshot.pcm_max_gap_us;
+        max_write_interval_us =
+            output->snapshot.pcm_max_write_interval_us;
     }
     xSemaphoreGive(output->state_mutex);
+
+    if (log_underflow) {
+        ESP_LOGW(
+            TAG,
+            "PCM_UNDERFLOW count=%" PRIu64
+            " buffer_used=%zu/%zu produced=%" PRIu64
+            " written=%" PRIu64 " max_gap_us=%" PRIu64
+            " max_write_interval_us=%" PRIu64,
+            underflow_count,
+            buffer_used_bytes,
+            buffer_capacity_bytes,
+            bytes_produced,
+            total_bytes_written,
+            max_gap_us,
+            max_write_interval_us);
+    }
 }
 
 static void record_external_buffer_level(audio_output_i2s_t *output)
@@ -293,6 +364,29 @@ static void record_external_buffer_level(audio_output_i2s_t *output)
     }
     output->snapshot.pcm_buffer_used_bytes =
         xStreamBufferBytesAvailable(output->pcm_stream);
+    const size_t used_bytes = output->snapshot.pcm_buffer_used_bytes;
+    if (output->snapshot.pcm_buffer_level_samples == 0U ||
+        used_bytes < output->snapshot.pcm_buffer_min_used_bytes) {
+        output->snapshot.pcm_buffer_min_used_bytes = used_bytes;
+    }
+    if (used_bytes > output->snapshot.pcm_buffer_max_used_bytes) {
+        output->snapshot.pcm_buffer_max_used_bytes = used_bytes;
+    }
+    ++output->snapshot.pcm_buffer_level_samples;
+    output->snapshot.pcm_buffer_average_used_bytes =
+        (output->snapshot.pcm_buffer_average_used_bytes *
+             (output->snapshot.pcm_buffer_level_samples - 1U) +
+         used_bytes) /
+        output->snapshot.pcm_buffer_level_samples;
+    xSemaphoreGive(output->state_mutex);
+}
+
+static void record_external_partial_block(audio_output_i2s_t *output)
+{
+    if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+        return;
+    }
+    ++output->snapshot.pcm_partial_blocks;
     xSemaphoreGive(output->state_mutex);
 }
 
@@ -364,6 +458,7 @@ static void external_audio_task(void *context)
                 ((uint8_t *)output->pcm_buffer) + complete_bytes,
                 incomplete_bytes);
             pending_bytes = incomplete_bytes;
+            record_external_partial_block(output);
         }
 
         if (complete_bytes == 0U) {
@@ -1093,8 +1188,33 @@ esp_err_t audio_output_i2s_write_pcm(
     }
     if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) ==
         pdTRUE) {
+        const uint64_t now_us = (uint64_t)esp_timer_get_time();
+        if (output->snapshot.pcm_last_received_at_us > 0U &&
+            now_us > output->snapshot.pcm_last_received_at_us) {
+            const uint64_t gap_us =
+                now_us - output->snapshot.pcm_last_received_at_us;
+            if (gap_us > output->snapshot.pcm_max_gap_us) {
+                output->snapshot.pcm_max_gap_us = gap_us;
+            }
+        }
+        output->snapshot.pcm_bytes_produced += bytes;
+        output->snapshot.pcm_last_received_at_us = now_us;
         output->snapshot.pcm_buffer_used_bytes =
             xStreamBufferBytesAvailable(output->pcm_stream);
+        const size_t used_bytes = output->snapshot.pcm_buffer_used_bytes;
+        if (output->snapshot.pcm_buffer_level_samples == 0U ||
+            used_bytes < output->snapshot.pcm_buffer_min_used_bytes) {
+            output->snapshot.pcm_buffer_min_used_bytes = used_bytes;
+        }
+        if (used_bytes > output->snapshot.pcm_buffer_max_used_bytes) {
+            output->snapshot.pcm_buffer_max_used_bytes = used_bytes;
+        }
+        ++output->snapshot.pcm_buffer_level_samples;
+        output->snapshot.pcm_buffer_average_used_bytes =
+            (output->snapshot.pcm_buffer_average_used_bytes *
+                 (output->snapshot.pcm_buffer_level_samples - 1U) +
+             used_bytes) /
+            output->snapshot.pcm_buffer_level_samples;
         xSemaphoreGive(output->state_mutex);
     }
     return ESP_OK;

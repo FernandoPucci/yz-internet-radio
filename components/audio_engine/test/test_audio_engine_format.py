@@ -151,6 +151,98 @@ def test_audio_buffers_keep_jitter_reserve_in_psram():
     )
 
 
+def test_source_contract_captures_aac_diagnostics_before_cleanup_request():
+    capture = SOURCE.index("capture_decoder_diagnostics(")
+    copy_snapshot = SOURCE.index(
+        "engine->snapshot.decoder_diagnostics =",
+        capture,
+    )
+    failure_request = SOURCE.index(
+        "request_session_failure(",
+        copy_snapshot,
+    )
+
+    assert capture < copy_snapshot < failure_request
+    for field in (
+        "input_size=",
+        "input_capacity=",
+        "max_input_size=",
+        "last_candidate_offset=",
+        "last_frame_length=",
+        "last_adts_header=",
+        "last_adts_rejection_reason=",
+        "resync_failure=",
+        "resync_no_reduction=",
+        "input_overflow=",
+        "growth_uint32=",
+        "growth_capacity=",
+        "needed_size_zero=",
+        "data_lack_count=",
+        "no_progress_count=",
+        "last_raw_consumed=",
+        "last_decoded_size=",
+        "last_needed_size=",
+        "last_library_error=",
+    ):
+        assert field in SOURCE
+
+
+def test_decoder_capacity_pressure_keeps_aligned_input_and_accepts_partial_tail():
+    decoder_source = (
+        ROOT / "components/audio_decoder/src/audio_decoder.c"
+    ).read_text()
+    pressure_guard = decoder_source.index(
+        "while (decoder->input_size <= AUDIO_DECODER_MAX_INPUT_BUFFER_BYTES"
+    )
+    bounded_acceptance = decoder_source.index(
+        "const size_t available_input_bytes",
+        pressure_guard,
+    )
+    aligned_candidate_comment = decoder_source.index(
+        "A candidate at offset zero is already aligned",
+        pressure_guard,
+    )
+
+    max_input = 65536
+    buffered = 62221
+    received = 4095
+    accepted = min(received, max_input - buffered)
+
+    assert accepted == 3315
+    assert pressure_guard < aligned_candidate_comment < bounded_acceptance
+    overflow_check = decoder_source.index(
+        "if (bytes > SIZE_MAX - decoder->input_size)",
+        pressure_guard,
+    )
+    assert "return ESP_ERR_INVALID_SIZE;" not in decoder_source[
+        pressure_guard:overflow_check
+    ]
+
+
+def test_source_contract_logs_pending_overflow_context():
+    assert "DECODE_PENDING_OVERFLOW pending=" in SOURCE
+    assert "encoded_high_water=" in SOURCE
+    assert "pending_high_water=" in SOURCE
+    assert "pcm_used=" in SOURCE
+    assert "PCM_CONVERSION_OVERFLOW decoded_bytes=" in SOURCE
+    assert SOURCE.index("log_decode_pending_overflow(") < SOURCE.index(
+        "request_session_failure(\n                engine,\n                ESP_ERR_NO_MEM",
+    )
+
+
+def test_decoder_timeout_yields_and_drains_existing_pending_data():
+    timeout_block = SOURCE[
+        SOURCE.index("if (decode_err == ESP_ERR_TIMEOUT)") :
+        SOURCE.index("if (decode_err != ESP_OK)", SOURCE.index(
+            "if (decode_err == ESP_ERR_TIMEOUT)"
+        ))
+    ]
+
+    assert "decoder_progress" in timeout_block
+    assert "vTaskDelay(1);" in timeout_block
+    assert "continue;" in timeout_block
+
+
 if __name__ == "__main__":
     tests = [
         test_first_format_is_published,
@@ -161,6 +253,10 @@ if __name__ == "__main__":
         test_rapid_updates_keep_consistent_snapshots_and_callback_can_lock,
         test_source_contract_keeps_callback_outside_state_mutex,
         test_audio_buffers_keep_jitter_reserve_in_psram,
+        test_source_contract_captures_aac_diagnostics_before_cleanup_request,
+        test_decoder_capacity_pressure_keeps_aligned_input_and_accepts_partial_tail,
+        test_source_contract_logs_pending_overflow_context,
+        test_decoder_timeout_yields_and_drains_existing_pending_data,
     ]
     for test in tests:
         test()

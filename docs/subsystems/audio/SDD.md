@@ -137,6 +137,10 @@ implementação:
 - frames efetivamente aceitos por `i2s_channel_write()`;
 - número de chamadas de escrita;
 - falhas de escrita e timeouts de escrita;
+- bytes PCM produzidos e escritos;
+- blocos normais, blocos de silêncio, leituras sem dados e blocos parciais;
+- último timestamp de PCM recebido, última escrita I²S e maiores intervalos;
+- ocupação mínima, máxima, média e atual do `StreamBuffer` PCM;
 - último `esp_err_t` retornado;
 - tempo de execução e ciclos completos da sequência.
 
@@ -149,6 +153,12 @@ analógico/I²S para esta implementação. Portanto, esses contadores não são
 exibidos nem inferidos a partir de timeout de escrita. Um timeout é registrado
 somente como falha/timeout da chamada de escrita.
 
+`pcm_underflows` mantém a semântica de compatibilidade: conta chamadas em que
+`xStreamBufferReceive()` retornou zero e a task gerou um bloco de silêncio.
+`pcm_silence_blocks` e `pcm_empty_reads` registram o mesmo evento de forma
+explícita. Esses campos indicam ausência de PCM no buffer da aplicação, não
+um underrun físico confirmado no DMA.
+
 ## 5. Formato validado e DMA
 
 Parâmetros efetivamente utilizados na validação:
@@ -160,7 +170,7 @@ Parâmetros efetivamente utilizados na validação:
 - slot width: 32 bits;
 - formato serial: I²S Philips;
 - MCLK externo: não utilizado; SCK conectado ao GND;
-- DMA: 4 descritores × 256 frames;
+- DMA diagnóstico: 4 descritores × 256 frames;
 - bloco gerado: 256 frames, 2048 bytes;
 - duração de etapa: 2500 ms;
 - fade: 240 samples;
@@ -233,12 +243,86 @@ válidos, ou imediatamente quando a disponibilidade muda. A propagação do
 formato continua orientada a eventos e não depende desse polling para manter o
 estado.
 
-Para tolerar jitter de rede sem alterar o DMA interno, a sessão utiliza
-`65536` bytes para o buffer encoded e `131072` bytes para o buffer PCM externo,
-ambos preferencialmente em PSRAM. A reprodução começa após acumular `65536`
-bytes de PCM. Em PCM S32 estéreo a 48 kHz, isso representa aproximadamente
-341 ms de reserva total e 171 ms antes do início da reprodução. Underflows
-continuam sendo contabilizados pelo snapshot do `audio_output_i2s`.
+Para tolerar jitter de rede sem alterar o DMA interno, a sessão utiliza os
+seguintes valores efetivos:
+
+| Parâmetro | Valor |
+|---|---:|
+| Encoded buffer | 65536 bytes |
+| Decode chunk | 4096 bytes |
+| PCM conversion buffer | 16384 bytes |
+| PCM start threshold | 262144 bytes |
+| External PCM buffer | 524288 bytes |
+| DMA descriptors | 4 |
+| DMA frames | 128 |
+| AudioEngine stack / priority | 8192 / 7 |
+| I²S task stack / priority | 4096 / 6 |
+| Transport stack / priority | 12288 / 5 |
+
+Os buffers de áudio não-DMA são preferencialmente alocados em PSRAM. A
+reprodução começa após acumular `262144` bytes de PCM. Em PCM S32 estéreo a
+48 kHz, o threshold representa aproximadamente 683 ms de áudio e a capacidade
+total de 524 KiB aproximadamente 1,37 s.
+
+O snapshot do `AudioEngine` também expõe a ocupação observada do encoded
+buffer, o maior nível de `decode_pending`, bytes recebidos, bytes entregues ao
+decoder, bytes aceitos, tempo acumulado/máximo de processamento e os
+diagnósticos do `AudioDecoder`. `pending` do AudioEngine é distinto do
+`input_size` interno do AudioDecoder. `encoded_bytes_to_decoder` soma os bytes
+apresentados em cada chamada e pode contar novamente dados em uma tentativa
+repetida; `encoded_bytes_accepted` representa a aceitação do bloco pelo
+AudioDecoder.
+
+O `AudioDecoder` identifica separadamente os motivos de
+`ESP_ERR_INVALID_SIZE`: falha de ressincronização, ressincronização sem
+redução, overflow de `size_t`, rejeição de crescimento/capacidade e
+`needed_size == 0`. Também registra `DATA_LACK`, chamadas sem progresso,
+`raw.consumed`, tamanho PCM decodificado, tamanho solicitado de saída, maior
+buffer interno, duração da sequência de `DATA_LACK` e maior tempo de
+processamento. A instrumentação é baseada em contadores e snapshots; não
+despeja o conteúdo do stream nem registra cada frame em operação normal.
+
+Sob pressão de capacidade, o decoder preserva um candidato ADTS já alinhado
+no offset zero, processa os frames completos que couberem e aceita somente os
+bytes que ainda cabem no limite de 65536 bytes. O restante é mantido pelo
+`decode_pending` do `AudioEngine` e a chamada retorna `ESP_ERR_TIMEOUT`, em vez
+de transformar essa condição normal de backpressure em
+`ESP_ERR_INVALID_SIZE`. A ressincronização continua podendo descartar um
+prefixo quando encontra um candidato posterior ao offset zero.
+
+Se `decode_pending` atingir sua capacidade de 16384 bytes, o evento fatal
+emite `DECODE_PENDING_OVERFLOW` com a ocupação encoded, níveis máximos,
+diagnóstico AAC e ocupação PCM/I²S. Esse evento indica que a produção encoded
+superou a capacidade de processamento durante a sessão; não deve ser
+interpretado automaticamente como falta de heap. Um bloco PCM que exceda o
+buffer de conversão gera separadamente `PCM_CONVERSION_OVERFLOW`, incluindo
+os tamanhos decodificado, convertido e disponível.
+
+Durante reprodução, o primeiro underflow e cada centésimo underflow emitem
+`PCM_UNDERFLOW` com ocupação, bytes produzidos/escritos e maiores intervalos.
+O evento é limitado para não gerar log por bloco. O `AudioEngine` também
+registra uma vez por alteração o sample rate PCM efetivamente informado pelo
+decoder; isso permite separar cortes por buffer vazio de uma eventual taxa
+incompatível.
+
+Quando `audio_decoder_process()` retorna erro, o `AudioEngine` chama
+`audio_decoder_get_diagnostics()` imediatamente, copia o resultado para
+`audio_engine_snapshot_t.decoder_diagnostics` enquanto o decoder ainda existe e
+só então solicita o cleanup. O log `AAC_DIAGNOSTICS` publica os campos da
+captura em várias linhas. `captured=false`, `capture_error` e os campos
+`*_valid` identificam explicitamente uma captura ausente ou um campo que não
+foi produzido pela biblioteca; zero nesses campos não deve ser interpretado
+como evidência de um valor observado.
+
+O formato emitido na próxima falha é:
+
+```text
+E audio_engine: AAC_DIAGNOSTICS captured=true capture_error=ESP_OK decoder_error=ESP_ERR_INVALID_SIZE(0x00000104) accepted=0 pending=4096
+E audio_engine: AAC_DIAGNOSTICS input_size=<n> input_capacity=<n> max_input_size=<n> last_received_bytes=4096 last_accepted_bytes=0 last_process_bytes=<n> last_candidate_offset=<n> last_frame_length=<n> last_frame_length_valid=<true|false>
+E audio_engine: AAC_DIAGNOSTICS last_adts_header_valid=<true|false> last_adts_header=<14 hex digits> last_adts_rejection_reason=<name>(<n>) invalid_size_reason=<name>(<n>)
+E audio_engine: AAC_DIAGNOSTICS resync_failure=<n> resync_no_reduction=<n> input_overflow=<n> growth_uint32=<n> growth_capacity=<n> needed_size_zero=<n>
+E audio_engine: AAC_DIAGNOSTICS data_lack_count=<n> no_progress_count=<n> last_raw_consumed=<n> last_decoded_size=<n> last_needed_size=<n> last_library_result_valid=<true|false> last_library_error=<n>
+```
 
 ## 9. Limitações e próximos passos
 

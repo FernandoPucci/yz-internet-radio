@@ -10,6 +10,7 @@
 
 #include <inttypes.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <string.h>
 
 static const char *TAG = "audio_decoder";
@@ -32,6 +33,38 @@ struct audio_decoder {
     audio_decoder_format_t format;
     bool initialized;
     bool format_valid;
+    atomic_uint_fast64_t input_size_observed;
+    atomic_uint_fast64_t input_capacity_observed;
+    atomic_uint_fast64_t last_received_bytes;
+    atomic_uint_fast64_t last_accepted_bytes;
+    atomic_uint_fast64_t last_candidate_offset;
+    atomic_uint_fast64_t last_frame_length;
+    atomic_bool last_adts_header_valid;
+    atomic_bool last_frame_length_valid;
+    atomic_uint_fast64_t last_process_bytes;
+    atomic_uint_fast64_t last_adts_header;
+    atomic_uint_fast64_t last_raw_consumed;
+    atomic_uint_fast64_t last_decoded_size;
+    atomic_uint_fast64_t last_needed_size;
+    atomic_bool last_library_result_valid;
+    atomic_int last_library_error;
+    atomic_uint_fast32_t last_adts_reject_reason;
+    atomic_uint_fast32_t last_invalid_size_reason;
+    atomic_uint_fast64_t process_calls;
+    atomic_uint_fast64_t adts_candidate_count;
+    atomic_uint_fast64_t adts_rejected_count;
+    atomic_uint_fast64_t data_lack_count;
+    atomic_uint_fast64_t data_lack_streak;
+    atomic_uint_fast64_t no_progress_count;
+    atomic_uint_fast64_t invalid_size_resync_failure_count;
+    atomic_uint_fast64_t invalid_size_resync_no_reduction_count;
+    atomic_uint_fast64_t invalid_size_input_overflow_count;
+    atomic_uint_fast64_t invalid_size_growth_count;
+    atomic_uint_fast64_t invalid_size_capacity_count;
+    atomic_uint_fast64_t invalid_size_needed_size_zero_count;
+    atomic_uint_fast64_t largest_input_size;
+    atomic_uint_fast64_t largest_process_time_us;
+    atomic_uint_fast64_t data_lack_first_at_us;
 };
 
 static bool s_default_decoders_registered;
@@ -107,6 +140,214 @@ static esp_err_t map_decoder_error(esp_audio_err_t error)
     default:
         return ESP_FAIL;
     }
+}
+
+static void initialize_decoder_diagnostics(audio_decoder_t *decoder)
+{
+    atomic_init(&decoder->input_size_observed, 0U);
+    atomic_init(&decoder->input_capacity_observed, 0U);
+    atomic_init(&decoder->last_received_bytes, 0U);
+    atomic_init(&decoder->last_accepted_bytes, 0U);
+    atomic_init(&decoder->last_candidate_offset, 0U);
+    atomic_init(&decoder->last_frame_length, 0U);
+    atomic_init(&decoder->last_adts_header_valid, false);
+    atomic_init(&decoder->last_frame_length_valid, false);
+    atomic_init(&decoder->last_process_bytes, 0U);
+    atomic_init(&decoder->last_adts_header, 0U);
+    atomic_init(&decoder->last_raw_consumed, 0U);
+    atomic_init(&decoder->last_decoded_size, 0U);
+    atomic_init(&decoder->last_needed_size, 0U);
+    atomic_init(&decoder->last_library_result_valid, false);
+    atomic_init(&decoder->last_library_error, 0);
+    atomic_init(
+        &decoder->last_adts_reject_reason,
+        AUDIO_DECODER_ADTS_REJECT_NONE);
+    atomic_init(
+        &decoder->last_invalid_size_reason,
+        AUDIO_DECODER_INVALID_SIZE_REASON_NONE);
+    atomic_init(&decoder->process_calls, 0U);
+    atomic_init(&decoder->adts_candidate_count, 0U);
+    atomic_init(&decoder->adts_rejected_count, 0U);
+    atomic_init(&decoder->data_lack_count, 0U);
+    atomic_init(&decoder->data_lack_streak, 0U);
+    atomic_init(&decoder->no_progress_count, 0U);
+    atomic_init(&decoder->invalid_size_resync_failure_count, 0U);
+    atomic_init(&decoder->invalid_size_resync_no_reduction_count, 0U);
+    atomic_init(&decoder->invalid_size_input_overflow_count, 0U);
+    atomic_init(&decoder->invalid_size_growth_count, 0U);
+    atomic_init(&decoder->invalid_size_capacity_count, 0U);
+    atomic_init(&decoder->invalid_size_needed_size_zero_count, 0U);
+    atomic_init(&decoder->largest_input_size, 0U);
+    atomic_init(&decoder->largest_process_time_us, 0U);
+    atomic_init(&decoder->data_lack_first_at_us, 0U);
+}
+
+static void record_largest(
+    atomic_uint_fast64_t *target,
+    uint64_t value)
+{
+    if (value > atomic_load_explicit(target, memory_order_relaxed)) {
+        atomic_store_explicit(target, value, memory_order_relaxed);
+    }
+}
+
+static uint64_t pack_adts_header(
+    const uint8_t *data,
+    size_t bytes)
+{
+    uint64_t packed = 0U;
+    const size_t copy_bytes = bytes < 7U ? bytes : 7U;
+    for (size_t index = 0U; index < copy_bytes; ++index) {
+        packed |= (uint64_t)data[index] << (index * 8U);
+    }
+    return packed;
+}
+
+static void record_input_state(audio_decoder_t *decoder)
+{
+    atomic_store_explicit(
+        &decoder->input_size_observed,
+        decoder->input_size,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->input_capacity_observed,
+        decoder->input_capacity,
+        memory_order_relaxed);
+    record_largest(
+        &decoder->largest_input_size,
+        decoder->input_size);
+}
+
+static void record_adts_candidate(
+    audio_decoder_t *decoder,
+    size_t offset)
+{
+    atomic_fetch_add_explicit(
+        &decoder->adts_candidate_count,
+        1U,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_candidate_offset,
+        offset,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_adts_header_valid,
+        true,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_adts_reject_reason,
+        AUDIO_DECODER_ADTS_REJECT_NONE,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_frame_length,
+        0U,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_frame_length_valid,
+        false,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_adts_header,
+        pack_adts_header(
+            decoder->input_buffer + offset,
+            decoder->input_size - offset),
+        memory_order_relaxed);
+}
+
+static void record_invalid_size(
+    audio_decoder_t *decoder,
+    audio_decoder_invalid_size_reason_t reason)
+{
+    atomic_store_explicit(
+        &decoder->last_invalid_size_reason,
+        reason,
+        memory_order_relaxed);
+    switch (reason) {
+    case AUDIO_DECODER_INVALID_SIZE_REASON_RESYNC_FAILURE:
+        atomic_fetch_add_explicit(
+            &decoder->invalid_size_resync_failure_count,
+            1U,
+            memory_order_relaxed);
+        break;
+    case AUDIO_DECODER_INVALID_SIZE_REASON_RESYNC_NO_REDUCTION:
+        atomic_fetch_add_explicit(
+            &decoder->invalid_size_resync_no_reduction_count,
+            1U,
+            memory_order_relaxed);
+        break;
+    case AUDIO_DECODER_INVALID_SIZE_REASON_INPUT_OVERFLOW:
+        atomic_fetch_add_explicit(
+            &decoder->invalid_size_input_overflow_count,
+            1U,
+            memory_order_relaxed);
+        break;
+    case AUDIO_DECODER_INVALID_SIZE_REASON_GROWTH_UINT32:
+        atomic_fetch_add_explicit(
+            &decoder->invalid_size_growth_count,
+            1U,
+            memory_order_relaxed);
+        break;
+    case AUDIO_DECODER_INVALID_SIZE_REASON_GROWTH_CAPACITY:
+        atomic_fetch_add_explicit(
+            &decoder->invalid_size_capacity_count,
+            1U,
+            memory_order_relaxed);
+        break;
+    case AUDIO_DECODER_INVALID_SIZE_REASON_NEEDED_SIZE_ZERO:
+        atomic_fetch_add_explicit(
+            &decoder->invalid_size_needed_size_zero_count,
+            1U,
+            memory_order_relaxed);
+        break;
+    default:
+        break;
+    }
+}
+
+static void log_invalid_size(
+    audio_decoder_t *decoder,
+    const char *reason)
+{
+    ESP_LOGW(
+        TAG,
+        "AAC invalid size: reason=%s input_size=%zu capacity=%zu "
+        "received=%zu accepted=%zu candidate_offset=%zu frame_length=%zu "
+        "process_bytes=%zu raw_consumed=%" PRIu64
+        " needed_size=%" PRIu64 " codec_error=%d "
+        "adts_reject_reason=%" PRIu32 " header=%016" PRIx64,
+        reason,
+        decoder->input_size,
+        decoder->input_capacity,
+        (size_t)atomic_load_explicit(
+            &decoder->last_received_bytes,
+            memory_order_relaxed),
+        (size_t)atomic_load_explicit(
+            &decoder->last_accepted_bytes,
+            memory_order_relaxed),
+        (size_t)atomic_load_explicit(
+            &decoder->last_candidate_offset,
+            memory_order_relaxed),
+        (size_t)atomic_load_explicit(
+            &decoder->last_frame_length,
+            memory_order_relaxed),
+        (size_t)atomic_load_explicit(
+            &decoder->last_process_bytes,
+            memory_order_relaxed),
+        atomic_load_explicit(
+            &decoder->last_raw_consumed,
+            memory_order_relaxed),
+        atomic_load_explicit(
+            &decoder->last_needed_size,
+            memory_order_relaxed),
+        atomic_load_explicit(
+            &decoder->last_library_error,
+            memory_order_relaxed),
+        atomic_load_explicit(
+            &decoder->last_adts_reject_reason,
+            memory_order_relaxed),
+        atomic_load_explicit(
+            &decoder->last_adts_header,
+            memory_order_relaxed));
 }
 
 static esp_err_t register_default_decoders(void)
@@ -186,9 +427,11 @@ esp_err_t audio_decoder_create(
         TAG,
         "decoder allocation failed");
 
+    initialize_decoder_diagnostics(created);
     created->config = *config;
     created->input_capacity = config->input_buffer_bytes;
     created->output_capacity = config->output_buffer_bytes;
+    record_input_state(created);
     created->input_buffer = malloc(created->input_capacity);
     created->output_buffer = malloc(created->output_capacity);
     if (created->input_buffer == NULL) {
@@ -357,19 +600,34 @@ static bool is_adts_sync(const uint8_t *data, size_t bytes, size_t offset)
 static bool adts_frame_length(
     const uint8_t *data,
     size_t bytes,
-    size_t *frame_bytes)
+    size_t *frame_bytes,
+    audio_decoder_adts_reject_reason_t *reject_reason)
 {
+    if (reject_reason != NULL) {
+        *reject_reason = AUDIO_DECODER_ADTS_REJECT_NONE;
+    }
     if (bytes < 7U || !is_adts_sync(data, bytes, 0U)) {
+        if (reject_reason != NULL) {
+            *reject_reason = bytes < 7U
+                ? AUDIO_DECODER_ADTS_REJECT_HEADER_INCOMPLETE
+                : AUDIO_DECODER_ADTS_REJECT_NONE;
+        }
         return false;
     }
     const uint8_t sampling_frequency_index =
         (uint8_t)((data[2] >> 2U) & 0x0FU);
     if (sampling_frequency_index == 0x0FU) {
+        if (reject_reason != NULL) {
+            *reject_reason = AUDIO_DECODER_ADTS_REJECT_SAMPLING_FREQUENCY;
+        }
         return false;
     }
     const size_t header_bytes =
         (data[1] & 0x01U) != 0U ? 7U : 9U;
     if (bytes < header_bytes) {
+        if (reject_reason != NULL) {
+            *reject_reason = AUDIO_DECODER_ADTS_REJECT_HEADER_LENGTH;
+        }
         return false;
     }
     const size_t length =
@@ -377,6 +635,9 @@ static bool adts_frame_length(
         ((size_t)data[4] << 3U) |
         ((size_t)data[5] >> 5U);
     if (length < header_bytes) {
+        if (reject_reason != NULL) {
+            *reject_reason = AUDIO_DECODER_ADTS_REJECT_FRAME_LENGTH;
+        }
         return false;
     }
     *frame_bytes = length;
@@ -389,6 +650,7 @@ static void discard_input_prefix(
 {
     if (bytes >= decoder->input_size) {
         decoder->input_size = 0U;
+        record_input_state(decoder);
         return;
     }
     decoder->input_size -= bytes;
@@ -396,6 +658,7 @@ static void discard_input_prefix(
         decoder->input_buffer,
         decoder->input_buffer + bytes,
         decoder->input_size);
+    record_input_state(decoder);
 }
 
 static bool resync_adts_input(audio_decoder_t *decoder)
@@ -405,6 +668,7 @@ static bool resync_adts_input(audio_decoder_t *decoder)
                 decoder->input_buffer,
                 decoder->input_size,
                 offset)) {
+            record_adts_candidate(decoder, offset);
             if (offset > 0U) {
                 discard_input_prefix(decoder, offset);
             }
@@ -417,6 +681,7 @@ static bool resync_adts_input(audio_decoder_t *decoder)
         if (decoder->input_size == 1U) {
             decoder->input_buffer[0] = last;
         }
+        record_input_state(decoder);
         return false;
     }
     return false;
@@ -446,32 +711,142 @@ esp_err_t audio_decoder_process(
         TAG,
         "input data is null");
 
+    atomic_fetch_add_explicit(
+        &decoder->process_calls,
+        1U,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_received_bytes,
+        bytes,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_accepted_bytes,
+        0U,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_process_bytes,
+        0U,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_candidate_offset,
+        0U,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_frame_length,
+        0U,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_adts_header,
+        0U,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_adts_header_valid,
+        false,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_frame_length_valid,
+        false,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_adts_reject_reason,
+        AUDIO_DECODER_ADTS_REJECT_NONE,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_invalid_size_reason,
+        AUDIO_DECODER_INVALID_SIZE_REASON_NONE,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_raw_consumed,
+        0U,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_decoded_size,
+        0U,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_needed_size,
+        0U,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_library_result_valid,
+        false,
+        memory_order_relaxed);
+    atomic_store_explicit(
+        &decoder->last_library_error,
+        0,
+        memory_order_relaxed);
+    record_input_state(decoder);
+
     while (decoder->input_size <= AUDIO_DECODER_MAX_INPUT_BUFFER_BYTES &&
            bytes > AUDIO_DECODER_MAX_INPUT_BUFFER_BYTES -
                decoder->input_size) {
         const size_t previous_input_size = decoder->input_size;
-        if (!resync_adts_input(decoder)) {
-            return ESP_ERR_INVALID_SIZE;
-        }
+        (void)resync_adts_input(decoder);
         if (decoder->input_size >= previous_input_size) {
-            return ESP_ERR_INVALID_SIZE;
+            /*
+             * A candidate at offset zero is already aligned and cannot
+             * reduce the buffer. Keep it intact and accept only the bytes
+             * that fit below the bounded input limit. The decoder loop below
+             * can consume complete frames before the caller retries the
+             * unaccepted tail.
+            */
+            break;
         }
     }
-    ESP_RETURN_ON_FALSE(
-        bytes <= SIZE_MAX - decoder->input_size,
-        ESP_ERR_INVALID_SIZE,
-        TAG,
-        "decoder input size overflow");
-    ESP_RETURN_ON_ERROR(
-        grow_input_buffer(decoder, decoder->input_size + bytes),
-        TAG,
-        "input buffer growth failed");
-    const size_t accepted = bytes;
+    if (bytes > SIZE_MAX - decoder->input_size) {
+        record_invalid_size(
+            decoder,
+            AUDIO_DECODER_INVALID_SIZE_REASON_INPUT_OVERFLOW);
+        log_invalid_size(decoder, "input_overflow");
+        return ESP_ERR_INVALID_SIZE;
+    }
+    const size_t available_input_bytes =
+        decoder->input_size < AUDIO_DECODER_MAX_INPUT_BUFFER_BYTES
+            ? AUDIO_DECODER_MAX_INPUT_BUFFER_BYTES - decoder->input_size
+            : 0U;
+    const size_t accepted =
+        bytes < available_input_bytes ? bytes : available_input_bytes;
+    const size_t required_input_bytes = decoder->input_size + accepted;
+    const esp_err_t input_growth_err =
+        grow_input_buffer(decoder, required_input_bytes);
+    if (input_growth_err != ESP_OK) {
+        if (input_growth_err == ESP_ERR_INVALID_SIZE) {
+            const audio_decoder_invalid_size_reason_t reason =
+                required_input_bytes > UINT32_MAX
+                    ? AUDIO_DECODER_INVALID_SIZE_REASON_GROWTH_UINT32
+                    : AUDIO_DECODER_INVALID_SIZE_REASON_GROWTH_CAPACITY;
+            record_invalid_size(decoder, reason);
+            log_invalid_size(
+                decoder,
+                reason == AUDIO_DECODER_INVALID_SIZE_REASON_GROWTH_UINT32
+                    ? "growth_uint32"
+                    : "growth_capacity");
+        }
+        ESP_RETURN_ON_ERROR(
+            input_growth_err,
+            TAG,
+            "input buffer growth failed");
+    }
     if (accepted > 0U) {
         memcpy(decoder->input_buffer + decoder->input_size, data, accepted);
         decoder->input_size += accepted;
     }
+    if (accepted < bytes) {
+        ESP_LOGD(
+            TAG,
+            "AAC input capacity bounded: received=%zu accepted=%zu "
+            "pending_input=%zu capacity=%zu",
+            bytes,
+            accepted,
+            decoder->input_size,
+            decoder->input_capacity);
+    }
     *accepted_bytes = accepted;
+    atomic_store_explicit(
+        &decoder->last_accepted_bytes,
+        accepted,
+        memory_order_relaxed);
+    record_input_state(decoder);
 
     size_t decoded_frames = 0U;
     while (decoder->input_size > 0U) {
@@ -479,12 +854,33 @@ esp_err_t audio_decoder_process(
             break;
         }
         size_t first_frame_bytes = 0U;
+        audio_decoder_adts_reject_reason_t reject_reason =
+            AUDIO_DECODER_ADTS_REJECT_NONE;
         if (!adts_frame_length(
                 decoder->input_buffer,
                 decoder->input_size,
-                &first_frame_bytes)) {
+                &first_frame_bytes,
+                &reject_reason)) {
+            atomic_store_explicit(
+                &decoder->last_adts_reject_reason,
+                reject_reason,
+                memory_order_relaxed);
+            if (reject_reason != AUDIO_DECODER_ADTS_REJECT_NONE) {
+                atomic_fetch_add_explicit(
+                    &decoder->adts_rejected_count,
+                    1U,
+                    memory_order_relaxed);
+            }
             break;
         }
+        atomic_store_explicit(
+            &decoder->last_frame_length,
+            first_frame_bytes,
+            memory_order_relaxed);
+        atomic_store_explicit(
+            &decoder->last_frame_length_valid,
+            true,
+            memory_order_relaxed);
         if (first_frame_bytes > AUDIO_DECODER_MAX_PROCESS_INPUT_BYTES) {
             /*
              * A sync-looking payload can contain an arbitrary ADTS length.
@@ -506,8 +902,12 @@ esp_err_t audio_decoder_process(
          * Decode exactly one complete ADTS frame. The loop still handles a
          * bounded batch of frames, but never lets the codec interpret later
          * frames or a malformed backlog as part of the current frame.
-         */
+        */
         const size_t process_bytes = first_frame_bytes;
+        atomic_store_explicit(
+            &decoder->last_process_bytes,
+            process_bytes,
+            memory_order_relaxed);
         esp_audio_simple_dec_raw_t raw = {
             .buffer = decoder->input_buffer,
             .len = (uint32_t)process_bytes,
@@ -529,6 +929,29 @@ esp_err_t audio_decoder_process(
                 &frame);
         const int64_t decode_elapsed_us =
             esp_timer_get_time() - decode_started_us;
+        atomic_store_explicit(
+            &decoder->last_library_error,
+            decode_err,
+            memory_order_relaxed);
+        atomic_store_explicit(
+            &decoder->last_library_result_valid,
+            true,
+            memory_order_relaxed);
+        atomic_store_explicit(
+            &decoder->last_raw_consumed,
+            raw.consumed,
+            memory_order_relaxed);
+        atomic_store_explicit(
+            &decoder->last_decoded_size,
+            frame.decoded_size,
+            memory_order_relaxed);
+        atomic_store_explicit(
+            &decoder->last_needed_size,
+            frame.needed_size,
+            memory_order_relaxed);
+        record_largest(
+            &decoder->largest_process_time_us,
+            (uint64_t)decode_elapsed_us);
         if (decode_elapsed_us > AUDIO_DECODER_MAX_FRAME_DECODE_TIME_US) {
             ESP_LOGW(
                 TAG,
@@ -540,6 +963,10 @@ esp_err_t audio_decoder_process(
         }
         if (decode_err == ESP_AUDIO_ERR_BUFF_NOT_ENOUGH) {
             if (frame.needed_size == 0U) {
+                record_invalid_size(
+                    decoder,
+                    AUDIO_DECODER_INVALID_SIZE_REASON_NEEDED_SIZE_ZERO);
+                log_invalid_size(decoder, "needed_size_zero");
                 return ESP_ERR_INVALID_SIZE;
             }
             esp_err_t grow_err = grow_output_buffer(
@@ -551,19 +978,63 @@ esp_err_t audio_decoder_process(
             continue;
         }
         if (decode_err == ESP_AUDIO_ERR_DATA_LACK) {
+            const uint64_t now_us = (uint64_t)esp_timer_get_time();
+            atomic_fetch_add_explicit(
+                &decoder->data_lack_count,
+                1U,
+                memory_order_relaxed);
+            if (raw.consumed == 0U) {
+                const uint64_t previous_streak =
+                    atomic_fetch_add_explicit(
+                        &decoder->data_lack_streak,
+                        1U,
+                        memory_order_relaxed);
+                atomic_fetch_add_explicit(
+                    &decoder->no_progress_count,
+                    1U,
+                    memory_order_relaxed);
+                if (previous_streak == 0U) {
+                    atomic_store_explicit(
+                        &decoder->data_lack_first_at_us,
+                        now_us,
+                        memory_order_relaxed);
+                }
+            } else {
+                atomic_store_explicit(
+                    &decoder->data_lack_streak,
+                    0U,
+                    memory_order_relaxed);
+                atomic_store_explicit(
+                    &decoder->data_lack_first_at_us,
+                    0U,
+                    memory_order_relaxed);
+            }
             break;
         }
+        atomic_store_explicit(
+            &decoder->data_lack_streak,
+            0U,
+            memory_order_relaxed);
+        atomic_store_explicit(
+            &decoder->data_lack_first_at_us,
+            0U,
+            memory_order_relaxed);
         if (decode_err != ESP_AUDIO_ERR_OK) {
             ESP_LOGW(
                 TAG,
                 "AAC frame rejected: error=%s(%d) frame_bytes=%zu "
                 "buffered=%zu raw_consumed=%" PRIu32
+                " decoded=%" PRIu32 " needed=%" PRIu32
+                " elapsed_us=%" PRId64
                 " header=%02x%02x%02x%02x%02x%02x%02x",
                 decoder_error_name(decode_err),
                 (int)decode_err,
                 process_bytes,
                 decoder->input_size,
                 raw.consumed,
+                frame.decoded_size,
+                frame.needed_size,
+                decode_elapsed_us,
                 decoder->input_buffer[0],
                 decoder->input_buffer[1],
                 decoder->input_buffer[2],
@@ -585,6 +1056,7 @@ esp_err_t audio_decoder_process(
                     decoder->input_buffer + raw.consumed,
                     decoder->input_size);
             }
+            record_input_state(decoder);
         }
 
         if (frame.decoded_size > 0U) {
@@ -612,6 +1084,10 @@ esp_err_t audio_decoder_process(
             return ESP_ERR_TIMEOUT;
         }
         if (raw.consumed == 0U) {
+            atomic_fetch_add_explicit(
+                &decoder->no_progress_count,
+                1U,
+                memory_order_relaxed);
             break;
         }
     }
@@ -637,6 +1113,133 @@ esp_err_t audio_decoder_get_format(
     return ESP_OK;
 }
 
+esp_err_t audio_decoder_get_diagnostics(
+    audio_decoder_t *decoder,
+    audio_decoder_diagnostics_t *diagnostics)
+{
+    ESP_RETURN_ON_FALSE(
+        decoder != NULL && diagnostics != NULL,
+        ESP_ERR_INVALID_ARG,
+        TAG,
+        "invalid decoder diagnostics arguments");
+
+    memset(diagnostics, 0, sizeof(*diagnostics));
+    diagnostics->captured = true;
+    diagnostics->input_size = (size_t)atomic_load_explicit(
+        &decoder->input_size_observed,
+        memory_order_relaxed);
+    diagnostics->input_capacity = (size_t)atomic_load_explicit(
+        &decoder->input_capacity_observed,
+        memory_order_relaxed);
+    diagnostics->last_received_bytes = (size_t)atomic_load_explicit(
+        &decoder->last_received_bytes,
+        memory_order_relaxed);
+    diagnostics->last_accepted_bytes = (size_t)atomic_load_explicit(
+        &decoder->last_accepted_bytes,
+        memory_order_relaxed);
+    diagnostics->last_candidate_offset = (size_t)atomic_load_explicit(
+        &decoder->last_candidate_offset,
+        memory_order_relaxed);
+    diagnostics->last_frame_length = (size_t)atomic_load_explicit(
+        &decoder->last_frame_length,
+        memory_order_relaxed);
+    diagnostics->last_adts_header_valid = atomic_load_explicit(
+        &decoder->last_adts_header_valid,
+        memory_order_relaxed);
+    diagnostics->last_frame_length_valid = atomic_load_explicit(
+        &decoder->last_frame_length_valid,
+        memory_order_relaxed);
+    diagnostics->last_process_bytes = (size_t)atomic_load_explicit(
+        &decoder->last_process_bytes,
+        memory_order_relaxed);
+    const uint64_t packed_header = atomic_load_explicit(
+        &decoder->last_adts_header,
+        memory_order_relaxed);
+    for (size_t index = 0U; index < sizeof(diagnostics->last_adts_header);
+         ++index) {
+        diagnostics->last_adts_header[index] =
+            (uint8_t)(packed_header >> (index * 8U));
+    }
+    diagnostics->last_raw_consumed = (uint32_t)atomic_load_explicit(
+        &decoder->last_raw_consumed,
+        memory_order_relaxed);
+    diagnostics->last_decoded_size = (uint32_t)atomic_load_explicit(
+        &decoder->last_decoded_size,
+        memory_order_relaxed);
+    diagnostics->last_needed_size = (uint32_t)atomic_load_explicit(
+        &decoder->last_needed_size,
+        memory_order_relaxed);
+    diagnostics->last_library_error = atomic_load_explicit(
+        &decoder->last_library_error,
+        memory_order_relaxed);
+    diagnostics->last_library_result_valid = atomic_load_explicit(
+        &decoder->last_library_result_valid,
+        memory_order_relaxed);
+    diagnostics->last_adts_rejection_reason =
+        (audio_decoder_adts_reject_reason_t)atomic_load_explicit(
+            &decoder->last_adts_reject_reason,
+            memory_order_relaxed);
+    diagnostics->last_invalid_size_reason =
+        (audio_decoder_invalid_size_reason_t)atomic_load_explicit(
+            &decoder->last_invalid_size_reason,
+            memory_order_relaxed);
+    diagnostics->process_calls = atomic_load_explicit(
+        &decoder->process_calls,
+        memory_order_relaxed);
+    diagnostics->adts_candidate_count = atomic_load_explicit(
+        &decoder->adts_candidate_count,
+        memory_order_relaxed);
+    diagnostics->adts_rejected_count = atomic_load_explicit(
+        &decoder->adts_rejected_count,
+        memory_order_relaxed);
+    diagnostics->data_lack_count = atomic_load_explicit(
+        &decoder->data_lack_count,
+        memory_order_relaxed);
+    diagnostics->data_lack_streak = atomic_load_explicit(
+        &decoder->data_lack_streak,
+        memory_order_relaxed);
+    diagnostics->no_progress_count = atomic_load_explicit(
+        &decoder->no_progress_count,
+        memory_order_relaxed);
+    diagnostics->invalid_size_resync_failure_count = atomic_load_explicit(
+        &decoder->invalid_size_resync_failure_count,
+        memory_order_relaxed);
+    diagnostics->invalid_size_resync_no_reduction_count =
+        atomic_load_explicit(
+            &decoder->invalid_size_resync_no_reduction_count,
+            memory_order_relaxed);
+    diagnostics->invalid_size_input_overflow_count = atomic_load_explicit(
+        &decoder->invalid_size_input_overflow_count,
+        memory_order_relaxed);
+    diagnostics->invalid_size_growth_count = atomic_load_explicit(
+        &decoder->invalid_size_growth_count,
+        memory_order_relaxed);
+    diagnostics->invalid_size_capacity_count = atomic_load_explicit(
+        &decoder->invalid_size_capacity_count,
+        memory_order_relaxed);
+    diagnostics->invalid_size_needed_size_zero_count =
+        atomic_load_explicit(
+            &decoder->invalid_size_needed_size_zero_count,
+            memory_order_relaxed);
+    diagnostics->max_input_size = atomic_load_explicit(
+        &decoder->largest_input_size,
+        memory_order_relaxed);
+    diagnostics->largest_process_time_us = atomic_load_explicit(
+        &decoder->largest_process_time_us,
+        memory_order_relaxed);
+    diagnostics->data_lack_first_at_us = atomic_load_explicit(
+        &decoder->data_lack_first_at_us,
+        memory_order_relaxed);
+    if (diagnostics->data_lack_first_at_us > 0U) {
+        const uint64_t now_us = (uint64_t)esp_timer_get_time();
+        diagnostics->data_lack_streak_duration_us =
+            now_us > diagnostics->data_lack_first_at_us
+                ? now_us - diagnostics->data_lack_first_at_us
+                : 0U;
+    }
+    return ESP_OK;
+}
+
 esp_err_t audio_decoder_flush(audio_decoder_t *decoder)
 {
     ESP_RETURN_ON_FALSE(
@@ -645,6 +1248,7 @@ esp_err_t audio_decoder_flush(audio_decoder_t *decoder)
         TAG,
         "decoder is not initialized");
     decoder->input_size = 0U;
+    record_input_state(decoder);
     return ESP_OK;
 }
 
