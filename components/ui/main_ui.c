@@ -2464,7 +2464,8 @@ static void diagnostic_task(void *context)
         if (s_diagnostic_provider(
                 &state,
                 s_diagnostic_provider_context) == ESP_OK) {
-            if (s_discovery_provider != NULL) {
+            if (s_discovery_provider != NULL &&
+                s_screen == UI_SCREEN_DISCOVERY) {
                 state.discovery.window_offset =
                     s_discovery_window_offset;
                 (void)s_discovery_provider(

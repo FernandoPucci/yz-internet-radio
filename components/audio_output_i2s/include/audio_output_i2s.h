@@ -18,7 +18,12 @@
 #define AUDIO_OUTPUT_I2S_DEFAULT_FADE_SAMPLES 240U
 #define AUDIO_OUTPUT_I2S_DEFAULT_WRITE_TIMEOUT_MS 100U
 #define AUDIO_OUTPUT_I2S_DEFAULT_TASK_STACK_SIZE 4096U
-#define AUDIO_OUTPUT_I2S_DEFAULT_TASK_PRIORITY 6U
+/*
+ * The external PCM task must be able to drain the stream promptly when the
+ * AAC decoder is running a costly frame. A missed I2S block is audible even
+ * when the decoder eventually catches up.
+ */
+#define AUDIO_OUTPUT_I2S_DEFAULT_TASK_PRIORITY 8U
 #define AUDIO_OUTPUT_I2S_PCM_FRAME_BYTES 8U
 
 typedef enum {
