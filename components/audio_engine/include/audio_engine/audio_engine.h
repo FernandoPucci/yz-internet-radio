@@ -72,6 +72,12 @@ typedef void (*audio_engine_metadata_sink_t)(
     size_t bytes,
     void *context);
 
+typedef void (*audio_engine_bitrate_sink_t)(
+    uint32_t bitrate_bps,
+    uint64_t request_id,
+    uint32_t session_generation,
+    void *context);
+
 void audio_engine_config_default(audio_engine_config_t *config);
 
 esp_err_t audio_engine_create(
@@ -80,7 +86,9 @@ esp_err_t audio_engine_create(
     audio_engine_event_sink_t event_sink,
     void *event_context,
     audio_engine_metadata_sink_t metadata_sink,
-    void *metadata_context);
+    void *metadata_context,
+    audio_engine_bitrate_sink_t bitrate_sink,
+    void *bitrate_context);
 esp_err_t audio_engine_initialize(audio_engine_t *engine);
 esp_err_t audio_engine_start(audio_engine_t *engine);
 esp_err_t audio_engine_play(

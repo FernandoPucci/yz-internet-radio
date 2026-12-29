@@ -417,6 +417,23 @@ static void audio_engine_metadata_sink(
         bytes);
 }
 
+static void audio_engine_bitrate_sink(
+    uint32_t bitrate_bps,
+    uint64_t request_id,
+    uint32_t session_generation,
+    void *context)
+{
+    firmware_context_t *firmware = (firmware_context_t *)context;
+    if (firmware == NULL || firmware->application == NULL) {
+        return;
+    }
+    (void)application_controller_update_audio_bitrate(
+        firmware->application,
+        bitrate_bps,
+        request_id,
+        session_generation);
+}
+
 static void audio_engine_event_sink(
     audio_engine_state_t state,
     esp_err_t error,
@@ -2045,6 +2062,8 @@ static esp_err_t start_application_stack(firmware_context_t *firmware)
             audio_engine_event_sink,
             firmware,
             audio_engine_metadata_sink,
+            firmware,
+            audio_engine_bitrate_sink,
             firmware),
         TAG,
         "audio engine creation failed");

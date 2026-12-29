@@ -200,6 +200,38 @@ def test_source_contracts():
     assert "caller exclusively owns the raw pointer" in HEADER
 
 
+def test_source_contracts_publish_read_and_body_timing_metrics():
+    for field in (
+        "read_calls",
+        "read_bytes",
+        "read_zero_count",
+        "read_eagain_count",
+        "last_read_duration_us",
+        "max_read_duration_us",
+        "last_body_process_duration_us",
+        "max_body_process_duration_us",
+        "last_body_activity_at_us",
+        "max_body_activity_gap_us",
+    ):
+        assert field in HEADER
+        assert field in SOURCE
+
+    read_call = SOURCE.index("const int read = esp_http_client_read(")
+    read_lock = SOURCE.index(
+        "xSemaphoreTake(\n                    transport->state_mutex",
+        read_call,
+    )
+    assert read_call < read_lock
+
+    body_call = SOURCE.index("err = process_body(", read_call)
+    body_lock = SOURCE.index(
+        "xSemaphoreTake(\n                        transport->state_mutex",
+        body_call,
+    )
+    assert body_call < body_lock
+    assert "read == -ESP_ERR_HTTP_EAGAIN" in SOURCE
+
+
 if __name__ == "__main__":
     tests = [
         test_callbacks_are_serialized_and_snapshot_is_reentrant,
@@ -208,6 +240,7 @@ if __name__ == "__main__":
         test_completion_waits_for_final_snapshot_commit,
         test_destroy_waits_for_blocked_stream_callback_and_completion,
         test_source_contracts,
+        test_source_contracts_publish_read_and_body_timing_metrics,
     ]
     for test in tests:
         test()

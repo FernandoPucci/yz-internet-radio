@@ -1996,6 +1996,33 @@ esp_err_t application_controller_publish_audio_metadata(
                : ESP_ERR_TIMEOUT;
 }
 
+esp_err_t application_controller_update_audio_bitrate(
+    application_controller_t *controller,
+    uint32_t bitrate_bps,
+    uint64_t request_id,
+    uint32_t session_generation)
+{
+    ESP_RETURN_ON_FALSE(
+        controller != NULL && controller->state_mutex != NULL,
+        ESP_ERR_INVALID_ARG,
+        TAG,
+        "invalid audio bitrate arguments");
+
+    if (xSemaphoreTake(controller->state_mutex, pdMS_TO_TICKS(100)) !=
+        pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    const bool active_session =
+        controller->state.playback_session_valid &&
+        controller->state.active_playback_request_id == request_id &&
+        controller->state.active_session_generation == session_generation;
+    if (active_session) {
+        controller->state.audio_bitrate_bps = bitrate_bps;
+    }
+    xSemaphoreGive(controller->state_mutex);
+    return active_session ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
 esp_err_t application_controller_publish_environmental(
     application_controller_t *controller,
     const application_environmental_state_t *environmental)

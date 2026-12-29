@@ -159,6 +159,28 @@ int main(void)
                &event) == ESP_OK);
     assert(wait_for_state(controller, active_playing, &state));
 
+    assert(application_controller_update_audio_bitrate(
+               controller,
+               128000U,
+               1U,
+               7U) == ESP_OK);
+    assert(application_controller_get_state(controller, &state) == ESP_OK);
+    assert(state.audio_bitrate_bps == 128000U);
+    assert(application_controller_update_audio_bitrate(
+               controller,
+               256000U,
+               1U,
+               6U) == ESP_ERR_INVALID_STATE);
+    assert(application_controller_get_state(controller, &state) == ESP_OK);
+    assert(state.audio_bitrate_bps == 128000U);
+    assert(application_controller_update_audio_bitrate(
+               controller,
+               192000U,
+               1U,
+               7U) == ESP_OK);
+    assert(application_controller_get_state(controller, &state) == ESP_OK);
+    assert(state.audio_bitrate_bps == 192000U);
+
     assert(application_controller_request_play(
                controller,
                INVALID_STATION_ID,

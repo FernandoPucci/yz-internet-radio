@@ -2300,15 +2300,74 @@ static void transport_task(void *context)
             &idle_tracker,
             esp_timer_get_time());
         while (atomic_load_explicit(&transport->running, memory_order_acquire)) {
+            const uint64_t read_started_us =
+                (uint64_t)esp_timer_get_time();
             const int read = esp_http_client_read(
                 transport->client,
                 (char *)transport->read_buffer,
                 (int)transport->config.read_buffer_bytes);
+            const uint64_t read_elapsed_us =
+                (uint64_t)esp_timer_get_time() - read_started_us;
+            if (xSemaphoreTake(
+                    transport->state_mutex,
+                    pdMS_TO_TICKS(100)) == pdTRUE) {
+                ++transport->snapshot.read_calls;
+                transport->snapshot.last_read_duration_us =
+                    read_elapsed_us;
+                if (read_elapsed_us >
+                    transport->snapshot.max_read_duration_us) {
+                    transport->snapshot.max_read_duration_us =
+                        read_elapsed_us;
+                }
+                if (read > 0) {
+                    transport->snapshot.read_bytes += (uint64_t)read;
+                } else if (read == 0) {
+                    ++transport->snapshot.read_zero_count;
+                } else if (read == -ESP_ERR_HTTP_EAGAIN) {
+                    ++transport->snapshot.read_eagain_count;
+                }
+                xSemaphoreGive(transport->state_mutex);
+            }
             if (read > 0) {
+                const uint64_t body_started_us =
+                    (uint64_t)esp_timer_get_time();
                 err = process_body(
                     transport,
                     transport->read_buffer,
                     (size_t)read);
+                const uint64_t body_elapsed_us =
+                    (uint64_t)esp_timer_get_time() - body_started_us;
+                if (xSemaphoreTake(
+                        transport->state_mutex,
+                        pdMS_TO_TICKS(100)) == pdTRUE) {
+                    transport->snapshot.last_body_process_duration_us =
+                        body_elapsed_us;
+                    if (body_elapsed_us >
+                        transport->snapshot.max_body_process_duration_us) {
+                        transport->snapshot.max_body_process_duration_us =
+                            body_elapsed_us;
+                    }
+                    if (err == ESP_OK) {
+                        const uint64_t activity_at_us =
+                            (uint64_t)esp_timer_get_time();
+                        if (transport->snapshot.last_body_activity_at_us >
+                                0U &&
+                            activity_at_us >
+                                transport->snapshot.last_body_activity_at_us) {
+                            const uint64_t gap_us =
+                                activity_at_us -
+                                transport->snapshot.last_body_activity_at_us;
+                            if (gap_us >
+                                transport->snapshot.max_body_activity_gap_us) {
+                                transport->snapshot.max_body_activity_gap_us =
+                                    gap_us;
+                            }
+                        }
+                        transport->snapshot.last_body_activity_at_us =
+                            activity_at_us;
+                    }
+                    xSemaphoreGive(transport->state_mutex);
+                }
                 if (err != ESP_OK) {
                     error_observed_while_running =
                         error_wins_cancellation(transport);
@@ -2521,6 +2580,16 @@ static esp_err_t reset_transport_state(stream_transport_t *transport)
     transport->snapshot.bytes_received = 0U;
     transport->snapshot.metadata_blocks = 0U;
     transport->snapshot.read_errors = 0U;
+    transport->snapshot.read_calls = 0U;
+    transport->snapshot.read_bytes = 0U;
+    transport->snapshot.read_zero_count = 0U;
+    transport->snapshot.read_eagain_count = 0U;
+    transport->snapshot.last_read_duration_us = 0U;
+    transport->snapshot.max_read_duration_us = 0U;
+    transport->snapshot.last_body_process_duration_us = 0U;
+    transport->snapshot.max_body_process_duration_us = 0U;
+    transport->snapshot.last_body_activity_at_us = 0U;
+    transport->snapshot.max_body_activity_gap_us = 0U;
     transport->snapshot.last_error = ESP_OK;
     transport->snapshot.final_url[0] = '\0';
     transport->snapshot.content_type[0] = '\0';

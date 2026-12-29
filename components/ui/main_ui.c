@@ -18,7 +18,7 @@
 static const char *TAG = "main_ui";
 #define MAIN_UI_DIAGNOSTIC_TASK_STACK_SIZE 6144U
 #define MAIN_UI_DIAGNOSTIC_UPDATE_PERIOD_MS 100U
-#define MAIN_UI_BITRATE_UPDATE_PERIOD_MS 1000U
+#define MAIN_UI_BITRATE_UPDATE_PERIOD_MS 500U
 #define MAIN_UI_CLOCK_COLON_BLINK_PERIOD_MS 500U
 #define MAIN_UI_SCREEN_FADE_DURATION_MS 600U
 
@@ -1777,18 +1777,27 @@ static void update_audio_screen(
         if (!s_audio_bitrate_initialized ||
             refresh_bitrate ||
             bitrate_available != s_audio_bitrate_available) {
+            char next_bitrate[sizeof(s_audio_bitrate)];
             if (bitrate_available) {
                 snprintf(
-                    s_audio_bitrate,
-                    sizeof(s_audio_bitrate),
+                    next_bitrate,
+                    sizeof(next_bitrate),
                     "%lu.%02lu kbps",
                     (unsigned long)(audio->audio_bitrate_bps / 1000U),
                     (unsigned long)((audio->audio_bitrate_bps % 1000U) / 10U));
             } else {
                 snprintf(
+                    next_bitrate,
+                    sizeof(next_bitrate),
+                    "indisponivel");
+            }
+            if (!s_audio_bitrate_initialized ||
+                strcmp(s_audio_bitrate, next_bitrate) != 0) {
+                snprintf(
                     s_audio_bitrate,
                     sizeof(s_audio_bitrate),
-                    "indisponivel");
+                    "%s",
+                    next_bitrate);
             }
             s_audio_bitrate_initialized = true;
             s_audio_bitrate_available = bitrate_available;

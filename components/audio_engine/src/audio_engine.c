@@ -33,6 +33,7 @@ static const char *TAG = "audio_engine";
 #define AUDIO_ENGINE_CONNECTION_WAIT_EXTRA_MS 25000U
 #define AUDIO_ENGINE_COMMAND_QUEUE_LENGTH 8U
 #define AUDIO_ENGINE_DECODER_SLOW_REFERENCE_US 250000U
+#define AUDIO_ENGINE_DIAGNOSTICS_INTERVAL_US 5000000ULL
 
 typedef enum {
     AUDIO_ENGINE_COMMAND_START = 0,
@@ -61,6 +62,8 @@ struct audio_engine {
     void *event_context;
     audio_engine_metadata_sink_t metadata_sink;
     void *metadata_context;
+    audio_engine_bitrate_sink_t bitrate_sink;
+    void *bitrate_context;
 
     SemaphoreHandle_t state_mutex;
     SemaphoreHandle_t lifecycle_mutex;
@@ -90,6 +93,7 @@ struct audio_engine {
     volatile bool start_requested;
     bool session_failure_requested;
     esp_err_t session_failure_error;
+    uint64_t diagnostics_session_started_at_us;
     uint32_t requested_generation;
     uint32_t active_generation;
     uint64_t active_request_id;
@@ -157,16 +161,13 @@ static void publish_event(
     }
 }
 
-static bool decoder_formats_equal(
+static bool decoder_formats_structurally_equal(
     const audio_decoder_format_t *left,
     const audio_decoder_format_t *right)
 {
-    return left->codec == right->codec &&
-           left->sample_rate_hz == right->sample_rate_hz &&
+    return left->sample_rate_hz == right->sample_rate_hz &&
            left->channels == right->channels &&
-           left->bits_per_sample == right->bits_per_sample &&
-           left->sample_format == right->sample_format &&
-           left->bitrate_bps == right->bitrate_bps;
+           left->bits_per_sample == right->bits_per_sample;
 }
 
 static void set_state(
@@ -608,9 +609,14 @@ static esp_err_t decoder_pcm_sink(
     const audio_decoder_format_t *format,
     void *context)
 {
-    audio_engine_t *engine = (audio_engine_t *)context;
+    audio_engine_session_context_t *session_context =
+        (audio_engine_session_context_t *)context;
+    audio_engine_t *engine =
+        session_context != NULL ? session_context->engine : NULL;
     if (engine == NULL || pcm == NULL || format == NULL ||
         engine->output == NULL ||
+        session_context->generation != engine->active_generation ||
+        session_context->request_id != engine->active_request_id ||
         format->sample_format != AUDIO_DECODER_SAMPLE_FORMAT_S16_LE ||
         format->channels != 2U ||
         bytes % (2U * sizeof(int16_t)) != 0U) {
@@ -683,22 +689,30 @@ static esp_err_t decoder_pcm_sink(
         return write_err;
     }
 
-    bool format_changed = false;
+    bool structural_format_changed = false;
+    bool bitrate_changed = false;
+    uint32_t bitrate_bps = 0U;
     audio_engine_snapshot_t format_event_snapshot = {0};
     if (xSemaphoreTake(engine->state_mutex, pdMS_TO_TICKS(100)) ==
         pdTRUE) {
-        format_changed =
+        structural_format_changed =
             !engine->snapshot.format_valid ||
-            !decoder_formats_equal(&engine->snapshot.format, format);
+            !decoder_formats_structurally_equal(
+                &engine->snapshot.format,
+                format);
+        bitrate_changed =
+            !engine->snapshot.format_valid ||
+            engine->snapshot.format.bitrate_bps != format->bitrate_bps;
         engine->snapshot.format = *format;
         engine->snapshot.format_valid = true;
         engine->snapshot.decoded_pcm_bytes += bytes;
-        if (format_changed) {
+        bitrate_bps = format->bitrate_bps;
+        if (structural_format_changed) {
             format_event_snapshot = engine->snapshot;
         }
         xSemaphoreGive(engine->state_mutex);
     }
-    if (format_changed) {
+    if (structural_format_changed) {
         ESP_LOGI(
             TAG,
             "decoded PCM format sample_rate=%" PRIu32
@@ -717,8 +731,16 @@ static esp_err_t decoder_pcm_sink(
             format_event_snapshot.state,
             ESP_OK,
             &format_event_snapshot,
-            engine->active_request_id,
-            engine->active_generation);
+            session_context->request_id,
+            session_context->generation);
+    }
+    if (bitrate_changed && !structural_format_changed &&
+        engine->bitrate_sink != NULL) {
+        engine->bitrate_sink(
+            bitrate_bps,
+            session_context->request_id,
+            session_context->generation,
+            engine->bitrate_context);
     }
 
     audio_output_i2s_snapshot_t output_snapshot;
@@ -942,7 +964,7 @@ static void session_task(void *context)
                 engine->decode_pending,
                 engine->decode_pending_size,
                 decoder_pcm_sink,
-                engine,
+                &engine->session_context,
                 &accepted);
             const uint64_t decoder_elapsed_us =
                 (uint64_t)(esp_timer_get_time() - decoder_started_us);
@@ -1155,6 +1177,7 @@ static esp_err_t session_cleanup(
         free_session_buffers(engine);
         engine->active_generation = 0U;
         engine->active_request_id = 0U;
+        engine->diagnostics_session_started_at_us = 0U;
     }
     if (xSemaphoreTake(engine->state_mutex, pdMS_TO_TICKS(100)) ==
         pdTRUE) {
@@ -1208,6 +1231,8 @@ static esp_err_t session_start(
 
     engine->active_generation = generation;
     engine->active_request_id = request_id;
+    engine->diagnostics_session_started_at_us =
+        (uint64_t)esp_timer_get_time();
     engine->decode_pending_size = 0U;
     engine->session_failure_requested = false;
     engine->session_failure_error = ESP_OK;
@@ -1260,10 +1285,290 @@ static esp_err_t session_start(
     return ESP_OK;
 }
 
+static const char *audio_engine_state_name(audio_engine_state_t state)
+{
+    switch (state) {
+    case AUDIO_ENGINE_STATE_CONNECTING:
+        return "connecting";
+    case AUDIO_ENGINE_STATE_BUFFERING:
+        return "buffering";
+    case AUDIO_ENGINE_STATE_PLAYING:
+        return "playing";
+    case AUDIO_ENGINE_STATE_STOPPING:
+        return "stopping";
+    case AUDIO_ENGINE_STATE_ERROR:
+        return "error";
+    case AUDIO_ENGINE_STATE_IDLE:
+    default:
+        return "idle";
+    }
+}
+
+static const char *stream_transport_state_name(
+    stream_transport_state_t state)
+{
+    switch (state) {
+    case STREAM_TRANSPORT_STATE_CONNECTING:
+        return "connecting";
+    case STREAM_TRANSPORT_STATE_STREAMING:
+        return "streaming";
+    case STREAM_TRANSPORT_STATE_STOPPING:
+        return "stopping";
+    case STREAM_TRANSPORT_STATE_ERROR:
+        return "error";
+    case STREAM_TRANSPORT_STATE_IDLE:
+    default:
+        return "idle";
+    }
+}
+
+static const char *audio_output_state_name(
+    audio_output_i2s_state_t state)
+{
+    switch (state) {
+    case AUDIO_OUTPUT_I2S_STATE_INITIALIZING:
+        return "initializing";
+    case AUDIO_OUTPUT_I2S_STATE_READY:
+        return "ready";
+    case AUDIO_OUTPUT_I2S_STATE_RUNNING:
+        return "running";
+    case AUDIO_OUTPUT_I2S_STATE_STOPPED:
+        return "stopped";
+    case AUDIO_OUTPUT_I2S_STATE_ERROR:
+        return "error";
+    case AUDIO_OUTPUT_I2S_STATE_UNINITIALIZED:
+    default:
+        return "uninitialized";
+    }
+}
+
+static void log_diagnostics_snapshot(
+    const audio_engine_snapshot_t *snapshot,
+    uint64_t now_us,
+    uint64_t session_started_at_us,
+    const char *reason)
+{
+    const uint64_t elapsed_ms =
+        session_started_at_us > 0U && now_us >= session_started_at_us
+            ? (now_us - session_started_at_us) / 1000U
+            : 0U;
+    const audio_decoder_diagnostics_t *decoder =
+        &snapshot->decoder_diagnostics;
+    const audio_output_i2s_snapshot_t *output = &snapshot->output;
+    const stream_transport_snapshot_t *transport = &snapshot->transport;
+    const uint64_t body_idle_us =
+        transport->last_body_activity_at_us > 0U &&
+                now_us > transport->last_body_activity_at_us
+            ? now_us - transport->last_body_activity_at_us
+            : 0U;
+
+    ESP_LOGI(
+        TAG,
+        "AUDIO_DIAG session=%" PRIu32 " request=%" PRIu64
+        " elapsed_ms=%" PRIu64 " reason=%s state=%s "
+        "format_rate=%" PRIu32 " format_channels=%u format_bits=%u "
+        "format_bitrate=%" PRIu32 " encoded_rx=%" PRIu64
+        " encoded_to_decoder=%" PRIu64 " encoded_accepted=%" PRIu64
+        " pending=%zu pending_high=%zu decode_calls=%" PRIu64
+        " decode_time_us=%" PRIu64 " decode_max_us=%" PRIu64
+        " decode_slow=%" PRIu64 " transport_state=%s "
+        "transport_bytes=%" PRIu64 " read_calls=%" PRIu64
+        " read_bytes=%" PRIu64 " read_zero=%" PRIu64
+        " read_eagain=%" PRIu64 " read_last_us=%" PRIu64
+        " read_max_us=%" PRIu64 " body_last_us=%" PRIu64
+        " body_max_us=%" PRIu64 " body_gap_max_us=%" PRIu64
+        " body_idle_us=%" PRIu64,
+        snapshot->session_generation,
+        snapshot->request_id,
+        elapsed_ms,
+        reason,
+        audio_engine_state_name(snapshot->state),
+        snapshot->format_valid ? snapshot->format.sample_rate_hz : 0U,
+        snapshot->format_valid ? (unsigned)snapshot->format.channels : 0U,
+        snapshot->format_valid
+            ? (unsigned)snapshot->format.bits_per_sample
+            : 0U,
+        snapshot->format_valid ? snapshot->format.bitrate_bps : 0U,
+        snapshot->encoded_bytes_received,
+        snapshot->encoded_bytes_to_decoder,
+        snapshot->encoded_bytes_accepted,
+        snapshot->decode_pending_bytes,
+        snapshot->decode_pending_high_water_bytes,
+        snapshot->decoder_process_calls,
+        snapshot->decoder_process_time_us,
+        snapshot->decoder_max_process_time_us,
+        snapshot->decoder_slow_calls,
+        stream_transport_state_name(transport->state),
+        transport->bytes_received,
+        transport->read_calls,
+        transport->read_bytes,
+        transport->read_zero_count,
+        transport->read_eagain_count,
+        transport->last_read_duration_us,
+        transport->max_read_duration_us,
+        transport->last_body_process_duration_us,
+        transport->max_body_process_duration_us,
+        transport->max_body_activity_gap_us,
+        body_idle_us);
+
+    ESP_LOGI(
+        TAG,
+        "DECODER_DIAG session=%" PRIu32 " request=%" PRIu64
+        " elapsed_ms=%" PRIu64 " reason=%s input=%zu/%zu"
+        " input_max=%" PRIu64 " received=%zu accepted=%zu"
+        " process_bytes=%zu raw_consumed=%" PRIu32
+        " decoded=%" PRIu32 " needed=%" PRIu32
+        " data_lack=%" PRIu64 " lack_streak=%" PRIu64
+        " lack_duration_us=%" PRIu64 " no_progress=%" PRIu64
+        " adts_candidates=%" PRIu64 " adts_rejected=%" PRIu64
+        " invalid_resync=%" PRIu64 " invalid_no_reduction=%" PRIu64
+        " invalid_overflow=%" PRIu64 " invalid_growth=%" PRIu64
+        " invalid_capacity=%" PRIu64 " invalid_needed_zero=%" PRIu64
+        " library_max_us=%" PRIu64 " library_error=%" PRId32,
+        snapshot->session_generation,
+        snapshot->request_id,
+        elapsed_ms,
+        reason,
+        decoder->input_size,
+        decoder->input_capacity,
+        decoder->max_input_size,
+        decoder->last_received_bytes,
+        decoder->last_accepted_bytes,
+        decoder->last_process_bytes,
+        decoder->last_raw_consumed,
+        decoder->last_decoded_size,
+        decoder->last_needed_size,
+        decoder->data_lack_count,
+        decoder->data_lack_streak,
+        decoder->data_lack_streak_duration_us,
+        decoder->no_progress_count,
+        decoder->adts_candidate_count,
+        decoder->adts_rejected_count,
+        decoder->invalid_size_resync_failure_count,
+        decoder->invalid_size_resync_no_reduction_count,
+        decoder->invalid_size_input_overflow_count,
+        decoder->invalid_size_growth_count,
+        decoder->invalid_size_capacity_count,
+        decoder->invalid_size_needed_size_zero_count,
+        decoder->largest_process_time_us,
+        decoder->last_library_error);
+
+    ESP_LOGI(
+        TAG,
+        "PCM_DIAG session=%" PRIu32 " request=%" PRIu64
+        " elapsed_ms=%" PRIu64 " reason=%s rate=%" PRIu32
+        " state=%s dma_desc=%" PRIu32 " dma_frames=%" PRIu32
+        " underflows=%" PRIu64 " empty_reads=%" PRIu64
+        " silence=%" PRIu64 " partial=%" PRIu64
+        " used=%zu/%zu min=%zu max=%zu avg=%zu"
+        " produced=%" PRIu64 " written=%" PRIu64
+        " max_gap_us=%" PRIu64 " max_write_interval_us=%" PRIu64
+        " write_failures=%" PRIu64 " write_timeouts=%" PRIu64,
+        snapshot->session_generation,
+        snapshot->request_id,
+        elapsed_ms,
+        reason,
+        output->sample_rate_hz,
+        audio_output_state_name(output->state),
+        output->dma_desc_num,
+        output->dma_frame_num,
+        output->pcm_underflows,
+        output->pcm_empty_reads,
+        output->pcm_silence_blocks,
+        output->pcm_partial_blocks,
+        output->pcm_buffer_used_bytes,
+        output->pcm_buffer_bytes,
+        output->pcm_buffer_min_used_bytes,
+        output->pcm_buffer_max_used_bytes,
+        output->pcm_buffer_average_used_bytes,
+        output->pcm_bytes_produced,
+        output->pcm_bytes_written,
+        output->pcm_max_gap_us,
+        output->pcm_max_write_interval_us,
+        output->write_failures,
+        output->write_timeouts);
+
+    ESP_LOGI(
+        TAG,
+        "I2S_DIAG session=%" PRIu32 " request=%" PRIu64
+        " elapsed_ms=%" PRIu64 " reason=%s component_rate=%" PRIu32
+        " driver_valid=%s enabled=%s driver_rate=%" PRIu32
+        " bclk=%" PRIu32 " mclk=%" PRIu32 " sclk=%" PRIu32
+        " mclk_multiple=%" PRIu32 " bclk_div=%" PRIu32
+        " slot_bits=%" PRIu32 " slot_mode=%" PRIu32
+        " runtime_ms=%" PRIu32,
+        snapshot->session_generation,
+        snapshot->request_id,
+        elapsed_ms,
+        reason,
+        output->sample_rate_hz,
+        output->driver_clock_valid ? "true" : "false",
+        output->driver_is_enabled ? "true" : "false",
+        output->driver_sample_rate_hz,
+        output->driver_bclk_hz,
+        output->driver_mclk_hz,
+        output->driver_sclk_hz,
+        output->driver_mclk_multiple,
+        output->driver_bclk_div,
+        output->driver_slot_bit_width,
+        output->driver_slot_mode,
+        output->runtime_ms);
+}
+
+static bool capture_diagnostics_snapshot(
+    audio_engine_t *engine,
+    const char *reason)
+{
+    audio_engine_snapshot_t snapshot;
+    if (audio_engine_get_snapshot(engine, &snapshot) != ESP_OK ||
+        !snapshot.session_active ||
+        snapshot.session_generation == 0U ||
+        snapshot.session_generation != engine->active_generation) {
+        return false;
+    }
+
+    log_diagnostics_snapshot(
+        &snapshot,
+        (uint64_t)esp_timer_get_time(),
+        engine->diagnostics_session_started_at_us,
+        reason);
+    return true;
+}
+
+static void maybe_publish_periodic_diagnostics(
+    audio_engine_t *engine,
+    uint64_t *next_diagnostics_at_us)
+{
+    audio_engine_snapshot_t snapshot;
+    if (audio_engine_get_snapshot(engine, &snapshot) != ESP_OK) {
+        return;
+    }
+    if (!snapshot.session_active ||
+        snapshot.session_generation == 0U ||
+        snapshot.session_generation != engine->active_generation) {
+        *next_diagnostics_at_us = 0U;
+        return;
+    }
+
+    const uint64_t now_us = (uint64_t)esp_timer_get_time();
+    if (*next_diagnostics_at_us != 0U &&
+        now_us < *next_diagnostics_at_us) {
+        return;
+    }
+    log_diagnostics_snapshot(
+        &snapshot,
+        now_us,
+        engine->diagnostics_session_started_at_us,
+        "periodic");
+    *next_diagnostics_at_us =
+        now_us + AUDIO_ENGINE_DIAGNOSTICS_INTERVAL_US;
+}
+
 static void control_task(void *context)
 {
     audio_engine_t *engine = (audio_engine_t *)context;
     audio_engine_command_t command;
+    uint64_t next_diagnostics_at_us = 0U;
 
     while (engine->control_running) {
         if (xQueueReceive(
@@ -1277,6 +1582,9 @@ static void control_task(void *context)
              */
             if (!engine->session_failure_requested ||
                 engine->active_generation == 0U) {
+                maybe_publish_periodic_diagnostics(
+                    engine,
+                    &next_diagnostics_at_us);
                 continue;
             }
             command = (audio_engine_command_t) {
@@ -1288,8 +1596,13 @@ static void control_task(void *context)
         }
 
         if (command.type == AUDIO_ENGINE_COMMAND_SHUTDOWN) {
+            bool shutdown_diagnostics_published = false;
             for (;;) {
                 engine->session_accepting = false;
+                if (!shutdown_diagnostics_published) {
+                    shutdown_diagnostics_published =
+                        capture_diagnostics_snapshot(engine, "shutdown");
+                }
                 xSemaphoreTake(engine->lifecycle_mutex, portMAX_DELAY);
                 const esp_err_t cleanup_err =
                     session_cleanup(engine, ESP_OK);
@@ -1323,6 +1636,10 @@ static void control_task(void *context)
 
         if (command.type == AUDIO_ENGINE_COMMAND_START) {
             engine->start_requested = false;
+            if (session_resources_present(engine)) {
+                engine->session_accepting = false;
+                (void)capture_diagnostics_snapshot(engine, "stop");
+            }
             xSemaphoreTake(engine->lifecycle_mutex, portMAX_DELAY);
             if (session_resources_present(engine)) {
                 const uint32_t old_generation = engine->active_generation;
@@ -1378,6 +1695,7 @@ static void control_task(void *context)
 
         if (command.type == AUDIO_ENGINE_COMMAND_STOP) {
             const uint32_t old_generation = engine->active_generation;
+            (void)capture_diagnostics_snapshot(engine, "stop");
             xSemaphoreTake(engine->lifecycle_mutex, portMAX_DELAY);
             engine->session_accepting = false;
             set_state(
@@ -1424,6 +1742,7 @@ static void control_task(void *context)
                 ESP_OK,
                 request_id,
                 generation);
+            (void)capture_diagnostics_snapshot(engine, "error");
             xSemaphoreTake(engine->lifecycle_mutex, portMAX_DELAY);
             const esp_err_t cleanup_err = session_cleanup(engine, ESP_OK);
             xSemaphoreGive(engine->lifecycle_mutex);
@@ -1481,7 +1800,9 @@ esp_err_t audio_engine_create(
     audio_engine_event_sink_t event_sink,
     void *event_context,
     audio_engine_metadata_sink_t metadata_sink,
-    void *metadata_context)
+    void *metadata_context,
+    audio_engine_bitrate_sink_t bitrate_sink,
+    void *bitrate_context)
 {
     ESP_RETURN_ON_FALSE(
         engine != NULL && config != NULL && config->stream_url != NULL &&
@@ -1511,6 +1832,8 @@ esp_err_t audio_engine_create(
     created->event_context = event_context;
     created->metadata_sink = metadata_sink;
     created->metadata_context = metadata_context;
+    created->bitrate_sink = bitrate_sink;
+    created->bitrate_context = bitrate_context;
     created->state_mutex = xSemaphoreCreateMutex();
     created->lifecycle_mutex = xSemaphoreCreateMutex();
     created->session_stopped = xSemaphoreCreateBinary();

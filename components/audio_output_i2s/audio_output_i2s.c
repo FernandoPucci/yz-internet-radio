@@ -1136,13 +1136,34 @@ esp_err_t audio_output_i2s_set_format(
     if (initialized) {
         i2s_std_clk_config_t clock_config =
             I2S_STD_CLK_DEFAULT_CONFIG(format->sample_rate_hz);
+        if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) !=
+            pdTRUE) {
+            return ESP_ERR_TIMEOUT;
+        }
+        /*
+         * Keep the component state lock while the driver configuration is
+         * changed. The snapshot path reads mode_cfg under the same lock, so
+         * it cannot observe a partially updated standard-mode configuration.
+         */
+        if (output->running || output->task_started ||
+            output->tx_channel == NULL ||
+            (output->snapshot.state != AUDIO_OUTPUT_I2S_STATE_READY &&
+             output->snapshot.state != AUDIO_OUTPUT_I2S_STATE_STOPPED)) {
+            xSemaphoreGive(output->state_mutex);
+            return ESP_ERR_INVALID_STATE;
+        }
         const esp_err_t err = i2s_channel_reconfig_std_clock(
             output->tx_channel,
             &clock_config);
         if (err != ESP_OK) {
-            set_error(output, err);
+            output->snapshot.last_error = err;
+            output->snapshot.state = AUDIO_OUTPUT_I2S_STATE_ERROR;
+            xSemaphoreGive(output->state_mutex);
             return err;
         }
+        output->snapshot.sample_rate_hz = format->sample_rate_hz;
+        output->snapshot.last_error = ESP_OK;
+        xSemaphoreGive(output->state_mutex);
     }
 
     output->config.sample_rate_hz = format->sample_rate_hz;
@@ -1282,6 +1303,51 @@ esp_err_t audio_output_i2s_toggle(audio_output_i2s_t *output)
     return ESP_ERR_INVALID_STATE;
 }
 
+static void capture_driver_info_locked(
+    audio_output_i2s_t *output,
+    audio_output_i2s_snapshot_t *snapshot)
+{
+    snapshot->driver_clock_valid = false;
+    snapshot->driver_is_enabled = false;
+    snapshot->driver_sample_rate_hz = 0U;
+    snapshot->driver_bclk_hz = 0U;
+    snapshot->driver_mclk_hz = 0U;
+    snapshot->driver_sclk_hz = 0U;
+    snapshot->driver_mclk_multiple = 0U;
+    snapshot->driver_bclk_div = 0U;
+    snapshot->driver_slot_bit_width = 0U;
+    snapshot->driver_slot_mode = 0U;
+
+    if (output->tx_channel == NULL) {
+        return;
+    }
+
+    i2s_chan_info_t channel_info = {0};
+    if (i2s_channel_get_info(output->tx_channel, &channel_info) != ESP_OK) {
+        return;
+    }
+
+    snapshot->driver_is_enabled = channel_info.is_enabled;
+    if (channel_info.mode != I2S_COMM_MODE_STD ||
+        channel_info.mode_cfg == NULL) {
+        return;
+    }
+
+    const i2s_std_config_t *std_config =
+        (const i2s_std_config_t *)channel_info.mode_cfg;
+    snapshot->driver_clock_valid = true;
+    snapshot->driver_sample_rate_hz = std_config->clk_cfg.sample_rate_hz;
+    snapshot->driver_bclk_hz = channel_info.bclk_hz;
+    snapshot->driver_mclk_hz = channel_info.mclk_hz;
+    snapshot->driver_sclk_hz = channel_info.sclk_hz;
+    snapshot->driver_mclk_multiple =
+        (uint32_t)std_config->clk_cfg.mclk_multiple;
+    snapshot->driver_bclk_div = std_config->clk_cfg.bclk_div;
+    snapshot->driver_slot_bit_width =
+        (uint32_t)std_config->slot_cfg.slot_bit_width;
+    snapshot->driver_slot_mode = (uint32_t)std_config->slot_cfg.slot_mode;
+}
+
 esp_err_t audio_output_i2s_get_snapshot(
     audio_output_i2s_t *output,
     audio_output_i2s_snapshot_t *snapshot)
@@ -1295,6 +1361,7 @@ esp_err_t audio_output_i2s_get_snapshot(
     if (xSemaphoreTake(output->state_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
+    capture_driver_info_locked(output, &output->snapshot);
     *snapshot = output->snapshot;
     if (snapshot->state == AUDIO_OUTPUT_I2S_STATE_RUNNING) {
         update_runtime_locked(output);

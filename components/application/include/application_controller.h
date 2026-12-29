@@ -127,6 +127,17 @@ esp_err_t application_controller_publish_audio_metadata(
     size_t bytes);
 
 /*
+ * Updates only the latest decoded bitrate for the active playback session.
+ * The update is synchronized with the application state and does not create
+ * a central application event.
+ */
+esp_err_t application_controller_update_audio_bitrate(
+    application_controller_t *controller,
+    uint32_t bitrate_bps,
+    uint64_t request_id,
+    uint32_t session_generation);
+
+/*
  * Publishes only the latest environmental snapshot. This operation is
  * non-blocking; a newer BMP280 value replaces a value that has not yet been
  * consumed by the controller.

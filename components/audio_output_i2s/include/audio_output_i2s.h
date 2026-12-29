@@ -73,7 +73,17 @@ typedef struct {
     audio_output_i2s_pattern_t pattern;
     bool left_active;
     bool right_active;
+    bool driver_clock_valid;
+    bool driver_is_enabled;
     uint32_t sample_rate_hz;
+    uint32_t driver_sample_rate_hz;
+    uint32_t driver_bclk_hz;
+    uint32_t driver_mclk_hz;
+    uint32_t driver_sclk_hz;
+    uint32_t driver_mclk_multiple;
+    uint32_t driver_bclk_div;
+    uint32_t driver_slot_bit_width;
+    uint32_t driver_slot_mode;
     uint32_t tone_frequency_hz;
     uint32_t data_bit_width;
     uint32_t slot_bit_width;
